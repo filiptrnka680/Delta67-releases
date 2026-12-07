@@ -1,0 +1,103 @@
+// ===================================================================
+//  DELTA 67 — zásobovací vrtulník (klient): let podle snímků ze serveru, sestřel, hořící vrak
+//  Pravidla (DELIV) jsou v map.js. Server posílá ve snímku h = [x, y, z, natočení, stav, životy %]
+//  (stav 1 přílet, 2 stojí na heliportu, 3 odlet) a při sestřelu zprávu heliDown. Vrak je „tělo“ druhu 1 – jde prohledat klávesou F.
+// ===================================================================
+import * as THREE from 'three';
+import { makeHuey } from './world.js';
+import { addCrew } from './helicrew.js';
+
+export function createHeli({ scene, map, me, camera, A, effects, puff }){
+  let model = null, crew = null, huey = null, disc = null, tail = null, cur = null, tgt = null, lastSnap = 0, spin = 1, fall = null, smokeAt = 0;
+  const wrecks = new Map();      // id těla -> { g, x, y, z, smokeAt, hideUntil }
+  const _v = new THREE.Vector3();
+  // přistávací plocha: kruh z bílých kamenů a žlutý pruh uprostřed
+  if(map.lz){ const g = new THREE.Group(), y = map.height(map.lz.x, map.lz.z), mS = new THREE.MeshLambertMaterial({ color:'#d8d4c4' });
+    for(let i=0;i<18;i++){ const a = i/18*Math.PI*2, s = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), mS); s.position.set(Math.cos(a)*map.lz.r, 0.08, Math.sin(a)*map.lz.r); s.rotation.set(i, i*2, 0); g.add(s); }
+    const bar = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.5).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({ color:'#c9a227', transparent:true, opacity:0.75, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-2 })); bar.position.y = 0.04; g.add(bar);
+    const bar2 = bar.clone(); bar2.rotation.y = Math.PI/2; g.add(bar2); g.position.set(map.lz.x, y, map.lz.z); scene.add(g); }
+  const discMat = new THREE.MeshBasicMaterial({ color:'#1a1a18', transparent:true, opacity:0.22, side:THREE.DoubleSide, depthWrite:false });
+  function ensure(){
+    if(model) return;
+    model = new THREE.Group(); huey = makeHuey(); model.add(huey);
+    disc = new THREE.Mesh(new THREE.CircleGeometry(7.3, 28).rotateX(-Math.PI/2), discMat); disc.position.set(-0.2, 3.5, 0);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(14.6, 0.04, 0.45), new THREE.MeshBasicMaterial({ color:'#111', transparent:true, opacity:0.5 })); disc.add(blade);
+    tail = new THREE.Mesh(new THREE.CircleGeometry(1.3, 14), discMat); tail.position.set(-7.0, 3.0, 0.3);
+    model.add(disc, tail); scene.add(model);
+    try { crew = addCrew(model); } catch(e){ console.warn('posádka vrtulníku', e); }      /* v65: piloti a dva střelci; na skupině model (huey se po načtení modelu vyprázdní) */
+  }
+  const lerpA = (a, b, k)=>{ let d = (b - a) % (Math.PI*2); if(d > Math.PI) d -= Math.PI*2; if(d < -Math.PI) d += Math.PI*2; return a + d*k; };
+  // snímek ze serveru (h chybí = vrtulník ve vzduchu není)
+  function set(h){
+    if(!h){ if(cur && !fall && performance.now() - lastSnap > 1500){ cur = tgt = null; if(model) model.visible = false; } return; }
+    lastSnap = performance.now(); tgt = { x:h[0], y:h[1], z:h[2], yaw:h[3], st:h[4], hp:h[5] };
+    if(!cur){ cur = { ...tgt }; ensure(); model.visible = true; model.rotation.set(0, cur.yaw, 0); }
+  }
+  function burnt(g){ g.traverse(o=>{ if(o.isMesh && o.material){ o.material = o.material.clone(); o.material.color.multiplyScalar(0.22); if('roughness' in o.material) o.material.roughness = 1; o.material.map = o.material.map || null; } }); }
+  function makeWreck(b){
+    const g = new THREE.Group(), hu = makeHuey(); g.add(hu); g.position.set(b.x, b.y - 0.35, b.z); g.rotation.set(0.13, (b.id*1.7) % 6.28, 0.3);
+    scene.add(g); const w = { g, x:b.x, y:b.y, z:b.z, yaw:(b.id*1.7) % 6.28, smokeAt:0, hideUntil:0, dark:0 }; wrecks.set(b.id, w); return w;
+  }
+  // seznam těl ze serveru: vraky (druh 1) se objeví / zmizí podle něj
+  function syncBodies(bodies){
+    for(const b of bodies.values()) if(b.kind === 1 && !wrecks.has(b.id)){ const w = makeWreck(b); if(fall && Math.hypot(b.x - fall.to.x, b.z - fall.to.z) < 12){ w.hideUntil = fall.until; w.g.visible = false; } }
+    for(const [id, w] of wrecks) if(!bodies.has(id)){ scene.remove(w.g); wrecks.delete(id); }
+  }
+  // sestřel: výbuch ve vzduchu, pád ve vývrtce, velký výbuch na zemi
+  function onMsg(m){
+    if(m.t !== 'heliDown') return;
+    const from = new THREE.Vector3(...m.from), to = new THREE.Vector3(...m.p), T = Math.max(1.2, Math.sqrt(Math.max(0, from.y - to.y)/4.9)*0.9);
+    ensure(); model.visible = true; cur = { x:from.x, y:from.y, z:from.z, yaw:m.yaw || 0, st:4, hp:0 }; tgt = null;
+    fall = { from, to, t:0, T, until:performance.now() + T*1000 };
+    effects.explosion(from.clone().setY(from.y + 2), camera.position, me.inTunnel);
+    for(const w of wrecks.values()) if(Math.hypot(w.x - to.x, w.z - to.z) < 12){ w.hideUntil = fall.until; w.g.visible = false; }
+  }
+  // rotory: skutečné lopatky z modelu (hueyrotor.js) se točí podle skutečného času, za nimi dvě průhledné kopie jako rozmazání;
+  // dokud se model nenačetl (nebo se rotory nepodařilo oddělit), točí se jen starý disk s lopatkou
+  function spinRotors(dt, k){
+    const RT = huey && huey.userData.rotors;
+    if(RT){ RT.main.rotation.y += dt*26*k; RT.tail.rotation.z += dt*60*k; for(const g of RT.ghosts) g.rotation.y = RT.main.rotation.y - g.userData.lag*k;
+      disc.children[0].visible = false; tail.visible = false; discMat.opacity = 0.05 + 0.02*k; return; }
+    disc.rotation.y += dt*26*k; tail.rotation.z += dt*40*k; discMat.opacity = 0.2 + 0.05*Math.sin(performance.now()*0.05);
+  }
+  let lastT = 0;
+  function update(dt){
+    const now = performance.now(); dt = Math.min(1.2, lastT ? (now - lastT)/1000 : dt); lastT = now;      // skutečný čas (ne zkrácený krok hry), ať vrtulník neklouže za serverem ani při nízkém fps
+    if(fall){ fall.t += dt; const k = Math.min(1, fall.t/fall.T);
+      model.position.set(fall.from.x + (fall.to.x - fall.from.x)*k, fall.from.y + (fall.to.y - fall.from.y)*k*k, fall.from.z + (fall.to.z - fall.from.z)*k);
+      model.rotation.y += dt*4.2; model.rotation.z = Math.sin(fall.t*5)*0.35; model.rotation.x = k*0.5; spinRotors(dt, 0.6);
+      if(now > smokeAt){ smokeAt = now + 90; puff(model.position.clone().setY(model.position.y + 2.5), 'column'); }
+      if(k >= 1){ effects.bigExplosion(fall.to.clone(), camera.position, me.inTunnel); for(let i=0;i<4;i++) puff(new THREE.Vector3(fall.to.x + (Math.random() - 0.5)*5, fall.to.y + 0.6 + i*1.3, fall.to.z + (Math.random() - 0.5)*5), i < 2 ? 'boomBig' : 'column');
+        model.visible = false; model.rotation.set(0, 0, 0); fall = null; cur = null; }
+    }
+    else if(cur && tgt){
+      const k = Math.min(1, dt*3.2); cur.x += (tgt.x - cur.x)*k; cur.y += (tgt.y - cur.y)*k; cur.z += (tgt.z - cur.z)*k; cur.yaw = lerpA(cur.yaw, tgt.yaw, Math.min(1, dt*1.4)); cur.st = tgt.st; cur.hp = tgt.hp;
+      const sp = Math.hypot(tgt.x - cur.x, tgt.z - cur.z);
+      model.position.set(cur.x, cur.y, cur.z); model.rotation.set(0, cur.yaw, -Math.min(0.14, sp*0.02), 'YXZ');      // v letu skloněná příď
+      spinRotors(dt, 1); if(crew && camera.position.distanceTo(model.position) < 260) crew.update(dt);
+      if(cur.hp < 55 && now > smokeAt){ smokeAt = now + (cur.hp < 25 ? 140 : 320); puff(new THREE.Vector3(cur.x, cur.y + 2.6, cur.z), 'column'); }      // poškozený vrtulník kouří
+      if(cur.st === 2 && now > smokeAt && me.pos && Math.hypot(cur.x - me.pos.x, cur.z - me.pos.z) < 120){ smokeAt = now + 260; const a = Math.random()*6.28; puff(new THREE.Vector3(cur.x + Math.cos(a)*6, cur.y + 0.2, cur.z + Math.sin(a)*6), 'dust'); }      // prach od rotoru na zemi
+    }
+    // zvuk rotoru podle vzdálenosti (bez vrtulníku ztichne)
+    if(A.heliSound){ const on = model && model.visible && (fall || cur); A.heliSound(on ? camera.position.distanceTo(model.position) : -1, fall ? 0.6 : 1); }
+    for(const w of wrecks.values()){
+      if(w.hideUntil){ if(now < w.hideUntil) continue; w.hideUntil = 0; w.g.visible = true; }
+      { const first = w.g.children[0] && w.g.children[0].children[0]; if(first && first !== w.dark){ w.dark = first; burnt(w.g); } }      // ohořelý: ztmavit záložní model i ten načtený později
+      if(now > w.smokeAt && camera.position.distanceTo(_v.set(w.x, w.y, w.z)) < 260){ w.smokeAt = now + 700; puff(new THREE.Vector3(w.x + (Math.random() - 0.5)*2, w.y + 1.6, w.z + (Math.random() - 0.5)*2), 'column'); }
+    }
+  }
+  // v58 (hlášení): přistátým zásobovacím vrtulníkem se nedá projít – kruhy v soustavě stroje (příď +X), stejné jako u vrtulníku na heliportu
+  const HULL = [[4.45, 0, 1.15, 0], [3.7, 0.8, 0.55, 0], [3.7, -0.8, 0.55, 0], [2.3, 0, 1.3, 0], [0.55, 0.7, 0.8, 0], [0.55, -0.7, 0.8, 0], [-0.5, 0, 1.0, 0],
+    [-1.9, 0, 0.45, 0.95], [-2.7, 0, 0.45, 1.05], [-3.5, 0, 0.45, 1.15], [-4.3, 0, 0.45, 1.25], [-5.1, 0, 0.45, 1.35], [-5.9, 0, 0.45, 1.45], [-6.7, 0, 0.45, 1.55], [-7.5, 0, 0.45, 1.65], [-8.3, 0, 0.45, 1.75]];
+  function collide(x, z, y, r, bodyH){
+    const push = (c)=>{ const ca = Math.cos(c.yaw), sa = Math.sin(c.yaw);
+      for(const [lx, lz, cr, y1] of HULL){ if(y + bodyH < c.y + y1) continue; const wx = c.x + lx*ca + lz*sa, wz = c.z - lx*sa + lz*ca, dx = x - wx, dz = z - wz, d = Math.hypot(dx, dz), m = r + cr;
+        if(d < m){ if(d < 1e-4){ x += m; } else { x = wx + dx/d*m; z = wz + dz/d*m; } } } };
+    if(cur && !fall && cur.st === 2 && Math.hypot(x - cur.x, z - cur.z) <= 12 && y <= cur.y + 3.2) push(cur);
+    for(const w of wrecks.values()) if(!w.hideUntil && Math.hypot(x - w.x, z - w.z) <= 12 && y <= w.y + 3.2) push(w);      // v62: ani vrakem sestřeleného vrtulníku se neprochází
+    return [x, z];
+  }
+  /* v65: rána palubního střelce (zpráva shot s hg = bok): kulomet se natočí na cíl a blýskne */
+  function gunShot(m){ if(!crew || !model || !model.visible || fall) return; crew.aim(m.hg, m.e[0], m.e[1], m.e[2]); crew.flash(m.hg); }
+  return { gunShot, crewOf:()=>crew, collide, set, onMsg, update, syncBodies, state:()=>cur ? { ...cur } : null, wrecks:()=>[...wrecks.values()].map(w=>({ x:w.x, y:w.y, z:w.z })) };
+}

@@ -1,0 +1,39 @@
+// Rotor vrtulníku UH-1D: model z Meshy (huey.glb) je jedna sloučená síť, rotory v ní stojí. Tady se z ní podle polohy trojúhelníků oddělí
+// nosný rotor (lopatky + stabilizační tyč) a ocasní rotor, aby se mohly točit. Souřadnice modelu: příď v −X, ocas v +X, osa nosného rotoru x = −0,15.
+import * as THREE from 'three';
+const MAST = [-0.15, 0], R_MAX = 0.83, R_MIN = 0.08, Y_BLADE = 0.175;      // osa rotoru, poloměr lopatek (≈ 7,7 m), spodek roviny lopatek
+const TAIL = [0.845, 0.13, 0.055], TAIL_R = 0.16;                            // střed ocasního rotoru (x, y, z) a jeho poloměr
+function subset(geo, tris, shift){
+  const g = new THREE.BufferGeometry();
+  for(const k of ['position', 'normal', 'uv', 'aGlass']) if(geo.attributes[k]) g.setAttribute(k, geo.attributes[k].clone());
+  const src = geo.index.array, out = new (src.constructor)(tris.length*3);
+  tris.forEach((t, i)=>{ out[i*3] = src[t*3]; out[i*3+1] = src[t*3+1]; out[i*3+2] = src[t*3+2]; });
+  g.setIndex(new THREE.BufferAttribute(out, 1));
+  if(shift) g.translate(-shift[0], -shift[1], -shift[2]);
+  g.computeBoundingSphere(); g.computeBoundingBox(); return g;
+}
+/** Najde v modelu jedinou síť, rozdělí ji na trup / nosný rotor / ocasní rotor a vrátí { main, ghosts, tail } (nebo null). Trup zůstane na místě původní sítě. */
+export function splitRotors(root){
+  let mesh = null; root.traverse(o=>{ if(o.isMesh && !mesh) mesh = o; });
+  if(!mesh || !mesh.geometry.index) return null;
+  const geo = mesh.geometry, pos = geo.attributes.position, idx = geo.index.array, n = idx.length/3;
+  const body = [], main = [], tail = [];
+  for(let t=0;t<n;t++){
+    const a = idx[t*3], b = idx[t*3+1], c = idx[t*3+2];
+    const x = (pos.getX(a) + pos.getX(b) + pos.getX(c))/3, y = (pos.getY(a) + pos.getY(b) + pos.getY(c))/3, z = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c))/3;
+    const r = Math.hypot(x - MAST[0], z - MAST[1]);
+    if(z > 0.035 && x > 0.74 && Math.hypot(x - TAIL[0], y - TAIL[1]) < TAIL_R) tail.push(t);
+    else if(y > Y_BLADE && r > R_MIN && r < R_MAX) main.push(t);
+    else body.push(t);
+  }
+  if(main.length < 200 || tail.length < 50) return null;      // jiný model, než se čekalo – nic se nerozdělí
+  const parent = mesh.parent, mat = mesh.material, mk = (g, m)=>{ const o = new THREE.Mesh(g, m); o.castShadow = true; o.receiveShadow = true; return o; };
+  const grp = new THREE.Group(); grp.position.copy(mesh.position); grp.quaternion.copy(mesh.quaternion); grp.scale.copy(mesh.scale);
+  const mainMesh = mk(subset(geo, main, [MAST[0], 0, MAST[1]]), mat); mainMesh.position.set(MAST[0], 0, MAST[1]);
+  const ghosts = [0.11, 0.22].map((_, i)=>{ const m2 = mat.clone(); m2.transparent = true; m2.opacity = 0.3 - i*0.12; m2.depthWrite = false; const g = new THREE.Mesh(mainMesh.geometry, m2); g.position.copy(mainMesh.position); g.userData.lag = (i + 1)*0.11; return g; });
+  const tailMesh = mk(subset(geo, tail, TAIL), mat); tailMesh.position.set(...TAIL);
+  grp.add(new THREE.Mesh(subset(geo, body), mat)); grp.children[0].castShadow = true; grp.children[0].receiveShadow = true;
+  grp.add(mainMesh, tailMesh, ...ghosts);
+  parent.add(grp); parent.remove(mesh);
+  return { main:mainMesh, ghosts, tail:tailMesh };
+}

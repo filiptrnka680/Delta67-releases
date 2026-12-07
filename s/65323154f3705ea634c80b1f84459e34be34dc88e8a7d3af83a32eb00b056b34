@@ -1,0 +1,2043 @@
+// ===================================================================
+//  DELTA 67 — herní server (HTTP + WebSocket)
+//  Spuštění:  node server.js        (nebo START.bat)
+//  Proměnné:  PORT=8067  BOTS=8     (BOTS = cílový počet hráčů na tým doplněný boty, 0 = bez botů)
+// ===================================================================
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import dgram from 'node:dgram';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+import { createMap, setMapEdits, getMapEdits, editsHash, normEdits, MAP_IDS, FLAT_IDS, PLAY_LIMIT, WEAPONS, TEAMS, weaponFor, ROUND_TIME, ROUND_MINS, TUNNEL_FLOOR, OBJ_RADIUS, OBJ_TIME, US_TICKETS, WATER_Y, NADE, nadeStep, nadeAim, CLASSES, HEAL, classFor, SIDEARM, ITEMS, ITEM_START, OBJ, SHELLS, shellStep, shellAim, TRAPS, trapPlace, trapDist, CLS_ITEMS, CLS_LIMITED, clsLimit, MORTAR, RADIO, TX, VC_TICKETS, REVIVE, DELIV, doorSweep } from './public/map.js';
+import { record as recordPos, checkHit, segSeg } from './hitcheck.js';
+import { createMissions, missionMove } from './mission.js';
+import V from './app/vydani.cjs';      // podepsaná vydání hry: příjem na stálém serveru a výdej aktualizací hráčům
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = +(process.env.PORT || 8067);
+let BOTS_PER_TEAM = process.env.BOTS !== undefined ? +process.env.BOTS : 5;      // let: hostitel ho může změnit z menu Vytvořit server (/host-setup)
+const TICK = 20;
+// SIM=počet kol: rychlá simulace zápasů botů bez sítě (ladění vyváženosti), jinak běžný server
+const SIM = Number(process.env.SIM || 0); let simTime = 1e6;
+// STATIC=1: jen posílá soubory hry z disku (hráč s vlastní kopií hry se pak připojuje k cizímu hostiteli přes ?host=adresa a modely nestahuje po síti)
+const STATIC = process.env.STATIC === '1';
+// HITCHECK=0 vypne kontrolu zásahů a munice na serveru (proti podvádění) – jen kdyby dělala potíže
+const HITCHECK = process.env.HITCHECK !== '0';
+// SERVERNAME = název hry, který vidí ostatní ve vyhledávání (zadává hostitel v menu Založit hru)
+let SERVERNAME = String(process.env.SERVERNAME || '').replace(/[<>"]/g, '').slice(0, 32);
+const clock = () => SIM ? simTime : Date.now();
+const later = (fn, ms) => SIM ? (simQueue.push([simTime + ms, fn])) : setTimeout(fn, ms);
+const simQueue = []; const simLog = []; const simKills = {};
+
+// ---------------------------------------------------------------- log do souboru
+// Všechno, co server vypíše do okna, jde i do souboru logs/server-DATUM_ČAS.log (jeden soubor na spuštění, drží se posledních 20).
+// Navíc: neošetřené chyby se stavem hry, chyby hlášené prohlížeči hráčů a jednou za minutu řádek [stav]. Vypnutí: LOG=0.
+const LOG = (()=>{
+  const off = { dir:'', file:'', write(){} };
+  if(SIM || process.env.LOG === '0') return off;
+  const p2 = n=>String(n).padStart(2, '0'), d = new Date();
+  let dir = '';
+  for(const c of [process.env.D67_LOGDIR, path.join(__dirname, 'logs'), path.join(os.tmpdir(), 'delta67-logs')]){
+    if(!c) continue; try { fs.mkdirSync(c, { recursive:true }); fs.accessSync(c, fs.constants.W_OK); dir = c; break; } catch {} }
+  if(!dir) return off;
+  const kind = STATIC ? 'soubory' : 'server';
+  const file = path.join(dir, `${kind}-${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}.log`);
+  try { const old = fs.readdirSync(dir).filter(n=>n.startsWith(kind + '-') && n.endsWith('.log')).sort(); for(const n of old.slice(0, Math.max(0, old.length - 19))) fs.unlinkSync(path.join(dir, n)); } catch {}
+  let bytes = 0, full = false;
+  return { dir, file, write(tag, text){
+    if(full) return; const t = new Date();
+    let line = `${p2(t.getHours())}:${p2(t.getMinutes())}:${p2(t.getSeconds())}.${String(t.getMilliseconds()).padStart(3, '0')} ${tag} ${String(text).replace(/\r?\n/g, '\n               ')}\n`;
+    bytes += line.length; if(bytes > 8e6){ full = true; line = '--- log je plný (8 MB), dál se nezapisuje ---\n'; }
+    try { fs.appendFileSync(file, line); } catch {} } };
+})();
+const logArg = a => a instanceof Error ? (a.stack || String(a)) : typeof a === 'string' ? a : (()=>{ try { return JSON.stringify(a); } catch { return String(a); } })();
+if(LOG.file) for(const k of ['log', 'warn', 'error']){ const orig = console[k].bind(console); console[k] = (...a)=>{ orig(...a); const t = a.map(logArg).join(' '); if(t.trim()) LOG.write(k === 'log' ? ' ' : '!', t); }; }
+// stejná chyba se zapíše celá jen jednou za 10 s, mezitím se jen počítá (chyba ve smyčce by jinak zahltila log i okno)
+const errSeen = new Map(); let errTotal = 0, booted = false;
+function logError(where, e){
+  errTotal++;
+  const stack = e && e.stack ? String(e.stack) : String(e), key = where + '|' + stack.split('\n').slice(0, 2).join('|'), now = Date.now(), r = errSeen.get(key);
+  if(r && now - r.at < 10000){ r.n++; return; }
+  console.error(`[CHYBA] ${where}${r && r.n ? ` (od posledního zápisu ještě ${r.n}×)` : ''}: ${stack}`);
+  console.error('[CHYBA] ' + logState());
+  errSeen.set(key, { at:now, n:0 }); if(errSeen.size > 200) errSeen.clear();
+}
+function logState(){
+  try {
+    const h = humans(), left = Math.round((roundEndsAt - clock())/1000);
+    return `stav: ${lobby ? 'lobby' : MS.on ? 'mise' : roundOver ? 'konec kola' : 'hra'}, do konce kola ${left} s, lidí ${h.length}${h.length ? ' (' + h.map(p=>`${p.name}/${p.team}${p.alive ? '' : '†'}`).join(', ') + ')' : ''}, botů ${players.size - h.length}, posily ${tickets}, cíle ${objs.map(o=>o.id + (o.taken ? 'X' : o.st)).join(' ') || '-'}, granátů ${nades.length}, střel ${shells.length}, paměť ${Math.round(process.memoryUsage().rss/1e6)} MB`;
+  } catch(e){ return 'stav hry se nepodařilo zjistit (' + e.message + ')'; }
+}
+process.on('uncaughtException', (e, origin)=>{
+  logError(origin === 'unhandledRejection' ? 'neošetřené odmítnutí' : 'neošetřená chyba', e);
+  // chyba ještě před rozběhnutím serveru = server by běžel napůl; ukončit, ať je to v okně vidět. Za běhu hra pokračuje dál.
+  if(!booted){ console.error('[CHYBA] server se nespustil. Záznam: ' + (LOG.file || 'log je vypnutý')); process.exit(1); }
+});
+process.on('unhandledRejection', e=>logError('neošetřené odmítnutí', e));
+process.on('exit', code=>LOG.write(code ? '!' : ' ', `--- server končí, kód ${code}${errTotal ? `, chyb za běh: ${errTotal}` : ''} ---`));
+for(const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) process.on(sig, ()=>{ LOG.write(' ', `--- ukončeno (${sig === 'SIGINT' ? 'Ctrl+C' : sig === 'SIGHUP' ? 'zavřené okno' : sig}) ---`); process.exit(0); });
+LOG.write(' ', `=== DELTA 67 ${STATIC ? 'místní soubory' : 'server'} · ${new Date().toLocaleString('cs-CZ')} · Node ${process.version} · ${os.type()} ${os.release()} ${os.arch()} · ${os.cpus().length}× ${(os.cpus()[0] || {}).model || '?'} · RAM ${Math.round(os.totalmem()/1e9)} GB · PC ${os.hostname()} ===`);
+LOG.write(' ', 'nastavení: ' + ['PORT', 'BOTS', 'BOTDIFF', 'BOTGREN', 'LOBBY', 'COUNTDOWN', 'ROUNDMIN', 'TOD', 'WEATHER', 'HITCHECK', 'NADES', 'COVER', 'BOTHEAR', 'TUNSPAWN', 'MAP', 'MODE', 'SERVERNAME', 'D67_EMBED'].filter(k=>process.env[k] !== undefined && process.env[k] !== '').map(k=>`${k}=${process.env[k]}`).join(' ') || 'nastavení: výchozí');
+// chyby z prohlížečů hráčů (public/errlog.js): přes spojení hry (zpráva clog) nebo POST /clog, když spojení ještě není
+const clogRate = new Map();
+function clientLog(who, addr, list){
+  const now = Date.now(), r = clogRate.get(addr) || { t:now, n:0 }; if(now - r.t > 60000){ r.t = now; r.n = 0; } clogRate.set(addr, r); if(clogRate.size > 500) clogRate.clear();
+  for(const e of (Array.isArray(list) ? list : [list]).slice(0, 20)){
+    if(!e || typeof e !== 'object' || ++r.n > 60) return;
+    const txt = String(e.msg ?? '').replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').slice(0, 3000), lvl = String(e.lvl || 'chyba').replace(/[^a-zá-ž]/gi, '').slice(0, 12);
+    LOG.write(lvl === 'chyba' || lvl === 'pad' ? '!' : ' ', `[klient ${String(who || '?').replace(/[\r\n]/g, ' ').slice(0, 24)} @ ${addr}] ${lvl}: ${txt}`);
+    if(lvl === 'chyba' || lvl === 'pad') process.stdout.write(`[klient ${String(who || '?').slice(0, 24)}] ${lvl}: ${txt.split('\n')[0].slice(0, 200)}\n`);
+  }
+}
+
+// úpravy mapy z editoru (public/maps/balang.json); hráči musí mít stejný soubor, jinak se jim mapa neshoduje
+// v52: map je víc (MAP=dev je plochá zkušební mapa) a dá se přepnout i znovu načíst za běhu – viz swapMap()
+let MAP_EDITS_HASH = '', MAP_ID = MAP_IDS.includes(process.env.MAP) ? process.env.MAP : 'balang';
+// v54: co si hráči na dev mapě postaví, se ukládá jen na tomhle počítači do složky mapy/ (mimo public, takže se nevydává na GitHub
+// a aktualizace to nepřepíše). public/maps/dev.json je výchozí dev mapa pro všechny – přepíše ji jen uložení s heslem DEV_PW.
+const DEV_PW = 'DELTA67';
+const REPORTS = process.env.D67_LOGDIR ? path.join(path.dirname(process.env.D67_LOGDIR), 'reporty') : path.join(__dirname, 'reporty'), repRate = new Map();
+const LOCAL_MAPS = process.env.D67_LOGDIR ? path.join(path.dirname(process.env.D67_LOGDIR), 'mapy') : path.join(__dirname, 'mapy');
+const isFlat = id=>FLAT_IDS.includes(id), devLocal = id=>path.join(LOCAL_MAPS, id + '.json'), devPublic = id=>path.join(__dirname, 'public', 'maps', id + '.json');      // v56: totéž platí pro každou plochou mapu (dev, mesto)
+function devWrite(text, publish, id = MAP_ID){ fs.mkdirSync(LOCAL_MAPS, { recursive:true }); fs.writeFileSync(devLocal(id), text); if(publish){ fs.mkdirSync(path.dirname(devPublic(id)), { recursive:true }); fs.writeFileSync(devPublic(id), text); } }
+function loadMapEdits(id){ let e = null;
+  if(isFlat(id)){ try { e = JSON.parse(fs.readFileSync(devLocal(id), 'utf8')); } catch(err){ if(err.code !== 'ENOENT') console.log('[delta67] místní dev mapa se nedá přečíst:', err.message); } }
+  if(!e) try { e = JSON.parse(fs.readFileSync(path.join(__dirname, 'public', 'maps', id + '.json'), 'utf8')); } catch(err){ if(err.code !== 'ENOENT') console.log(`[delta67] soubor public/maps/${id}.json se nedá přečíst:`, err.message); }
+  e = normEdits(id, e); setMapEdits(e); MAP_EDITS_HASH = editsHash(e); MAP_ID = id; }
+loadMapEdits(MAP_ID);
+const map = createMap();
+console.log(`[delta67] mapa "${map.name}" připravena${MAP_EDITS_HASH ? ' (s úpravami z editoru)' : ''}`);
+
+// ---------------------------------------------------------------- HTTP
+const MIME = { '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.css':'text/css', '.png':'image/png', '.webp':'image/webp', '.json':'application/json', '.ico':'image/x-icon', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.glb':'model/gltf-binary', '.wav':'audio/wav', '.ogg':'audio/ogg', '.mp3':'audio/mpeg' };
+const PUBLIC = path.join(__dirname, 'public');
+const GZIP = new Set(['.glb', '.js', '.json', '.html', '.css', '.wav']);
+const server = http.createServer((req, res) => {
+  if(req.url === '/host-setup'){      // menu Vytvořit server v prohlížeči: název, počet botů a obtížnost. Jen z tohoto počítače a jen ze stránky hry.
+    const ra = req.socket.remoteAddress || '', og = String(req.headers.origin || '');
+    const ok = req.method === 'POST' && !STATIC && /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra) && /^application\/json/.test(String(req.headers['content-type'] || '')) && (!og || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(og));
+    if(!ok){ res.writeHead(403); res.end(); return; }
+    let body = ''; req.on('data', d=>{ body += d; if(body.length > 2000) req.destroy(); });
+    req.on('end', ()=>{ try { const o = JSON.parse(body);
+        if(typeof o.name === 'string') SERVERNAME = o.name.replace(/[<>"]/g, '').trim().slice(0, 32);
+        if(Number.isFinite(+o.bots)){ BOTS_PER_TEAM = Math.max(0, Math.min(8, Math.round(+o.bots))); balanceBots(); }
+        if(BOT_DIFF[o.diff]) botDiff = o.diff;
+        if(MAP_IDS.includes(o.map) && o.map !== MAP_ID) swapMap(o.map, 'z menu');
+        console.log(`[delta67] nastavení z menu: název "${SERVERNAME}", boti ${BOTS_PER_TEAM} na tým, obtížnost ${botDiff}`); broadcast(roster());
+        res.writeHead(200, { 'Content-Type':'application/json' }); res.end(JSON.stringify({ ok:true, name:SERVERNAME, bots:BOTS_PER_TEAM, diff:botDiff }));
+      } catch { res.writeHead(400); res.end(); } });
+    return;
+  }
+  if(req.url === '/info'){      // adresy, na kterých hra běží (menu je ukáže hostiteli)
+    const ips = Object.values(os.networkInterfaces()).flat().filter(i=>i && i.family==='IPv4' && !i.internal).map(i=>i.address);
+    // menu podle toho ukáže, kdo už na serveru je, jestli se čeká v lobby a jestli neběží starý server
+    res.writeHead(200, { 'Content-Type':'application/json', 'Cache-Control':'no-store', 'Access-Control-Allow-Origin':'*' });
+    if(STATIC){ res.end(JSON.stringify({ port:PORT, ips, ver:VER, static:true })); return; }
+    res.end(JSON.stringify({ port:PORT, ips, ver:VER, name:SERVERNAME, map:map.name, mapId:MAP_ID, edits:MAP_EDITS_HASH, lobby, startIn: startAt ? Math.max(0, startAt - clock()) : 0, host:hostId,
+      mission:MS.def ? MS.def.title : null, list:[...players.values()].map(p=>({ id:p.id, name:p.name, team:p.civ ? 'vc' : p.team, bot:p.bot, cls:p.cls })) })); return;
+  }
+  // v55 krátké video k hlášení: klient ho pošle hned po přijatém hlášení (id z odpovědi), jedno video na hlášení, nejvýš 14 MB, do 2 minut.
+  if(req.url.startsWith('/report-video')){
+    const head = { 'Content-Type':'application/json', 'Cache-Control':'no-store', 'Access-Control-Allow-Origin':'*' }, out = (c, o)=>{ res.writeHead(c, head); res.end(JSON.stringify(o)); };
+    if(req.method !== 'POST' || STATIC) return out(405, { ok:false, error:'jen POST' });
+    const ra = req.socket.remoteAddress || '', r = repRate.get(ra), id = new URL(req.url, 'http://x').searchParams.get('id') || '';
+    if(!r || !r.vid || r.vid !== id || Date.now() - r.last > 120e3 || !/^[A-Za-z0-9_-]{10,80}$/.test(id)) return out(403, { ok:false, error:'video nepatří k žádnému čerstvému hlášení' });
+    r.vid = null;
+    const parts = []; let size = 0, big = false;
+    req.on('data', c=>{ if(big) return; size += c.length; if(size > 14e6){ big = true; out(413, { ok:false, error:'video je moc velké' }); req.destroy(); return; } parts.push(c); });
+    req.on('end', ()=>{ if(big) return; try {
+        const buf = Buffer.concat(parts); if(buf.length < 1000 || buf.readUInt32BE(0) !== 0x1A45DFA3) return out(400, { ok:false, error:'tohle není video WebM' });
+        fs.writeFileSync(path.join(REPORTS, id + '.webm'), buf);
+        const NL = String.fromCharCode(10), f = path.join(REPORTS, id + '.md'), md = fs.readFileSync(f, 'utf8'), mark = '## Poznámky k řešení';
+        fs.writeFileSync(f, md.replace(mark, ['## Video', '', `[video](${id}.webm) (${(buf.length/1e6).toFixed(1)} MB)`, '', mark].join(NL)));
+        console.log(`[hlášení] video k ${id}: ${(buf.length/1e6).toFixed(1)} MB`);
+        out(200, { ok:true });
+      } catch(e){ out(400, { ok:false, error:'video se nepodařilo uložit' }); } });
+    return;
+  }
+  // v54 hlášení ze hry (public/report.js, klávesa F1): popis + snímek s kresbou. Ukládá se do složky reporty/ jako .md a .jpg.
+  // Přijme se jen od hráče, který je připojený ve hře, nebo z tohoto počítače; nejvýš 1 za 8 s a 40 za hodinu z jedné adresy.
+  if(req.url === '/report'){
+    const head = { 'Content-Type':'application/json', 'Cache-Control':'no-store', 'Access-Control-Allow-Origin':'*' }, out = (c, o)=>{ res.writeHead(c, head); res.end(JSON.stringify(o)); };
+    if(req.method !== 'POST' || STATIC) return out(405, { ok:false, error:'jen POST' });
+    const ra = req.socket.remoteAddress || '';
+    if(!isLocalAddr(ra) && ![...players.values()].some(p=>!p.bot && p.addr === ra)) return out(403, { ok:false, error:'hlášení jde poslat jen z připojené hry' });
+    const now = Date.now(), r = repRate.get(ra) || { t:now, n:0, last:0 }; if(now - r.t > 3600e3){ r.t = now; r.n = 0; }
+    if(now - r.last < 8000 || r.n >= 40) return out(429, { ok:false, error:'moc hlášení za sebou, chvíli počkej' });
+    let body = '', big = false; req.on('data', c=>{ body += c; if(body.length > 4e6){ big = true; out(413, { ok:false, error:'hlášení je moc velké' }); req.destroy(); } });
+    req.on('end', ()=>{ if(big) return; try {
+        const o = JSON.parse(body), m = /^data:image\/jpeg;base64,([A-Za-z0-9+\/=]+)$/.exec(String(o.img || ''));
+        const kind = ['chyba', 'napad', 'poznamka'].includes(o.kind) ? o.kind : 'poznamka', KN = { chyba:'Chyba', napad:'Nápad', poznamka:'Poznámka' };
+        const flat = (s, n)=>String(s || '').replace(/[\x00-\x08\x0b-\x1f]/g, ' ').slice(0, n), name = flat(o.name, 24).replace(/\n/g, ' ').trim() || '?', text = flat(o.text, 4000).trim();
+        if(!text && !m) return out(400, { ok:false, error:'prázdné hlášení' });
+        const d = new Date(), p2 = n=>String(n).padStart(2, '0'), stamp = `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+        const id = `${stamp}_${kind}_${name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 16) || 'hrac'}`;
+        fs.mkdirSync(REPORTS, { recursive:true });
+        if(m) fs.writeFileSync(path.join(REPORTS, id + '.jpg'), Buffer.from(m[1], 'base64'));
+        const NL = String.fromCharCode(10), md = [`# ${KN[kind]} – ${name} – ${d.toLocaleString('cs-CZ')}`, '', '- **Stav:** nový', `- **Druh:** ${KN[kind]}`, `- **Od:** ${name}`, `- **Hra:** ${flat(o.info, 600).replace(/\s+/g, ' ')}`, `- **Server:** v${VER}, mapa ${MAP_ID}`, '',
+          '## Popis', '', text || '(bez popisu – viz obrázek)', '', ...(m ? ['## Snímek', '', `![snímek](${id}.jpg)`, ''] : []), '## Poznámky k řešení', '', ''].join(NL);
+        fs.writeFileSync(path.join(REPORTS, id + '.md'), md);
+        r.last = now; r.n++; r.vid = id; repRate.set(ra, r); if(repRate.size > 300) repRate.clear();
+        console.log(`[hlášení] ${KN[kind]} od ${name}: ${text.split(NL)[0].slice(0, 80) || '(jen obrázek)'} → reporty/${id}.md`);
+        out(200, { ok:true, id });
+      } catch(e){ out(400, { ok:false, error:'hlášení se nepodařilo přečíst' }); } });
+    return;
+  }
+  if(req.url === '/clog'){      // chyby z prohlížeče, který ještě nemá spojení hry (menu, načítání); odpověď je vždy prázdná
+    const head = { 'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Headers':'Content-Type', 'Cache-Control':'no-store' };
+    if(req.method !== 'POST'){ res.writeHead(204, head); return res.end(); }
+    let body = ''; req.on('data', c=>{ body += c; if(body.length > 60000) req.destroy(); });
+    req.on('end', ()=>{ try { const o = JSON.parse(body); clientLog(o.name, req.socket.remoteAddress, o.list); } catch {} res.writeHead(204, head); res.end(); });
+    return;
+  }
+  if(req.url.startsWith('/vydani/')) return vydaniHttp(req, res);
+  if(req.url === '/stahnout' || req.url.startsWith('/stahnout/') || req.url.startsWith('/stahnout?')) return stahnoutHttp(req, res);      // stránka a balík hry ke stažení      // aktualizace: výdej hráčům a příjem nového vydání
+  // AI pomocník v editoru (app/ai.mjs): klíč je jen tady na serveru v ai-nastaveni.json
+  if(req.url === '/ai' || req.url.startsWith('/ai/') || req.url.startsWith('/ai?')){ if(AI) return AI.handle(req, res); res.writeHead(200, { 'Content-Type':'application/json' }); return res.end(JSON.stringify({ ok:false, ready:false, error:'AI pomocník na tomhle serveru není.' })); }
+  // editor (Tvorba): uložení mapy nebo mise rovnou do složky hry – jen z tohoto počítače
+  if(req.url.startsWith('/dev/')){
+    const send = (code, o)=>{ res.writeHead(code, { 'Content-Type':'application/json', 'Cache-Control':'no-store' }); res.end(JSON.stringify(o)); };
+    const u = new URL(req.url, 'http://x'), kind = u.searchParams.get('kind'), name = String(u.searchParams.get('name') || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
+    // v52 dev mapa: když na ní server běží, smí ji z editoru uložit i hráč, který je právě připojený ve hře (jen soubor maps/dev.json, nic jiného)
+    const ra = req.socket.remoteAddress, local = isLocalAddr(ra);
+    const devSave = !local && !STATIC && isFlat(MAP_ID) && u.pathname === '/dev/save' && kind === 'map' && name === MAP_ID && [...players.values()].some(p=>!p.bot && p.addr === ra);
+    if(!local && !devSave) return send(403, { ok:false, error:isFlat(MAP_ID) ? 'Tuhle mapu může uložit jen hráč, který je právě připojený ve hře.' : 'Ukládat jde jen z počítače se serverem.' });
+    const dir = kind === 'map' ? 'maps' : kind === 'mission' ? 'missions' : kind === 'anim' && local ? 'anim' : '';      // v63: anim = klíčové pózy z animace.html (public/anim/<název>.json)
+    if(u.pathname === '/dev/audio' && req.method === 'POST'){      // dabing: nahrávka z editoru → public/missions/audio/<název>.<přípona>
+      const ext = ['webm', 'ogg', 'mp3', 'wav', 'm4a'].includes(u.searchParams.get('ext')) ? u.searchParams.get('ext') : 'webm';
+      if(!name) return send(400, { ok:false, error:'Chybí název.' });
+      const chunks = []; let size = 0, big = false;
+      req.on('data', c=>{ size += c.length; if(size > 12e6){ big = true; req.destroy(); } else chunks.push(c); });
+      req.on('end', ()=>{ if(big) return; try { const d = path.join(PUBLIC, 'missions', 'audio'); fs.mkdirSync(d, { recursive:true }); fs.writeFileSync(path.join(d, name + '.' + ext), Buffer.concat(chunks)); console.log(`[editor] uložen zvuk missions/audio/${name}.${ext} (${Math.round(size/1024)} kB)`); send(200, { ok:true, file:name + '.' + ext }); } catch(e){ send(500, { ok:false, error:e.message }); } });
+      return;
+    }
+    if(u.pathname === '/dev/list' && dir){ let f = []; try { f = fs.readdirSync(path.join(PUBLIC, dir)).filter(n=>n.endsWith('.json')).map(n=>n.slice(0, -5)); } catch {} return send(200, { ok:true, files:f }); }
+    if(u.pathname !== '/dev/save' || req.method !== 'POST' || !dir || !name) return send(400, { ok:false, error:'Špatný požadavek.' });
+    let body = '', big = false;
+    req.on('data', c=>{ body += c; if(body.length > (devSave ? 1.5e6 : 8e6)){ big = true; req.destroy(); } });
+    req.on('end', ()=>{ if(big) return; try { const o = JSON.parse(body);
+      if(devSave && !(o && typeof o === 'object' && !Array.isArray(o) && (!o.add || (Array.isArray(o.add) && o.add.length <= 3000)))) return send(400, { ok:false, error:'Tohle není soubor mapy.' });
+      const devMap = kind === 'map' && isFlat(name), pub = devMap && u.searchParams.get('pw') === DEV_PW;
+      if(devMap && u.searchParams.get('pw') && !pub) return send(403, { ok:false, error:'Špatné heslo – mapa se neuložila.' });
+      if(devMap) devWrite(body, pub, name); else { fs.mkdirSync(path.join(PUBLIC, dir), { recursive:true }); fs.writeFileSync(path.join(PUBLIC, dir, name + '.json'), body); } console.log(`[editor] uloženo ${dir}/${name}.json${devSave ? ' (hráč z ' + ra + ')' : ''}`);
+      const live = kind === 'map' && name === MAP_ID && !STATIC; send(200, { ok:true, file:devMap ? (pub ? `výchozí mapa (public/maps/${name}.json) – půjde do příštího vydání` : 'mapa jen na tomhle serveru (složka mapy)') : `public/${dir}/${name}.json`, live, local:devMap && !pub });
+      if(live) setTimeout(()=>{ try { swapMap(MAP_ID, 'uloženo v editoru'); } catch(e){ logError('přepnutí mapy', e); } }, 50); } catch(e){ send(500, { ok:false, error:e.message }); } });
+    return;
+  }
+  let p = decodeURIComponent(req.url.split('?')[0]);
+  if (p === '/') p = '/index.html';
+  let file = path.normalize(path.join(PUBLIC, p));
+  if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
+  for(const id of FLAT_IDS) if(file === devPublic(id) && !STATIC && fs.existsSync(devLocal(id))) file = devLocal(id);      // dev mapa: hráčům i editoru jde místní (rozestavěná) verze
+  // soubory se posílají s ETag: prohlížeč si je zapamatuje a příště se jen zeptá, jestli se změnily (odpověď 304 bez dat).
+  // Kamarádi přes Radmin tak stahují modely jen při prvním připojení, ne po každém obnovení stránky.
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) { res.writeHead(404); return res.end('404'); }
+    const etag = `"${st.size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"`;
+    const head = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control':'no-cache', 'ETag':etag, 'Access-Control-Allow-Origin':'*' };
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, head); return res.end(); }
+    // modely, skripty a zvuky se po síti posílají zabalené (gzip) – u modelů to ušetří asi pětinu dat
+    const zip = GZIP.has(path.extname(file)) && st.size > 1500 && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+    head['Vary'] = 'Accept-Encoding';
+    if (zip) head['Content-Encoding'] = 'gzip'; else head['Content-Length'] = st.size;
+    res.writeHead(200, head);
+    if (req.method === 'HEAD') return res.end();
+    const src = fs.createReadStream(file).on('error', () => res.destroy());
+    if (zip) src.pipe(zlib.createGzip({ level: 5 })).pipe(res); else src.pipe(res);
+  });
+});
+
+// ---------------------------------------------------------------- stav hry
+const COVER_ON = process.env.COVER !== '0';      // zakrytí vegetací pro boty (COVER=0 vypne)
+let nextId = 1;
+const players = new Map();      // id -> player
+// mise (mission.js): rozhraní serveru pro misi; MS se vytvoří níž, až jsou funkce serveru definované
+const MSI = { players, lastShot:null };
+let MS = { on:false, over:false, def:null };
+let score = { us:0, vc:0 };
+let roundSec = ROUND_MINS.includes(+process.env.ROUNDMIN) ? +process.env.ROUNDMIN*60 : Math.max(300, Math.min(7200, Math.round((+process.env.ROUNDMIN || ROUND_TIME/60)*60)));      // délka kola; ROUNDMIN=minuty, v lobby ji mění hostitel
+let roundEndsAt = clock() + roundSec*1000;
+let roundOver = false;
+// lobby: po spuštění serveru se čeká, až hostitel (první připojený člověk) dá START; LOBBY=0 lobby vypne
+let lobby = !process.env.SIM && process.env.LOBBY !== '0', hostId = 0;
+// po STARTu běží odpočet (COUNTDOWN sekund, výchozí 5), teprve pak všichni nastoupí
+const VER = 65, COUNTDOWN = Math.max(0, Number(process.env.COUNTDOWN ?? 5));
+let startAt = 0;
+// obtížnost botů (jen proti lidem – boti mezi sebou hrají pořád stejně, takže vyváženost stran se nemění): přesnost a reakční doba
+const BOT_DIFF = { easy:{ acc:0.45, react:500 }, normal:{ acc:0.7, react:220 }, hard:{ acc:1, react:0 } };
+let botDiff = BOT_DIFF[process.env.BOTDIFF] ? process.env.BOTDIFF : 'normal';
+// denní doba a počasí (vybírá hostitel v lobby): TOD=dawn|day|dusk, WEATHER=clear|rain
+const TODS = ['dawn', 'day', 'dusk'], WEATHERS = ['clear', 'rain'];
+const env = { tod: TODS.includes(process.env.TOD) ? process.env.TOD : 'day', weather: WEATHERS.includes(process.env.WEATHER) ? process.env.WEATHER : 'clear' };
+function beginGame(){
+  lobby = false; startAt = 0; score = { us:0, vc:0 }; resetObjectives(); clearDrops(); clearTraps();
+  for(const p of players.values()){ p.k = 0; p.d = 0; p.alive = false; p.respawnAt = clock() + (p.bot ? 1500 : 400); p.spawned = false; }
+  roundOver = false; roundEndsAt = clock() + roundSec*1000; last = clock();
+  console.log('[delta67] hra začíná');
+  broadcast({ t:'roundStart' }); broadcast(roster());
+}
+// režim útok/obrana: US obsazuje cíle a má omezené posily, VC brání do vypršení času
+let objs = [], tickets = US_TICKETS, vcTickets = VC_TICKETS; const nadeKills = { us:0, vc:0 };
+const US_WAVE = 10000, TICKET_BONUS = Number(process.env.TB ?? 10), VC_RESPAWN = Number(process.env.VR ?? 4800), VC_RESPAWN_STEP = Number(process.env.VRS ?? 6200), VC_HOLD = Number(process.env.VH ?? 3), VC_SPREAD = Number(process.env.VS ?? 0.9);
+let roundT0 = 0;
+let carry = [];      // přenášené věci (nálož / dokumenty), jedna na cíl: { i, kind, team, s:'home'|'held'|'ground'|'armed'|'gone', x, z, tun, by, t, n }
+var tx = {};
+function resetTx(){ for(const t of ['us', 'vc']){ const m = map.transmitters[t]; tx[t] = { team:t, x:m.x, z:m.z, y:m.y, st:0, hp:TX.hp, pts:0, prog:0, by:0 }; } }
+function resetObjectives(){ resetTx(); resetDeliv(); objs = map.objectives.map((o, i)=>({ ...o, i, cap:0, taken:false, st:0, prog:0 }));
+  carry = objs.filter(o=>o.kind !== 'cap').map(o=>({ i:o.i, kind:o.kind, team:o.team, s:'home', x:0, z:0, tun:false, by:0, t:0, n:0 })); roundT0 = clock(); for(const c of carry) carryHome(c); tickets = Number(process.env.TK || Math.round(US_TICKETS * Math.max(1, Math.max(teamCount('us'), teamCount('vc')) / 5))); vcTickets = Number(process.env.TKVC || Math.round(VC_TICKETS * Math.max(1, Math.max(teamCount('us'), teamCount('vc')) / 5))); }   // posily podle velikosti týmů
+
+const BOT_NAMES = {
+  us: ['Kowalski','Reyes','Doc','Sarge','Miller','Jackson','Novak','Murphy','Ortiz','Hayes'],
+  vc: ['Tran','Nguyen','Le','Pham','Hoang','Vu','Dang','Bui','Do','Ho'],
+};
+
+function teamCount(team, includeBots=true){ let n=0; for(const p of players.values()) if(p.team===team && !p.porter && (includeBots || !p.bot)) n++; return n; }
+function humans(){ return [...players.values()].filter(p=>!p.bot); }
+// hostitel = hráč, který hraje přímo na počítači se serverem (localhost); jen když tam nikdo takový není, první připojený.
+// Po obnovení stránky (třeba kvůli nastavení grafiky) tak hostitelem zůstává ten, komu server běží.
+function pickHost(){
+  const h = humans(), cur = h.find(p=>p.id === hostId), loc = h.find(p=>p.local);
+  if(cur && (cur.local || !loc)) return;
+  hostId = loc ? loc.id : h.length ? h[0].id : 0;
+}
+const isLocalAddr = a => !!a && (a === '::1' || a.startsWith('127.') || a.startsWith('::ffff:127.'));
+// AI pomocník editoru: načte se, jen když soubor existuje (starší instalace bez něj běží dál)
+let AI = null; if(!process.env.SIM){ try { AI = (await import('./app/ai.mjs')).createAi({ dir:path.dirname(fileURLToPath(import.meta.url)), isLocal:isLocalAddr }); } catch(e){ console.log('[delta67] AI pomocník editoru není k dispozici: ' + e.message); } }
+
+// ---------------------------------------------------------------- vydání hry (aktualizace)
+// Hráčům (exe) server dává své nainstalované vydání: /vydani/manifest (podepsaný seznam souborů) a /vydani/soubor?p=cesta.
+// Nové vydání přijme jen stálý server spuštěný hlídačem (SERVER-MINIPC.bat → spoustec.mjs) a jen s platným podpisem vydavatele
+// (veřejný klíč je v app/vydavatel.json). Postup: /vydani/novy (podepsaný seznam) → /vydani/nahrat (soubory, které se liší) → /vydani/hotovo.
+// Nasadí se, až nikdo nehraje (nebo po konci kola), a server skončí s kódem 75 – hlídač ho hned pustí znovu už v nové verzi.
+const VYD = { dir:path.dirname(fileURLToPath(import.meta.url)), pub:'', signed:null, cur:null, pend:null, accept:process.env.D67_SPOUSTEC === '1' && !process.env.SIM };
+VYD.pub = V.readPub(path.join(VYD.dir, 'app')); VYD.stage = path.join(VYD.dir, '.vydani-prijem');
+{ const s = V.readSigned(VYD.dir); if(s){ try { VYD.cur = V.open(s, VYD.pub); VYD.signed = s; } catch(e){ console.log('  (vydani.json nejde použít: ' + e.message + ')'); } } }
+if(!process.env.SIM && !VYD.accept && VYD.cur && VYD.cur.ver !== VER) console.log(`  (podepsané vydání je verze ${VYD.cur.ver}, hra je verze ${VER} – kamarádi si odsud novou verzi nestáhnou, dokud nespustíš AKTUALIZACE-PRO-KAMARADY.bat)`);
+function vydaniHttp(req, res){
+  const u = new URL(req.url, 'http://x'), send = (code, o)=>{ res.writeHead(code, { 'Content-Type':'application/json', 'Cache-Control':'no-store', 'Access-Control-Allow-Origin':'*' }); res.end(JSON.stringify(o)); };
+  const P = VYD.pend;
+  if(req.method === 'GET' || req.method === 'HEAD'){
+    if(u.pathname === '/vydani/manifest') return VYD.signed ? send(200, VYD.signed) : send(404, { ok:false, error:'Server nemá žádné podepsané vydání.' });
+    if(u.pathname === '/vydani/stav') return send(200, { ok:true, ver:VER, seq:VYD.cur ? VYD.cur.seq : 0, prijima:VYD.accept, klic:!!VYD.pub, hraci:humans().length, umi:['balik'], balik:BAL.info ? { sha:BAL.info.sha, size:BAL.info.size, seq:BAL.info.seq } : null, ceka:P ? { seq:P.m.seq, ver:P.m.ver, souboru:P.need.size, mam:P.got.size, hotovo:!!P.ready } : null });
+    if(u.pathname === '/vydani/soubor'){ const rel = u.searchParams.get('p') || '';
+      if(!VYD.cur || !VYD.cur.files[rel] || !V.okRel(rel)) return send(404, { ok:false });
+      const f = V.abs(VYD.dir, rel); return fs.stat(f, (err, st)=>{ if(err || !st.isFile()) return send(404, { ok:false });
+        res.writeHead(200, { 'Content-Type':'application/octet-stream', 'Content-Length':st.size, 'Cache-Control':'no-store' }); if(req.method === 'HEAD') return res.end();
+        fs.createReadStream(f).on('error', ()=>res.destroy()).pipe(res); }); }
+    return send(404, { ok:false });
+  }
+  if(req.method !== 'POST') return send(405, { ok:false });
+  if(!VYD.accept) return send(403, { ok:false, error:'Tenhle server nová vydání nepřijímá. Na stálém serveru ho spusť přes SERVER-MINIPC.bat.' });
+  if(!VYD.pub) return send(403, { ok:false, error:'Server nemá veřejný klíč vydavatele (app/vydavatel.json). Zkopíruj na něj složku hry znovu.' });
+  if(u.pathname === '/vydani/novy'){
+    const ch = []; let n = 0, big = false; req.on('data', d=>{ n += d.length; if(n > 3.2e6){ big = true; req.destroy(); return; } ch.push(d); });
+    req.on('end', ()=>{ if(big) return; let signed, m;
+      try { signed = JSON.parse(Buffer.concat(ch).toString('utf8')); m = V.open(signed, VYD.pub); } catch(e){ console.log(`[vydání] odmítnuto od ${req.socket.remoteAddress}: ${e.message}`); return send(403, { ok:false, error:'Vydání odmítnuto: ' + e.message }); }
+      if(VYD.cur && m.seq <= VYD.cur.seq) return send(409, { ok:false, error:'Server už má stejné nebo novější vydání.', seq:VYD.cur.seq });
+      let need; try { need = V.diff(VYD.dir, m, VYD.cur, !VYD.cur || u.searchParams.get('vse') === '1'); } catch(e){ return send(500, { ok:false, error:e.message }); }
+      try { fs.rmSync(VYD.stage, { recursive:true, force:true }); fs.mkdirSync(VYD.stage, { recursive:true }); } catch {}
+      VYD.pend = { signed, m, need:new Set(need), got:new Set(), at:Date.now(), ready:false, force:false, applyAt:0 };
+      console.log(`[vydání] přijímám verzi ${m.ver} (${m.time}) od ${req.socket.remoteAddress}: ${need.length} souborů k nahrání`);
+      send(200, { ok:true, need, hraci:humans().length }); });
+    return;
+  }
+  if(u.pathname === '/vydani/balik'){      // balík hry ke stažení (zip): popis podepsaný vydavatelem v hlavičce, tělo = soubor
+    let d; try { d = V.openData(JSON.parse(Buffer.from(String(req.headers['x-d67-popis'] || ''), 'base64').toString('utf8')), VYD.pub);
+      if(!d || d.d67b !== 1 || !/^[0-9a-f]{64}$/.test(d.sha) || !Number.isInteger(d.size) || d.size < 1 || d.size > 900e6 || !Number.isFinite(d.seq)) throw new Error('popis balíku má špatný tvar'); }
+    catch(e){ req.resume(); console.log(`[balík] odmítnut od ${req.socket.remoteAddress}: ${e.message}`); return send(403, { ok:false, error:'Balík odmítnut: ' + e.message }); }
+    if(BAL.info && d.seq <= BAL.info.seq){ req.resume(); return send(409, { ok:false, error:'Server už má stejný nebo novější balík.' }); }
+    if(BAL.busy){ req.resume(); return send(409, { ok:false, error:'Jiný balík se právě nahrává.' }); }
+    BAL.busy = true; try { fs.mkdirSync(BAL.dir, { recursive:true }); } catch {}
+    const part = path.join(BAL.dir, BAL.file + '.part'), out = fs.createWriteStream(part), h = crypto.createHash('sha256'); let n = 0, bad = '';
+    const done = (code, o)=>{ BAL.busy = false; send(code, o); };
+    req.on('data', c=>{ n += c.length; if(n > d.size){ if(!bad){ bad = 'soubor je větší, než říká popis'; req.unpipe(out); out.destroy(); req.resume(); } return; } h.update(c); });
+    req.pipe(out); out.on('error', ()=>{ if(!bad) bad = 'zápis selhal'; }); req.on('aborted', ()=>{ bad = bad || 'spojení se přerušilo'; out.destroy(); try { fs.unlinkSync(part); } catch {} BAL.busy = false; });
+    req.on('end', ()=>{ out.end(()=>{ if(!bad && (n !== d.size || h.digest('hex') !== d.sha)) bad = 'obsah nesedí s popisem';
+      if(bad){ try { fs.unlinkSync(part); } catch {} return done(400, { ok:false, error:'Balík: ' + bad }); }
+      try { fs.renameSync(part, path.join(BAL.dir, BAL.file)); fs.writeFileSync(path.join(BAL.dir, 'balik.json'), JSON.stringify(d)); } catch(e){ return done(500, { ok:false, error:e.message }); }
+      BAL.info = d; console.log(`[balík] nový balík ke stažení: ${(d.size/1e6).toFixed(0)} MB, verze ${d.ver}`); done(200, { ok:true }); }); });
+    return;
+  }
+  if(!P) return send(409, { ok:false, error:'Žádné vydání se nepřijímá – začni znovu.' });
+  if(u.pathname === '/vydani/nahrat'){ const rel = u.searchParams.get('p') || '';
+    if(!P.need.has(rel) || P.ready){ req.resume(); return send(409, { ok:false, error:'Tenhle soubor server nečeká: ' + rel }); }
+    const [sha, size] = P.m.files[rel], part = path.join(VYD.stage, sha + '.part'), out = fs.createWriteStream(part); let n = 0, bad = '';
+    req.on('data', d=>{ n += d.length; if(n > size && !bad){ bad = 'soubor je větší, než říká vydání'; req.unpipe(out); out.destroy(); req.resume(); } });
+    req.pipe(out); out.on('error', ()=>{ if(!bad) bad = 'zápis selhal'; });
+    req.on('end', ()=>{ out.end(()=>{ if(!bad && (n !== size || V.sha256File(part) !== sha)) bad = 'obsah nesedí s vydáním';
+      if(bad){ try { fs.unlinkSync(part); } catch {} return send(400, { ok:false, error:rel + ': ' + bad }); }
+      try { fs.renameSync(part, path.join(VYD.stage, sha)); } catch(e){ return send(500, { ok:false, error:e.message }); }
+      P.got.add(rel); P.at = Date.now(); send(200, { ok:true, zbyva:P.need.size - P.got.size }); }); });
+    return;
+  }
+  if(u.pathname === '/vydani/hotovo'){
+    const miss = [...P.need].filter(r=>!P.got.has(r)); if(miss.length) return send(409, { ok:false, error:'Chybí soubory.', chybi:miss.slice(0, 50) });
+    P.ready = true; P.force = u.searchParams.get('hned') === '1'; const n = humans().length;
+    console.log(`[vydání] verze ${P.m.ver} je připravená${n && !P.force ? ` – nasadí se, až dohrají (${n} hráčů)` : ''}`);
+    return send(200, { ok:true, stav:n && !P.force ? 'ceka' : 'nasazuji', hraci:n });
+  }
+  send(404, { ok:false });
+}
+// balík hry ke stažení: http://adresa:8067/stahnout – zip s aplikací pro Windows (rozbalit a spustit, nic se neinstaluje)
+const BAL = { dir:path.join(VYD.dir, 'stahnout'), file:'Delta67.zip', info:null, busy:false };
+try { BAL.info = JSON.parse(fs.readFileSync(path.join(BAL.dir, 'balik.json'), 'utf8')); } catch {}
+function stahnoutHttp(req, res){
+  const u = new URL(req.url, 'http://x'), f = path.join(BAL.dir, BAL.file); let st = null; try { st = fs.statSync(f); } catch {}
+  if(u.pathname === '/stahnout/info'){ res.writeHead(200, { 'Content-Type':'application/json', 'Cache-Control':'no-store', 'Access-Control-Allow-Origin':'*' }); return res.end(JSON.stringify({ ok:!!st, size:st ? st.size : 0, ver:BAL.info ? BAL.info.ver : 0 })); }
+  if(u.pathname === '/stahnout/' + BAL.file){
+    if(!st){ res.writeHead(404); return res.end('404'); }
+    res.writeHead(200, { 'Content-Type':'application/zip', 'Content-Length':st.size, 'Content-Disposition':'attachment; filename="Delta67.zip"', 'Cache-Control':'no-cache' });
+    if(req.method === 'HEAD') return res.end();
+    console.log(`[balík] stahuje ${req.socket.remoteAddress}`); return void fs.createReadStream(f).on('error', ()=>res.destroy()).pipe(res);
+  }
+  const mb = st ? Math.round(st.size/1e6) : 0, day = st ? new Date(BAL.info ? BAL.info.seq : st.mtimeMs).toLocaleDateString('cs-CZ') : '';
+  res.writeHead(200, { 'Content-Type':'text/html; charset=utf-8', 'Cache-Control':'no-store' });
+  res.end(`<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Delta 67 – stáhnout</title>
+<style>body{margin:0;background:#0d100b;color:#e9e4d0;font:16px/1.55 system-ui,Segoe UI,sans-serif}main{max-width:680px;margin:0 auto;padding:48px 20px}h1{font-size:54px;margin:0 0 4px;letter-spacing:.5px}h1 b{color:#e48a32}
+.lead{color:#a29f88;margin:0 0 28px}a.btn{display:block;background:#e48a32;color:#1a1206;text-decoration:none;font-weight:800;font-size:20px;padding:16px 20px;text-align:center;letter-spacing:.5px}a.btn:hover{background:#f39a44}
+a.btn small{display:block;font-weight:500;font-size:13px;letter-spacing:0;opacity:.8}.no{border:1px solid #3a3d2e;padding:16px 20px;color:#a29f88}ol{padding-left:22px}li{margin:6px 0}b{color:#fff}a{color:#e48a32}h2{font-size:15px;letter-spacing:2px;text-transform:uppercase;color:#e48a32;margin:34px 0 6px}code{background:#1d2017;padding:1px 6px}</style>
+<main><h1>Delta <b>67</b></h1><p class="lead">Taktická hra z Vietnamu pro partu kamarádů.</p>
+${st ? `<a class="btn" href="/stahnout/${BAL.file}">Stáhnout hru pro Windows<small>zip · ${mb} MB · ${day} · nic se neinstaluje</small></a>` : '<div class="no">Balík ke stažení tu zatím není. Hrát jde hned v prohlížeči – odkaz je dole.</div>'}
+<h2>Jak na to</h2><ol><li>Stáhni zip a <b>rozbal ho</b> kamkoli (plocha, Dokumenty). Nespouštěj hru přímo ze zipu.</li><li>Ve složce <code>Delta 67</code> spusť <b>Delta 67.exe</b>.</li><li>Windows může napsat „Neznámý vydavatel“: klikni na <b>Další informace → Přesto spustit</b>.</li><li>Při prvním spuštění povol hru ve firewallu (soukromé sítě).</li></ol>
+<h2>Aktualizace</h2><p>Hra se <b>aktualizuje sama při každém spuštění</b> – stáhne jen to, co se změnilo. Zip už znovu stahovat nemusíš. Když se něco pokazí, ve složce je <code>OPRAVIT-HRU.bat</code>, který soubory zkontroluje a poškozené stáhne znovu.</p>
+<h2>Bez stahování</h2><p>Hra běží i v prohlížeči (Chrome nebo Edge): <a href="/">hrát v prohlížeči</a>.</p></main></html>`);
+}
+function vydaniTick(){
+  const P = VYD.pend; if(!P) return; const now = Date.now();
+  if(!P.ready){ if(now - P.at > 30*60000){ console.log('[vydání] nahrávání se nedokončilo, ruším'); VYD.pend = null; try { fs.rmSync(VYD.stage, { recursive:true, force:true }); } catch {} } return; }
+  const n = humans().length;
+  if(!P.applyAt){
+    if(n && !P.force && !lobby && !roundOver) return;      // hraje se: počkat na konec kola
+    if(n){ broadcast({ t:'note', text:'Nová verze hry: server se za 10 vteřin restartuje. Spusť hru znovu, aktualizuje se sama.' }); }
+    P.applyAt = now + (n ? 10000 : 300); return;
+  }
+  if(now < P.applyAt) return;
+  try { const r = V.apply(VYD.dir, P.signed, P.m, [...P.need], VYD.stage); console.log(`[vydání] nasazena verze ${P.m.ver}: ${r.changed} souborů změněno, ${r.removed} smazáno – restartuji`); LOG.write(' ', `vydání ${P.m.ver} (${P.m.time}) nasazeno, restart`); }
+  catch(e){ P.tries = (P.tries || 0) + 1; console.log(`[vydání] nasazení se nepovedlo (${e.message}) – pokus ${P.tries}/20`);      // soubor může být chvíli otevřený; soubory vydání zůstávají v mezisložce, takže jde zkusit znovu
+    if(P.tries >= 20){ logError('nasazení vydání', e); VYD.pend = null; } else P.applyAt = now + 5000; return; }
+  process.exit(75);
+}
+if(!process.env.SIM) setInterval(vydaniTick, 1000);
+
+// složení botů v týmu: střelec, kulometčík, medik, střelec, odstřelovač – doplňuje se profese, která zrovna chybí
+const KEY_ROLES = ['eng', 'medic', 'radio'];      // bez nich tým nemá vysílač, nástup u medika ani minomet – když je nehraje člověk, vezme je bot
+function botClass(team, self){
+  const others = [...players.values()].filter(o=>o.team === team && o !== self);
+  for(const k of KEY_ROLES) if(process.env['BOT' + k.toUpperCase()] !== '0' && !others.some(o=>o.cls === k)) return k;
+  const want = ['rifle', 'mg', process.env.BOTGREN === '0' ? 'marks' : 'gren', process.env.BOTSNIPER === '0' ? 'rifle' : 'sniper', 'marks', 'scout', 'rifle'], have = {};
+  for(const o of others) if(o.bot) have[o.cls] = (have[o.cls] || 0) + 1;
+  for(const c of want){ if(have[c] > 0) have[c]--; else return c; }
+  return 'rifle';
+}
+function makePlayer(name, team, bot=false){
+  const id = nextId++;
+  if(!name){ const used = new Set([...players.values()].map(p=>p.name)); name = BOT_NAMES[team]?.find(n=>!used.has(n)) || (String(team).toUpperCase() + '-' + id); }
+  const p = { id, name, team, bot, x:0, y:10, z:0, yaw:0, pitch:0, flags:0, hp:100, alive:false, respawnAt:clock()+ (bot?1500:500), k:0, d:0, lastShot:0, ws:null, inTunnel:false,
+    cls: bot ? botClass(team) : 'rifle', look: bot ? id % 3 : 0, items:{} };   // profese a vzhled (boti: z pěti jeden kulometčík a jeden medik)
+  p.w = CLASSES[p.cls].w[team];
+  players.set(id, p);
+  return p;
+}
+
+// omezené profese (granátník, odstřelovač, ženista / sapér, radista): nejvýš 1 na 4 hráče strany. Člověk má přednost před botem.
+function fitClass(p){
+  if(MS.on || !CLS_LIMITED.includes(p.cls)){ p.w = p.bot || !p.lo ? p.w : p.lo[p.team].w; return; }
+  const team = [...players.values()].filter(o=>o.team === p.team), lim = clsLimit(team.length), same = team.filter(o=>o.id !== p.id && o.cls === p.cls), hum = same.filter(o=>!o.bot), bots = same.filter(o=>o.bot);
+  if(p.bot ? same.length >= lim : hum.length >= lim){
+    if(!p.bot) send(p, { t:'note', text:`Profese ${CLASSES[p.cls].nameT?.[p.team] || CLASSES[p.cls].name} je obsazená (nejvýš ${lim} na stranu). Nastupuješ jako Střelec.` });
+    p.cls = 'rifle';
+  } else while(!p.bot && hum.length + bots.length >= lim && bots.length){ const b = bots.pop(); b.cls = 'rifle'; b.w = CLASSES.rifle.w[b.team]; }      // bot uvolní místo člověku
+  p.w = CLASSES[p.cls].w[p.team];
+}
+function cleanLo(lo){
+  const out = {};
+  for(const t of ['us','vc']){ const v = (lo && lo[t]) || {}; const cls = classFor(v.cls, v.w); out[t] = { cls, w: CLASSES[cls].w[t], look: Math.abs(v.look|0) % TEAMS[t].looks.length }; }
+  return out;
+}
+
+// nástupiště USA: základna → Ap Thanh → předmostí (po splnění prvního cíle); když Vietcong obsadí Ap Thanh, nastupuje se zase na základně
+function usSpawnList(first){ return (objs.some(o=>o.team === 'us' && o.taken) ? map.spawns.usEast : (first || objs.some(o=>o.team === 'vc' && o.kind === 'cap' && o.taken)) ? map.spawns.us : map.spawns.usFwd); }
+function pickSpawn(team, first){
+  const list = team !== 'us' ? map.spawns.vc : usSpawnList(first);
+  let best = list[0], bestScore = -1;
+  for(const s of list){
+    let nearest = 1e9;
+    for(const o of players.values()) if(o.alive && o.team!==team) nearest = Math.min(nearest, Math.hypot(o.x-s[0], o.z-s[1]));
+    const sc = nearest + Math.random()*15;
+    if(sc > bestScore){ bestScore=sc; best=s; }
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------- věci v inventáři (kouřovnice, lékárničky, svítilna)
+// výstroj profese: plná jen při prvním nástupu v kole, potom polovina (nářadí – roznětka, dalekohled – vždy). Další zásoby: padlí, vysílač, dodávky.
+function giveStart(p){ const cls = (CLS_ITEMS[p.cls] || {})[p.team] || {}, first = p.bot || !p.gotStart, extra = {}; p.gotStart = true;
+  for(const k in cls){ const kd = ITEMS[k].kind; extra[k] = first || kd === 'det' || kd === 'binoc' ? cls[k] : Math.ceil(cls[k]/2); }
+  p.items = { ...(ITEM_START[p.team] || {}), ...extra }; p.useI = null; p.tb = p.td = null; p.limpUntil = 0; sendInv(p); }
+function sendInv(p){ if(!p.bot) send(p, { t:'inv', it:p.items }); }
+const CRATE_R = 3.2, CRATE_AMMO_EVERY = 25000;
+// ---- kontejnery: bedna se zásobou z dodávek (us1 / vc1), výbava u vysílače za body (tx), padlý voják (b<id>), vrak / nosič (w<id>)
+var bodies = [], bodySeq = 1; const crateStock = {};
+const bodyMsg = b => [b.id, r2(b.x), r2(b.y), r2(b.z), b.tun ? 1 : 0, b.name, b.team, b.pid || 0, b.kind || 0];
+const LOOT_KINDS = ['heal', 'smoke', 'trap'];
+function addBody(p, extra){
+  const items = {}; for(const k in p.items) if(p.items[k] > 0 && ITEMS[k] && LOOT_KINDS.includes(ITEMS[k].kind)) items[k] = p.items[k];
+  if(extra) for(const k in extra) items[k] = (items[k] || 0) + extra[k];
+  if(p.bot && !Object.keys(items).length) return null;
+  const b = { id:bodySeq++, x:p.x, y:p.y, z:p.z, tun:!!p.inTunnel, name:p.name, team:p.team, pid:p.bot ? 0 : p.id, items, at:clock() };
+  bodies.push(b); while(bodies.length > 40) removeBody(bodies[0]); broadcast({ t:'body', d:bodyMsg(b) }); return b;
+}
+function removeBody(b){ if(!bodies.includes(b)) return; bodies = bodies.filter(o=>o !== b); broadcast({ t:'unbody', id:b.id }); }
+function clearBodies(){ bodies = []; broadcast({ t:'bodies', list:[] }); for(const k in crateStock) delete crateStock[k]; }
+const canCarry = (p, i) => !!ITEMS[i] && (ITEMS[i].kind !== 'trap' || !!CLASSES[p.cls]?.traps);      // nástrahy a nálože unese jen ženista / sapér (i ty nepřátelské)
+function contOf(me, id){
+  if(!me.alive || roundOver || typeof id !== 'string') return null;
+  if(id === 'tx'){ const T = tx[me.team]; if(!T || T.st !== 1 || me.inTunnel || Math.hypot(T.x - me.x, T.z - me.z) > 4.5) return null;
+    const stock = {}; for(const k in TX.shop){ const it = ITEMS[k]; if(it && (!it.team || it.team === me.team) && (!it.cls || it.cls === me.cls)) stock[k] = 99; }
+    return { stock, cost:TX.shop, pts:Math.floor(T.pts) }; }
+  if(id[0] === 'b'){ const b = bodies.find(b=>'b' + b.id === id); if(!b || b.tun !== !!me.inTunnel || Math.hypot(b.x - me.x, b.z - me.z) > (b.kind ? 7.5 : 3.2)) return null; return { stock:b.items, body:b }; }
+  const c = (map.supply || []).find(c=>c.id === id); if(!c || c.team !== me.team || !!c.tun !== !!me.inTunnel || Math.hypot(c.x - me.x, c.z - me.z) > CRATE_R) return null;
+  return { stock:crateStock[c.id] || (crateStock[c.id] = {}), crate:c };
+}
+function sendCont(me, id){ const C = contOf(me, id); send(me, { t:'cinv', c:id, stock:C ? C.stock : {}, cost:C && C.cost ? C.cost : null, pts:Math.floor(tx[me.team]?.pts || 0), gone:C ? 0 : 1 }); }
+function takeFromCrate(me, m){
+  if(!me.alive || roundOver) return;
+  if(m.i !== 'ammo'){
+    const C = contOf(me, m.c), it = ITEMS[m.i]; if(!C || !it || !(C.stock[m.i] > 0)) return sendCont(me, m.c);
+    const n = me.items[m.i] || 0; if(n >= it.max || !canCarry(me, m.i)) return;
+    if(C.cost){ const T = tx[me.team], c = C.cost[m.i] || 1; if(T.pts < c) return; T.pts -= c; } else if(--C.stock[m.i] <= 0) delete C.stock[m.i];
+    me.items[m.i] = n + 1; if(m.i === 'trap_c4') me.items.detonator = 1;
+    sendInv(me); sendCont(me, m.c); return;
+  }
+  const c = (map.supply || []).find(c=>c.id === m.c); if(!c || c.team !== me.team || !!c.tun !== !!me.inTunnel) return;
+  if(Math.hypot(c.x - me.x, c.z - me.z) > CRATE_R) return;
+  if(m.i === 'ammo'){ const now = clock(); if(now - (me.crateAmmoAt || 0) < CRATE_AMMO_EVERY) return; me.crateAmmoAt = now; send(me, { t:'ammo', by:'Bedna', mags:2 }); return; }
+  const it = ITEMS[m.i]; if(!it || (it.team && it.team !== me.team) || (it.cls && it.cls !== me.cls)) return;
+  const n = me.items[m.i] || 0; if(n >= it.max) return;
+  me.items[m.i] = n + 1; sendInv(me);
+}
+function useItem(me, m){
+  const it = ITEMS[m.i], now = clock();
+  if(!it || !me.alive || roundOver || !(me.items[m.i] > 0)) return;
+  if(it.kind === 'heal'){
+    if(m.beg){ me.useI = m.i; me.useAt = now; return; }                                    // začátek ošetřování (klient ukazuje ukazatel)
+    if(me.useI !== m.i || now - me.useAt < it.time*1000*0.75 || me.hp >= 100) { me.useI = null; return; }
+    me.useI = null; me.items[m.i]--; me.hp = Math.min(100, me.hp + it.heal); sendInv(me);
+  }
+}
+function respawn(p){
+  const [x,z] = pickSpawn(p.team, !p.spawned); p.spawned = true;
+  if(p.lo && (p.cls !== p.lo[p.team].cls || p.w !== p.lo[p.team].w || p.look !== p.lo[p.team].look)){ p.cls = p.lo[p.team].cls; p.w = p.lo[p.team].w; p.look = p.lo[p.team].look; fitClass(p); broadcast(roster()); }
+  if(p.bot){ const c0 = p.cls; if(!KEY_ROLES.includes(p.cls) && !MS.on){ const k = botClass(p.team, p); if(KEY_ROLES.includes(k)) p.cls = k; } fitClass(p); if(p.cls !== c0) broadcast(roster()); p.w = CLASSES[p.cls].w[p.team]; p.shellsLeft = undefined; }
+  p.x = x; p.z = z; p.y = map.surface(x,z).y; p.hp = 100; p.alive = true; p.inTunnel = false;
+  p.supplies = 5; p.nades = CLASSES[p.cls]?.nades ?? NADE.count; p.nadeAt = clock() + 6000 + Math.random()*20000; p.ammo = WEAPONS[p.w].mag; p.reloadUntil = 0;
+  p.spawnClk = clock(); p.hist = []; p.shotsIn = {}; p.rlUntil = 0; p.pri = p.side = null; p.am = p.rs = undefined;      // kontrola zásahů: historie poloh a náboje v zásobnících začínají znovu
+  const toward = p.team==='us' ? map.villages[0] : map.villages[1];
+  p.yaw = Math.atan2(-(toward.x - x), -(toward.z - z));
+  let tun = 0;
+  const rm = radioSpawn(p, x, z);
+  if(rm){ p.x = rm.at[0]; p.z = rm.at[1]; p.y = map.surface(p.x, p.z).y; p.yaw = rm.r.yaw; if(!p.bot) send(p, { t:'note', text:`Nastupuješ u medika (${rm.r.name}) · −${TX.spawn} bodů vysílače.` }); }
+  else if(!p.bot && p.team === 'vc' && map.tunSpawn && !MS.on && process.env.TUNSPAWN !== '0'){      // lidé z VC nastupují v komoře tunelu ve svahu, boti před vchodem
+    const t = map.tunSpawn; p.x = t.x1 + Math.random()*(t.x2 - t.x1); p.z = t.z1 + Math.random()*(t.z2 - t.z1); p.y = TUNNEL_FLOOR; p.inTunnel = true; p.flags = 4 | 8; p.yaw = Math.PI/2; tun = 1; }
+  giveStart(p);
+  if(p.bot) resetBot(p);
+  broadcast({ t:'spawn', id:p.id, x:p.x, y:p.y, z:p.z, yaw:p.yaw, tun, cls:p.cls, w:p.w });
+}
+
+// nástup na zadané místo (mise: start hráče, jednotky z editoru)
+// nástup u radisty: žije, je na povrchu, 5 s po něm nikdo nestřílel, nepřítel není do 15 m; jedna vlna za 15 s
+function radioSpawn(p, sx, sz){
+  if(MS.on || !p.spawned || process.env.RADIOSPAWN === '0') return null;
+  const now = clock(), f = teamFocus(p.team), T = tx[p.team];
+  if(T.pts < TX.spawn) return null;                                    // nástup u medika stojí body vysílače
+  for(const r of players.values()){
+    if(r.id === p.id || r.team !== p.team || r.cls !== 'medic' || !r.alive || r.inTunnel || (r.flags & 16) || now - (r.hitAt || 0) < RADIO.calm*1000) continue;
+    if(!(now < (r.radioUntil || 0)) && now < (r.radioNext || 0)) continue;
+    if(r.bot && f && Math.hypot(r.x - f.x, r.z - f.z) > Math.hypot(sx - f.x, sz - f.z) - 15) continue;      // bot radista vzadu nikomu nepomůže – nástup u něj jen když je blíž cíli útoku než běžné nástupiště
+    let near = false; for(const o of players.values()) if(o.alive && o.team !== r.team && !o.inTunnel && Math.hypot(o.x - r.x, o.z - r.z) < RADIO.enemy){ near = true; break; }
+    if(near) continue;
+    const bx = Math.sin(r.yaw), bz = Math.cos(r.yaw);      // za zády radisty, v půlkruhu
+    for(let k=0;k<10;k++){ const a = (Math.random() - 0.5)*2.4, d = 2 + Math.random()*2.5, x = r.x + (bx*Math.cos(a) - bz*Math.sin(a))*d, z = r.z + (bx*Math.sin(a) + bz*Math.cos(a))*d, s = map.surface(x, z);
+      if(s.swim || s.wade > 0.3 || Math.abs(s.y - r.y) > 1.5) continue; const c = map.collide(x, z, s.y, 0.4, 1.7); if(Math.hypot(c[0] - x, c[1] - z) > 0.05) continue;
+      if(!(now < (r.radioUntil || 0))){ r.radioUntil = now + 1500; r.radioNext = now + RADIO.every*1000; }
+      T.pts -= TX.spawn; return { r, at:[x, z] }; }
+  }
+  return null;
+}
+// ---------------------------------------------------------------- dodávky zásob: vrtulník (USA) a nosiči (Vietcong)
+var heli = null, deliv = {}; const DWARN = Number(process.env.DELIVWARN) || DELIV.warn;
+const rnd2 = a => a[0] + Math.random()*(a[1] - a[0]);
+function resetDeliv(){ heli = null; const t0 = clock(); for(const t of ['us', 'vc']) deliv[t] = { next:t0 + rnd2(DELIV.first)*1000*(Number(process.env.DELIVK) || 1), warned:false, route:0 };
+  for(const p of [...players.values()]) if(p.porter) removePlayer(p.id); porterGroups = {}; }
+function addStock(id, pack){ const s = crateStock[id] || (crateStock[id] = {}); for(const k in pack) s[k] = (s[k] || 0) + pack[k]; }
+function teamNote(team, text){ for(const p of players.values()) if(!p.bot && p.team === team) send(p, { t:'note', text }); }
+// hlášení do vysílačky: vlastní radista vždy, nepřátelský jen když jeho straně běží vysílač (odposlech)
+function radioWarn(side, what, route){
+  for(const p of players.values()){ if(p.bot || p.cls !== 'radio') continue;
+    if(p.team === side) send(p, { t:'radioMsg', text:`${what} dorazí asi za ${Math.max(1, Math.round(DWARN/60))} min. Trasa: ${route}.` });
+    else if(tx[p.team].st === 1) send(p, { t:'radioMsg', text:`Odposlech: nepřítel čeká ${side === 'us' ? 'zásobovací vrtulník' : 'nosiče se zásobami'} asi za ${Math.max(1, Math.round(DWARN/60))} min. Trasa: ${route}.` }); }
+}
+function heliPath(r){      // body trasy s výškou: let ve výšce, posledních 90 m klesání na heliport
+  const P = r.pts, H = DELIV.heli, out = []; let L = 0; for(let i=0;i<P.length;i++){ if(i) L += Math.hypot(P[i][0] - P[i-1][0], P[i][1] - P[i-1][1]); out.push({ x:P[i][0], z:P[i][1], s:L }); }
+  return { pts:out, L, pad:map.height(P[P.length-1][0], P[P.length-1][1]) + 0.3 };
+}
+function heliAt(h, s){
+  const P = h.path.pts; let i = 1; while(i < P.length - 1 && P[i].s < s) i++; const a = P[i-1], b = P[i], k = Math.max(0, Math.min(1, (s - a.s)/Math.max(1, b.s - a.s)));
+  h.x = a.x + (b.x - a.x)*k; h.z = a.z + (b.z - a.z)*k; const left = h.path.L - s, top = Math.max(map.height(h.x, h.z), 0) + DELIV.heli.alt;
+  h.y = left < 90 ? h.path.pad + (top - h.path.pad)*Math.pow(left/90, 0.8) : top;
+  const dx = (b.x - a.x)*(h.st === 3 ? -1 : 1), dz = (b.z - a.z)*(h.st === 3 ? -1 : 1); h.yaw = Math.atan2(-dz, dx);
+}
+function heliHit(dmg, by){
+  if(!heli || heli.st === 4 || !(dmg > 0)) return; heli.hp -= dmg; if(heli.hp > 0) return;
+  const gx = heli.x, gz = heli.z, gy = Math.max(map.height(gx, gz), WATER_Y), full = !heli.unloaded;
+  broadcast({ t:'heliDown', p:[r2(gx), r2(gy), r2(gz)], from:[r2(heli.x), r2(heli.y), r2(heli.z)], yaw:+heli.yaw.toFixed(2), by:by || 0 });
+  const w = { id:bodySeq++, x:gx, y:gy, z:gz, tun:false, name:'Vrak vrtulníku', team:'', pid:0, kind:1, items:full ? { ...DELIV.us } : { bandage:2, medkit:1 }, at:clock() + 240000 };      // vrak jde vybrat 8 minut, kdokoli
+  bodies.push(w); broadcast({ t:'body', d:bodyMsg(w) }); heli = null;
+  teamNote('us', full ? 'Zásobovací vrtulník byl sestřelen. Zásoby jsou ve vraku.' : 'Vrtulník byl sestřelen při odletu.'); teamNote('vc', 'Vrtulník sestřelen! Vrak se dá vybrat.');
+  if(!SIM) console.log('[delta67] vrtulník sestřelen');
+}
+// kulka: úsečka výstřelu prošla kolem vrtulníku
+/* v65: palubní střelci (M60 v obou dveřích). Střílí krátké dávky po Vietcongu (boti i hráči), kterého mají na dostřel a ve výhledu
+   na svém boku; z letícího stroje jsou nepřesní – většina ran jde do země kolem cíle. Pravidla DELIV.heli.gun v map.js. HELIGUN=0 vypne. */
+const HELI_GUNNER = { id:0, team:'us', k:0, name:'Palubní střelec' };
+function heliGunPos(side){ const G = DELIV.heli.gun, ca = Math.cos(heli.yaw), sa = Math.sin(heli.yaw), lx = G.at[0], lz = side*G.at[2]; return [heli.x + lx*ca + lz*sa, heli.y + G.at[1], heli.z - lx*sa + lz*ca]; }
+function heliGun(now){
+  const G = DELIV.heli.gun; if(!G || roundOver || process.env.HELIGUN === '0') return;
+  const g = heli.gun || (heli.gun = { next:now + 1500, left:0, tgt:null, side:1, shotAt:0 });
+  if(g.left > 0){
+    if(now < g.shotAt) return; const t = g.tgt; if(!t || !t.alive || t.inTunnel || t.team !== 'vc'){ g.left = 0; g.next = now + 500; return; }
+    const o = heliGunPos(g.side), ty = t.y + (t.crouch ? 0.7 : 1.1), d = Math.hypot(t.x - o[0], ty - o[1], t.z - o[2]) || 1;
+    const p = G.hit * Math.max(0.35, Math.min(1, 1.5 - d/G.range)) * (heli.st === 2 ? 1.6 : 1) * (g.back ? G.hitBack : 1), hit = Math.random() < p;
+    let e; if(hit) e = [t.x, ty, t.z]; else { const a = Math.random()*6.283, r = 1.2 + Math.random()*G.spread, ex = t.x + Math.cos(a)*r, ez = t.z + Math.sin(a)*r; e = [ex, Math.max(map.height(ex, ez), WATER_Y), ez]; }
+    broadcast({ t:'shot', id:0, w:'m60', o:o.map(r2), e:e.map(r2), hg:g.side });
+    if(hit){ const dh = Math.hypot(t.x - o[0], t.z - o[2]) || 1; applyDamage(t, Math.round(G.dmg*(0.8 + Math.random()*0.4)), HELI_GUNNER, 'm60', false, [(t.x - o[0])/dh, (t.z - o[2])/dh]); }
+    g.left--; g.shotAt = now + G.rof; if(g.left <= 0) g.next = now + G.pause[0] + Math.random()*(G.pause[1] - G.pause[0]); return;
+  }
+  if(now < g.next) return; g.next = now + 450;
+  const ca = Math.cos(heli.yaw), sa = Math.sin(heli.yaw); let best = null, bd = Infinity, bs = 1;
+  const th = g.threat && g.threat.until > now && g.threat.t.alive ? g.threat.t : null; if(!th) g.threat = null;
+  for(const t of players.values()){
+    if(t.team !== 'vc' || !t.alive || t.inTunnel || t.cine > now) continue;
+    const dx = t.x - heli.x, dz = t.z - heli.z, dh = Math.hypot(dx, dz); if(dh > G.range || dh < 3) continue;
+    const lx = dx*ca - dz*sa - G.at[0], lz = dx*sa + dz*ca, side = lz >= 0 ? 1 : -1;
+    if(Math.abs(Math.atan2(lx, Math.abs(lz))) > G.arc) continue;                       // mimo výstřel ze dveří (příď, ocas)
+    if(heli.y + G.at[1] - t.y < dh*0.12 && heli.st !== 2) continue;                      // skoro vodorovně za letu nestřílí
+    const o = heliGunPos(side); if(!map.los(o[0], o[1], o[2], t.x, t.y + 1.0, t.z)) continue;
+    const sc = t === th ? -1 : dh * (0.7 + Math.random()*0.6); if(sc < bd){ bd = sc; best = t; bs = side; }
+  }
+  if(best){ const B = best === th ? G.burstBack : G.burst; g.back = best === th; g.tgt = best; g.side = bs; g.left = B[0] + Math.floor(Math.random()*(B[1] - B[0] + 1)); g.shotAt = now + 350; }
+}
+function heliShot(me, o, e, w){
+  if(!heli || me.team === 'us' || !Array.isArray(o) || !Array.isArray(e)) return;
+  const dx = e[0]-o[0], dy = e[1]-o[1], dz = e[2]-o[2], L2 = dx*dx + dy*dy + dz*dz || 1, cx = heli.x, cy = heli.y + 1.5, cz = heli.z;
+  const k = Math.max(0, Math.min(1.25, ((cx-o[0])*dx + (cy-o[1])*dy + (cz-o[2])*dz)/L2));      // střela za vrtulníkem končí až v dálce, proto i kousek za koncem
+  if(Math.hypot(o[0] + dx*k - cx, o[1] + dy*k - cy, o[2] + dz*k - cz) < DELIV.heli.r*2.5) heliThreat(me);      /* v65: kulky vrtulník nepoškodí (sestřelí ho jen B-40), ale palubní střelec si střelce všimne a pálí po něm delší dávku */
+}
+function heliThreat(p){ if(heli && p && p.team === 'vc') (heli.gun || (heli.gun = { next:clock() + 400, left:0, tgt:null, side:1, shotAt:0 })).threat = { t:p, until:clock() + 7000 }; }
+function porterArrived(b){ addStock('vc1', b.items); const g = porterGroups[b.grp]; if(g) g.ok++; removePlayer(b.id); broadcast(roster()); porterDone(b.grp); }
+// skupina nosičů je u konce (všichni došli nebo padli): hlášení Vietcongu, kolik zásob dorazilo
+var porterGroups = {}, porterSeq = 1;
+function porterDone(grp){ const g = porterGroups[grp]; if(!g || [...players.values()].some(p=>p.porter && p.grp === grp && p.alive)) return; delete porterGroups[grp];
+  teamNote('vc', g.ok === DELIV.porters ? 'Nosiči donesli zásoby – bedna v tunelu je doplněná.' : g.ok ? `Došli jen ${g.ok} nosiči ze ${DELIV.porters} – bedna v tunelu je doplněná zčásti.` : 'Nosiči nedošli. Zásoby zůstaly ležet na stezce.');
+  if(!g.ok) teamNote('us', 'Zásobovací skupina Vietcongu je zničená – zásoby leží na stezce.'); }
+function updateDeliv(dt, now){
+  if(roundOver || process.env.DELIV === '0') return;
+  for(const side of ['us', 'vc']){ const D = deliv[side]; if(!D) continue;
+    if(!D.warned && now >= D.next - DWARN*1000){ D.warned = true; D.route = process.env.DELIVROUTE != null ? Number(process.env.DELIVROUTE) % 3 : Math.floor(Math.random()*3);
+      radioWarn(side, side === 'us' ? 'Zásobovací vrtulník' : 'Nosiči se zásobami', map.routes[side === 'us' ? 'heli' : 'trail'][D.route].name); }
+    if(now < D.next) continue;
+    D.next = now + rnd2(DELIV.every)*1000*(Number(process.env.DELIVK) || 1); D.warned = false; D.told = false;
+    if(side === 'us'){ if(!heli){ heli = { path:heliPath(map.routes.heli[D.route]), s:0, st:1, hp:DELIV.heli.hp, x:0, y:0, z:0, yaw:0, unloaded:false }; heliAt(heli, 0); teamNote('us', 'Zásobovací vrtulník je na cestě.'); } }
+    else { const r = map.routes.trail[D.route], pack = Object.entries(DELIV.vc).flatMap(([k, n])=>Array(n).fill(k)), grp = porterSeq++; porterGroups[grp] = { ok:0 };
+      for(let i=0;i<DELIV.porters;i++){ const p = makePlayer('Nosič ' + (i + 1), 'vc', true); p.porter = true; p.grp = grp; p.bornAt = now; p.cls = 'rifle'; p.w = 'sks';
+        spawnAt(p, r.pts[0][0] + (Math.random() - 0.5)*5, r.pts[0][1] + (Math.random() - 0.5)*5, 0);
+        p.items = {}; pack.forEach((k, j)=>{ if(j % DELIV.porters === i) p.items[k] = (p.items[k] || 0) + 1; }); p.order = process.env.PORTERHOLD ? { k:'hold', by:p.id, x:p.x, z:p.z, until:now + 3600000 } : { k:'path', pts:r.pts, i:1 }; }      // PORTERHOLD: nosiči stojí na místě (jen pro snímky do příručky)
+      broadcast(roster()); teamNote('vc', 'Nosiči se zásobami vyrazili po stezce ' + r.name + '.'); }
+  }
+  if(!heli) return;
+  // boti Vietcongu po vrtulníku střílejí, když ho mají na dostřel (ať jde sestřelit i ve hře s boty)
+  if(now >= (heli.botAt || 0)){ heli.botAt = now + 700;
+    for(const b of players.values()){ if(!heli) break; if(!b.bot || b.porter || b.team !== 'vc' || !b.alive || b.inTunnel || Math.hypot(b.x - heli.x, b.z - heli.z) > 150 || Math.random() > 0.3) continue;
+      const hit = Math.random() < 0.45, e = [r2(heli.x + (hit ? 0 : (Math.random() - 0.5)*14)), r2(heli.y + 1.5 + (hit ? 0 : (Math.random() - 0.5)*8)), r2(heli.z + (hit ? 0 : (Math.random() - 0.5)*14))];
+      if(WEAPONS[b.w]?.launcher){ if(WEAPONS[b.w].launcher === 'b40' && now >= (b.heliRpg || 0) && Math.hypot(b.x - heli.x, b.z - heli.z) < 110 && map.los(b.x, b.y + 1.5, b.z, heli.x, heli.y + 1.5, heli.z)){ b.heliRpg = now + 9000;      /* v65: bot s B-40 po vrtulníku vypálí raketu (s předstihem a chybou) */
+          const P = SHELLS.b40, d0 = Math.hypot(heli.x - b.x, heli.y - b.y, heli.z - b.z), tt = d0/P.speed, sp = heli.st === 2 ? 0 : DELIV.heli.speed, er = ()=>(Math.random() - 0.5)*d0*0.09;
+          const tx = heli.x + Math.cos(heli.yaw)*sp*tt + er(), tz = heli.z - Math.sin(heli.yaw)*sp*tt + er(), ty = heli.y + 1.5 + er()*0.5 + 0.5*P.grav*tt*tt, o = [b.x, b.y + 1.5, b.z];
+          fireShell(b, o, [tx - o[0], ty - o[1], tz - o[2]]); heliThreat(b); }
+        continue; }
+      broadcast({ t:'shot', id:b.id, w:b.w, o:[r2(b.x), r2(b.y + 1.5), r2(b.z)], e }); if(hit && Math.random() < 0.5) heliThreat(b); }
+    if(!heli) return; }
+  heliGun(now);
+  const H = DELIV.heli, slow = Math.max(0.25, Math.min(1, (heli.path.L - heli.s)/120));      // u heliportu zpomalí (přiblížení i rozlet)
+  if(heli.st === 1){ heli.s += H.speed*slow*dt; if(heli.s >= heli.path.L){ heli.s = heli.path.L; heli.st = 2; heli.until = now + H.ground*1000; } heliAt(heli, heli.s); }
+  else if(heli.st === 2){ if(!heli.unloaded && now >= heli.until - (H.ground - H.unload)*1000){ heli.unloaded = true; addStock('us1', DELIV.us); teamNote('us', 'Vrtulník vyložil zásoby – bedna na základně je doplněná.'); }
+    if(now >= heli.until) heli.st = 3; }
+  else { heli.s -= H.speed*slow*dt; heliAt(heli, Math.max(0, heli.s)); if(heli.s <= 0) heli = null; }
+}
+// ---------------------------------------------------------------- zvedání padlých
+// Padlý člověk s nástupem počká (nejdéle 30 s), když je do 25 m živý medik jeho strany; mezerníkem nastoupí hned.
+function waitMedic(p, now){
+  const b = p.body; if(p.bot || !b || p.giveUp || !bodies.includes(b) || now - b.at > REVIVE.wait*1000 || process.env.REVIVE === '0') return false;
+  let med = null, bd = REVIVE.near; for(const o of players.values()) if(o.alive && o.team === p.team && o.cls === 'medic' && (o.bot || o.items.medkit > 0) && !!o.inTunnel === b.tun){ const d = Math.hypot(o.x - b.x, o.z - b.z); if(d < bd){ bd = d; med = o; } }
+  if(!med) return false;
+  if(!p.waitTold){ p.waitTold = true; send(p, { t:'wait', name:med.name, d:Math.round(bd), left:Math.max(0, Math.round(REVIVE.wait - (now - b.at)/1000)) }); }
+  return true;
+}
+function reviveDone(med, b){
+  const v = players.get(b.pid); if(!v || v.alive || v.body !== b) return;
+  const items = { ...(b.all || {}) }; for(const k in items) if(ITEMS[k] && LOOT_KINDS.includes(ITEMS[k].kind)) items[k] = b.items[k] || 0;      // co mu mezitím někdo vzal, to už nemá
+  for(const k in items) if(!(items[k] > 0)) delete items[k];
+  v.alive = true; v.hp = REVIVE.hp; v.x = b.x; v.y = b.y; v.z = b.z; v.inTunnel = b.tun; v.flags = 4 | (b.tun ? 8 : 0); v.body = null; v.items = items; v.hitAt = clock();
+  v.hist = []; v.shotsIn = {}; v.rlUntil = 0; v.pri = v.side = null; v.am = v.rs = undefined; v.ammo = WEAPONS[v.w].mag; v.d = Math.max(0, v.d - 1);
+  if(v.team === 'us') tickets++; else vcTickets++;                      // zvednutý voják posilu nestál
+  if(!med.bot){ med.items.medkit--; sendInv(med); }
+  removeBody(b); sendInv(v);
+  broadcast({ t:'spawn', id:v.id, x:v.x, y:v.y, z:v.z, yaw:v.yaw, tun:b.tun ? 1 : 0, cls:v.cls, w:v.w, rev:1 }); broadcast(roster());
+  send(v, { t:'note', text:`Zvedl tě medik ${med.name}.` }); if(!med.bot) send(med, { t:'note', text:`Zvedl jsi: ${v.name}.` });
+}
+function updateRevive(now){
+  for(const p of players.values()){
+    if(p.rv){ const b = bodies.find(b=>b.id === p.rv.id);
+      if(!b || !p.alive || Math.hypot(b.x - p.x, b.z - p.z) > REVIVE.reach + 0.8) p.rv = null;
+      else if(now >= p.rv.done){ p.rv = null; reviveDone(p, b); } }
+    else if(p.bot && p.alive && p.cls === 'medic' && now >= (p.rvTry || 0)){ p.rvTry = now + 1000;      // bot medik zvedne padlého, u kterého zrovna je
+      const b = bodies.find(b=>b.pid && b.team === p.team && b.tun === !!p.inTunnel && Math.hypot(b.x - p.x, b.z - p.z) < 4);
+      if(b && !p.target){ p.rvN = (p.rvB === b.id ? p.rvN : 0) + 1; p.rvB = b.id; if(p.rvN >= REVIVE.time) reviveDone(p, b); } else p.rvN = 0; }
+  }
+}
+// ---------------------------------------------------------------- vysílač strany
+// st: 0 vypnutý, 1 běží, 2 zničený (natrvalo). Zapíná ho jen ženista / sapér vlastní strany (drží F 8 s). Běžící nabíjí body.
+function txEv(T, ev, by){ broadcast({ t:'txEv', team:T.team, ev, by:by || 0 }); if(!SIM) console.log(`[delta67] vysílač ${T.team.toUpperCase()}: ${ev === 'on' ? 'zapnut' : 'zničen'}`); }
+function updateTx(dt, now){
+  for(const T of Object.values(tx)){
+    if(T.st === 1) T.pts = Math.min(TX.cap, T.pts + TX.rate*dt*(Number(process.env.TXRATE) || 1));
+    if(T.st === 0){ let who = null;
+      for(const p of players.values()) if(p.alive && p.team === T.team && p.cls === 'eng' && !p.inTunnel && (p.bot || p.txAct) && Math.hypot(p.x - T.x, p.z - T.z) < TX.reach + 0.8){ who = p; break; }
+      T.prog = who ? T.prog + dt/TX.act : Math.max(0, T.prog - dt*0.5);
+      if(T.prog >= 1){ T.st = 1; T.prog = 0; T.by = who.id; txEv(T, 'on', who.id); }
+    }
+  }
+}
+// výbuch poblíž běžícího vysílače nepřítele ho poškodí (čím blíž, tím víc); nálož C-4 / TNT u paty ho zničí
+function txDamage(x, y, z, R, D, team, weapon, by){
+  for(const T of Object.values(tx)){
+    if(T.st !== 1 || T.team === team || y < T.y - 3 || y > T.y + TX.h + 3) continue;
+    const d = Math.hypot(x - T.x, z - T.z); if(d >= R) continue;
+    T.hp -= D * Math.pow(1 - d/R, 1.25) * (weapon === 'c4' || weapon === 'tnt' ? TX.chargeK : 1);
+    if(T.hp <= 0){ T.hp = 0; T.st = 2; txEv(T, 'dead', by); }
+  }
+}
+// minometná palba: navádí radista dalekohledem (nebo bot radista na viditelný cíl)
+const mortarAt = { us:0, vc:0 };
+function callMortar(p, x, z, tell){
+  const now = clock(), fail = text=>{ const to = tell || p; if(!to.bot) send(to, { t:'note', text }); return false; };
+  if(!p.alive || roundOver || lobby || MS.on || p.cls !== 'radio' || p.inTunnel) return false;
+  if(![x, z].every(Number.isFinite)) return false;
+  const d = Math.hypot(x - p.x, z - p.z); if(d < MORTAR.min) return fail('Moc blízko – minomet by trefil tebe.'); if(d > MORTAR.max) return fail('Mimo dosah minometu.');
+  if(now < mortarAt[p.team]) return fail(`Minomet se připravuje, ještě ${Math.ceil((mortarAt[p.team] - now)/1000)} s.`);
+  const T = tx[p.team]; if(T.st === 0) return fail('Vysílač není zapnutý – musí ho aktivovat ženista / sapér.');
+  if(T.pts < TX.mortar) return fail(`Málo bodů vysílače: ${Math.floor(T.pts)} z ${TX.mortar}.` + (T.st === 2 ? ' Vysílač je zničený, další už nepřibudou.' : ''));
+  T.pts -= TX.mortar; mortarAt[p.team] = now + MORTAR.cd*1000;
+  broadcast({ t:'mortar', p:[r2(x), r2(map.height(x, z)), r2(z)], by:p.id, team:p.team, eta:MORTAR.delay, cd:MORTAR.cd, n:MORTAR.n });
+  const owner = p.id, team = p.team;
+  for(let i=0;i<MORTAR.n;i++) later(()=>{ if(roundOver || lobby) return;
+    const a = Math.random()*6.283, rr = Math.sqrt(Math.random())*MORTAR.spread, sx = x + Math.cos(a)*rr, sz = z + Math.sin(a)*rr, sy = Math.max(map.height(sx, sz), WATER_Y);
+    broadcast({ t:'boom', id:0, p:[r2(sx), r2(sy), r2(sz)], sh:'mortar' }); blast(sx, sy + 0.2, sz, MORTAR.radius, MORTAR.dmg, owner, team, 'mortar');
+  }, (MORTAR.delay + i*MORTAR.gap + Math.random()*0.5)*1000);
+  return true;
+}
+function spawnAt(p, x, z, yaw){
+  const s = map.surface(x, z); p.x = x; p.z = z; p.y = s.y; p.hp = 100; p.alive = true; p.inTunnel = false; p.spawned = true; p.yaw = yaw || 0; p.pitch = 0; p.flags = 4;
+  p.supplies = 5; p.nades = CLASSES[p.cls]?.nades ?? NADE.count; p.nadeAt = clock() + 6000 + Math.random()*20000; p.ammo = WEAPONS[p.w].mag; p.reloadUntil = 0;
+  p.hist = []; p.shotsIn = {}; p.rlUntil = 0; p.pri = p.side = null; p.am = p.rs = undefined;
+  giveStart(p);
+  if(p.bot) resetBot(p);
+  broadcast({ t:'spawn', id:p.id, x:p.x, y:p.y, z:p.z, yaw:p.yaw });
+}
+// delší přesun bota v misi po síti cest; v blízkosti cíle rovnou
+function routeStep(b, x, z){
+  b.goal = { x, z };
+  let w = map.waypoints[b.wp], d = Math.hypot(w.x - b.x, w.z - b.z);
+  if(d < 3){ chooseNextWp(b); w = map.waypoints[b.wp]; d = Math.hypot(w.x - b.x, w.z - b.z); }
+  if(d < 1 || Math.hypot(w.x - x, w.z - z) > Math.hypot(b.x - x, b.z - z)){ const dx = x - b.x, dz = z - b.z, dd = Math.hypot(dx, dz) || 1; b.yaw = Math.atan2(-dx, -dz); return [dx/dd, dz/dd]; }
+  b.yaw = Math.atan2(-(w.x - b.x), -(w.z - b.z)); return [(w.x - b.x)/d, (w.z - b.z)/d];
+}
+function roster(){
+  return { t:'roster', ver:VER, score, endsAt:roundEndsAt, roundOver, lobby, host:hostId, diff:botDiff, env, rmin:Math.round(roundSec/60), startIn: startAt ? Math.max(0, startAt - clock()) : 0, mission:MS.def ? { id:MS.def.id, title:MS.def.title } : null,
+    list:[...players.values()].map(p=>({ id:p.id, name:p.name, team:p.civ ? 'vc' : p.team, civ:p.civ ? 1 : 0, bot:p.bot, pt:p.porter ? 1 : 0, k:p.k, d:p.d, w:p.w, look:p.look, cls:p.cls, ld:p.bot ? 100 : (p.ld ?? 0), pg:p.bot ? -1 : (p.ws?.rtt ?? -1), loc:p.local ? 1 : 0 })) };
+}
+
+function broadcast(msg, except){
+  const s = JSON.stringify(msg);
+  for(const p of players.values()) if(p.ws && p.ws!==except && p.ws.readyState===1) p.ws.send(s);
+}
+function send(p, msg){ if(p.ws && p.ws.readyState===1) p.ws.send(JSON.stringify(msg)); }
+
+// podezřelé výstřely: zamítnou se a zapíšou do okna serveru (první hned, pak každý desátý, ať se okno nezahltí)
+function suspect(p, why){
+  p.cheatN = (p.cheatN || 0) + 1;
+  if(p.cheatN === 1 || p.cheatN % 10 === 0) console.log(`[kontrola] ${p.name}: ${why} (zamítnuto už ${p.cheatN}×)`);
+}
+
+// ---------------------------------------------------------------- zbraně na zemi
+// padlý upustí zbraň (se zbytkem nábojů); kdokoli ji sebere klávesou F – stejnou zbraň vezme jako náboje, jinou vymění za svoji
+let drops = [], nextDrop = 1;
+const DROP_MAX = 60, DROP_LIFE = 240000, PICK_R = 2.6;
+const dropMsg = d => [d.id, d.w, +d.x.toFixed(2), +d.y.toFixed(2), +d.z.toFixed(2), +d.yaw.toFixed(2), d.tun ? 1 : 0, d.ammo + d.res];
+const clampI = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
+function addDrop(w, x, y, z, tun, ammo, res){
+  if(!WEAPONS[w] || ammo + res <= 0) return;
+  let nx = x + (Math.random() - 0.5)*0.9, nz = z + (Math.random() - 0.5)*0.9, ny = y;
+  if(!tun){ const sy = map.surface(nx, nz, y + 0.5).y; if(Math.abs(sy - y) < 0.8) ny = sy; else { nx = x; nz = z; } }
+  const d = { id:nextDrop++, w, x:nx, y:ny, z:nz, yaw:Math.random()*Math.PI*2, tun:!!tun, ammo, res, at:clock() };
+  drops.push(d);
+  while(drops.length > DROP_MAX){ const o = drops.shift(); broadcast({ t:'undrop', id:o.id }); }
+  broadcast({ t:'drop', d:dropMsg(d) });
+}
+function removeDrop(d){ drops = drops.filter(o=>o !== d); broadcast({ t:'undrop', id:d.id }); }
+function clearDrops(){ drops = []; broadcast({ t:'drops', list:[], reset:1 }); }      // nové kolo / mise: pryč i padlí
+function dropOnDeath(p){
+  const w = WEAPONS[p.w]; if(!w || p.civ) return;
+  const ammo = p.bot ? clampI(p.ammo ?? w.mag, 0, w.mag) : clampI(p.am ?? w.mag, 0, w.mag);
+  const res = p.bot ? Math.round(w.reserve*(0.25 + Math.random()*0.35)/w.mag)*w.mag : clampI(p.rs ?? 0, 0, w.reserve*3);
+  addDrop(p.w, p.x, p.y, p.z, p.inTunnel, ammo, res);
+}
+function pickDrop(me, m){
+  const d = drops.find(o=>o.id === (m.id|0));
+  if(!me.alive || roundOver || !d || !!d.tun !== !!me.inTunnel || Math.hypot(d.x - me.x, d.z - me.z) > PICK_R || Math.abs(d.y - me.y) > 2) return;
+  const W = WEAPONS[d.w], side = !!W.side;
+  const cur = side ? (me.side || SIDEARM[me.team]) : (me.pri || CLASSES[me.cls]?.w[me.team]);
+  removeDrop(d);
+  if(cur === d.w){ send(me, { t:'got', w:d.w, add:d.ammo + d.res }); return; }      // stejná zbraň → jen náboje
+  const CW = WEAPONS[cur];
+  if(CW) addDrop(cur, me.x, me.y, me.z, me.inTunnel, clampI(m.am, 0, CW.mag), clampI(m.rs, 0, CW.reserve*3));      // svoji zbraň položí na zem
+  if(side) me.side = d.w; else me.pri = d.w;
+  me.w = d.w; (me.shotsIn || (me.shotsIn = {}))[d.w] = W.mag - d.ammo; me.rlUntil = 0;
+  send(me, { t:'got', w:d.w, old:cur, slot:side ? 'side' : 'pri', ammo:d.ammo, res:d.res });
+  broadcast(roster());
+}
+
+function applyDamage(target, dmg, attacker, weapon, head, dir){
+  if(target.cine > clock()) return;      // během scény v misi se hráči nic nestane
+  if(!target.alive || roundOver) return;
+  target.hp -= dmg; target.hitAt = clock(); target.painAt = clock();      // v59: zraněný vykřikne – nepřátelé poblíž ho chvíli slyší (hearRange)
+  const pc = weapon === 'fall' ? 'f' : (weapon === 'barb' || weapon === 'pit') ? 'p' : (WEAPONS[weapon] && !WEAPONS[weapon].launcher) ? undefined : 'x';      // druh zranění pro hlas u hráčů
+  broadcast({ t:'hit', id:target.id, by:attacker?attacker.id:0, hp:Math.max(0,Math.round(target.hp)), head, dir, c:pc });
+  if(target.hp <= 0){
+    target.alive = false; target.hp = 0; target.d++; target.oact = false;
+    dropOnDeath(target); target.body = addBody(target); if(target.body) target.body.all = { ...target.items }; target.giveUp = false; target.waitTold = false; target.rv = null;
+    // obránci nastupují po 5 s; útočníci ve vlnách po 10 s, aby šli do útoku společně
+    target.respawnAt = target.team === 'us' ? Math.ceil((clock() + 3000) / US_WAVE) * US_WAVE : clock() + VC_RESPAWN + VC_RESPAWN_STEP * objs.filter(o=>o.taken && o.team === 'us').length;
+    if(MS.on) MS.onDeath(target, attacker);      // v misi se nenastupuje znovu
+    if(attacker && attacker.team !== target.team && score[attacker.team] != null){ attacker.k++; score[attacker.team]++; }
+    if(target.team === 'us' && !MS.on) tickets = Math.max(0, tickets - 1);
+    if(target.team === 'vc' && !MS.on && !target.porter) vcTickets = Math.max(0, vcTickets - 1);
+    if(weapon === 'nade') nadeKills[target.team]++;
+    if(SIM) simKills[weapon] = (simKills[weapon] || 0) + 1;
+    broadcast({ t:'kill', killer:attacker?attacker.id:0, victim:target.id, weapon, head, back:Number.isFinite(target.respawnAt) ? target.respawnAt - clock() : -1 });
+    broadcast(roster());
+    if(tickets <= 0 && !MS.on) endRound('vc', 'tickets'); else if(vcTickets <= 0 && !MS.on) endRound('us', 'tickets');
+  }
+}
+
+// ---------------------------------------------------------------- cíle: obsazení (cap), nálož (bomb), dokumenty (docs)
+// o.team = strana, která cíl plní. Stav pro klienta (o.st): 0 klid, 1 probíhá (obsazování / pokládání / braní), 2 boj o cíl,
+// 3 splněno, 4 nálož odjištěná, 5 nálož se zneškodňuje, 6 dokumenty jsou pryč. o.cap = průběh 0–1.
+const carrying = p => carry.some(c=>c.s === 'held' && c.by === p.id);
+const nearPt = (p, x, z, r, tun = false)=> p.alive && !!p.inTunnel === !!tun && Math.hypot(p.x-x, p.z-z) <= r;
+const acting = p => p.bot ? true : !!p.oact;      // člověk drží F, bot jedná sám
+function objEv(ev, o, p, extra){ broadcast({ t:'objEv', ev, id:o.id, by:p ? p.id : 0, ...extra }); if(!SIM || process.env.OBJLOG) console.log(`[delta67] ${Math.round((roundEndsAt-clock())/1000)}s cíl ${o.id}: ${ev}${p ? ' · ' + p.name : ''}`); }
+function carryHome(c){
+  const o = objs[c.i]; let h = o;
+  if(o.kind === 'bomb'){ h = o.home; if(o.team === 'us' && (c.n > 0 || clock() - roundT0 > 60000)){ const l = usSpawnList(false); h = { x:l[0][0] + 1.5, z:l[0][1] + 1.5 }; } }      // nálož přijde s posilami na aktuální nástupiště
+  c.s = 'home'; c.x = h.x; c.z = h.z; c.tun = false; c.by = 0; c.t = 0; c.sl = usSpawnList(false);
+}
+function dropCarry(c, h, life){ if(h){ c.x = h.x; c.z = h.z; c.tun = !!h.inTunnel; } c.s = 'ground'; c.by = 0; c.t = clock() + life*1000; objEv('drop', objs[c.i], h); }
+function pickNear(c){ let best = null, bd = OBJ.pick; const botOk = c.s !== 'home' || teamFocus(c.team) === objs[c.i];      // boti si nálož berou, až na ni přijde řada; člověk kdykoli
+  for(const p of players.values()){ if(p.team !== c.team || (p.bot && !botOk) || carrying(p) || !nearPt(p, c.x, c.z, OBJ.pick, c.tun)) continue; const d = Math.hypot(p.x-c.x, p.z-c.z); if(d <= bd){ bd = d; best = p; } } return best; }
+const OBJ_BONUS = Number(process.env.OBJBONUS || 210);      // o kolik sekund prodlouží kolo splněný cíl útočníků (do v41: 90 s – na třetí cíl pak nezbýval čas)
+function completeObj(o){
+  o.cap = 1; o.taken = true; o.st = 3; o.prog = 0;
+  const left = objs.filter(x=>x.team === o.team && !x.taken).length, k = Math.max(1, teamCount('us') / 5);
+  if(o.team === 'us'){ roundEndsAt += OBJ_BONUS*1000; tickets += Math.round(TICKET_BONUS * k); }                // splněný cíl přidá útočníkům čas a posily
+  else tickets = Math.max(0, tickets - Math.round(OBJ.vcCost * k));                                       // úspěch Vietcongu Američanům posily bere
+  broadcast({ t:'objTaken', id:o.id, name:o.name, team:o.team, kind:o.kind, left });
+  console.log(`[delta67] ${o.team.toUpperCase()} splnili cíl ${o.id} (${o.name})`);
+  if(!left) endRound(o.team, o.team === 'us' ? 'objectives' : 'raid');
+  else if(tickets <= 0) endRound('vc', 'tickets');
+}
+function bombBoom(o, c){
+  const y = map.height(o.x, o.z) + 0.5, owner = players.get(c.by) || null;
+  broadcast({ t:'boom', id:-2, big:1, p:[+o.x.toFixed(2), +y.toFixed(2), +o.z.toFixed(2)] });
+  for(const p of [...players.values()]){
+    if(!p.alive || p.inTunnel) continue;
+    const d = Math.hypot(p.x - o.x, p.z - o.z); if(d >= 12) continue;
+    applyDamage(p, Math.round(260 * Math.pow(1 - d/12, 1.2)), owner && owner.team !== p.team ? owner : null, 'bomb', false, [(p.x-o.x)/(d||1), (p.z-o.z)/(d||1)]);
+  }
+}
+function updBomb(o, c, dt, now){
+  const att = o.team;
+  if(c.s === 'gone'){ o.st = 0; o.cap = 0; if(now >= c.t){ c.n++; carryHome(c); objEv('bombNew', o); } return; }
+  if(c.s === 'held'){
+    const h = players.get(c.by);
+    if(!h || !h.alive || h.team !== att){ dropCarry(c, h, OBJ.bombGround); o.prog = 0; }
+    else {
+      c.x = h.x; c.z = h.z; c.tun = !!h.inTunnel;
+      if(nearPt(h, o.x, o.z, OBJ.reach) && acting(h)){
+        o.prog += dt / (OBJ.plant * (h.bot ? 1.3 : 1)); o.st = 1; o.cap = Math.min(1, o.prog);
+        if(o.prog >= 1){ c.s = 'armed'; c.x = o.x; c.z = o.z; c.tun = false; c.t = now + OBJ.fuse*1000; o.prog = 0; objEv('armed', o, h, { s:OBJ.fuse }); }
+      } else { o.prog = 0; o.st = 0; o.cap = 0; }
+    }
+    return;
+  }
+  if(c.s === 'home' || c.s === 'ground'){
+    o.st = 0; o.cap = 0; o.prog = 0;
+    if(c.s === 'ground' && now >= c.t){ c.n++; carryHome(c); objEv('bombNew', o); }
+    else if(c.s === 'home' && o.team === 'us' && (c.sl !== usSpawnList(false) || (c.n === 0 && c.x === o.home.x && now - roundT0 > 60000))){ carryHome(c); objEv('bombNew', o); }      // nikdo ji nevzal → čeká na nástupišti posil
+    const p = pickNear(c); if(p){ c.s = 'held'; c.by = p.id; objEv('pick', o, p); }
+    return;
+  }
+  // odjištěná nálož: obránce ji může zneškodnit
+  let d = null; for(const p of players.values()) if(p.team !== att && nearPt(p, o.x, o.z, OBJ.reach) && acting(p)){ d = p; break; }
+  if(d){
+    o.prog += dt / OBJ.defuse; o.st = 5; o.cap = Math.min(1, o.prog);
+    if(o.prog >= 1){ c.s = 'gone'; c.t = now + OBJ.bombBack*1000; o.prog = 0; o.st = 0; o.cap = 0; objEv('defused', o, d); return; }
+  } else { o.prog = Math.max(0, o.prog - dt*0.6); o.st = 4; o.cap = Math.max(0, Math.min(1, 1 - (c.t - now)/(OBJ.fuse*1000))); }
+  if(now >= c.t){ bombBoom(o, c); c.s = 'gone'; c.t = Infinity; completeObj(o); }
+}
+function updDocs(o, c, dt, now){
+  const att = o.team;
+  if(c.s === 'home'){
+    let t = null; for(const p of players.values()) if(p.team === att && nearPt(p, o.x, o.z, OBJ.reach) && acting(p) && !carrying(p)){ t = p; break; }
+    if(t){ o.prog += dt / OBJ.take; o.st = 1; o.cap = Math.min(1, o.prog); if(o.prog >= 1){ c.s = 'held'; c.by = t.id; o.prog = 0; objEv('stolen', o, t); } }
+    else { o.prog = Math.max(0, o.prog - dt); o.st = 0; o.cap = o.prog; }
+  } else if(c.s === 'held'){
+    const h = players.get(c.by);
+    if(!h || !h.alive || h.team !== att) dropCarry(c, h, OBJ.docsGround);
+    else {
+      c.x = h.x; c.z = h.z; c.tun = !!h.inTunnel; o.st = 6; o.cap = 0;
+      if(Math.hypot(h.x - o.dest.x, h.z - o.dest.z) < OBJ.deliver){ c.s = 'gone'; c.t = Infinity; completeObj(o); }
+    }
+  } else if(c.s === 'ground'){
+    o.st = 6; o.cap = 0;
+    let def = null; for(const p of players.values()) if(p.team !== att && nearPt(p, c.x, c.z, OBJ.pick, c.tun)){ def = p; break; }      // obránce je dotykem vrátí
+    if(def || now >= c.t){ carryHome(c); o.st = 0; objEv('returned', o, def); }
+    else { const p = pickNear(c); if(p){ c.s = 'held'; c.by = p.id; objEv('pick', o, p); } }
+  }
+}
+function updateObjectives(dt){
+  if(roundOver) return;
+  const now = clock();
+  for(const o of objs){
+    if(o.taken){ o.st = 3; continue; }
+    if(o.kind !== 'cap'){ const c = carry.find(c=>c.i === o.i); (o.kind === 'bomb' ? updBomb : updDocs)(o, c, dt, now); if(roundOver) return; continue; }
+    let at = 0, df = 0;
+    for(const p of players.values()){
+      if(!p.alive || p.inTunnel) continue;
+      if(Math.hypot(p.x-o.x, p.z-o.z) > OBJ_RADIUS) continue;
+      if(p.team === o.team) at++; else df++;
+    }
+    if(at > df){ o.cap += dt / OBJ_TIME * Math.min(2, 0.7 + (at-df)*0.3) * (df > 0 ? 0.6 : 1); o.st = 1; }   // útočníci mají převahu → obsazuje se
+    else if(at > 0){ o.st = 2; if(df > at) o.cap = Math.max(0, o.cap - dt / (OBJ_TIME*2)); }                 // boj o cíl
+    else { o.cap = Math.max(0, o.cap - dt / (OBJ_TIME*1.5)); o.st = 0; }
+    if(o.cap >= 1){ completeObj(o); if(roundOver) return; }
+  }
+}
+
+function endRound(winner, reason){
+  if(roundOver) return;
+  roundOver = true; nades = []; shells = [];
+  console.log(`[delta67] konec kola: ${winner} (${reason}), cíle US ${objs.filter(o=>o.taken && o.team === 'us').map(o=>o.id).join('') || '-'}, cíle VC ${objs.filter(o=>o.taken && o.team === 'vc').map(o=>o.id).join('') || '-'}, posily ${tickets}, zbývalo ${Math.round((roundEndsAt-clock())/1000)} s`);
+  broadcast({ t:'roundEnd', winner, reason, score });
+  if(SIM) simLog.push({ winner, reason, taken:objs.filter(o=>o.taken).map(o=>o.id).join(''), tickets, vcTickets, left:Math.round((roundEndsAt-clock())/1000), kills:`${score.us}:${score.vc}`, nadeDeaths:`${nadeKills.us}:${nadeKills.vc}` }); nadeKills.us = nadeKills.vc = 0;
+  later(()=>{
+    score = { us:0, vc:0 }; resetObjectives(); clearDrops(); clearTraps();
+    for(const p of players.values()){ p.k=0; p.d=0; p.alive=false; p.respawnAt=clock()+300; p.spawned=false; }
+    roundOver = false; roundEndsAt = clock() + roundSec*1000;
+    broadcast({ t:'roundStart' });
+    broadcast(roster());
+  }, 9000);
+}
+
+// ---------------------------------------------------------------- zakrytí vegetací
+// Zdi, skály, kmeny a terén blokují výhled úplně (map.los). Keře, vysoká tráva, banánovníky a bambus ho zakrývají
+// částečně: každá rostlina na přímce pohledu ubírá „průhlednost". Podle toho bot nepřítele vidí později a hůř trefuje.
+const COVER_CELL = 8, coverGrid = new Map();
+function buildCover(){ coverGrid.clear(); const add = (list, r, h, k)=>{ for(const t of list){ const s = t.s || 1, c = { x:t.x, z:t.z, r:r*s, y0:map.height(t.x, t.z) - 0.2, y1:map.height(t.x, t.z) + h*s, k };
+      const key = Math.floor(c.x/COVER_CELL) + ',' + Math.floor(c.z/COVER_CELL); let a = coverGrid.get(key); if(!a){ a = []; coverGrid.set(key, a); } a.push(c); } };
+  const T = map.trees;
+  add(T.bush, 0.95, 0.95, 0.3); add(T.taro || [], 0.9, 1.15, 0.35); add(T.egrass || [], 0.85, 1.45, 0.5); add(T.banana, 1.5, 2.9, 0.45);
+  add((T.sapling || []).map(t=>({ x:t.x, z:t.z, s:t.s*2.9 })), 0.8, 2.6, 0.3); add(T.bamboo, 1.3, 6, 0.6); }
+buildCover();
+// v52: výměna mapy za běhu (jiná mapa z menu, nebo stejná znovu po uložení v editoru). Objekt map zůstává tentýž, jen dostane nový obsah;
+// kolo začne znovu a hráčům přijde zpráva mapchg – hra se jim sama načte znovu a vrátí je na výběr strany.
+// Stejná mapa po uložení z editoru (soft): kolo běží dál a hráči zůstanou stát, kde jsou – nový prvek se jim objeví na místě.
+const mapSig = m=>JSON.stringify([m.objectives.map(o=>[o.x, o.z]), m.transmitters, m.hq, m.supply, m.firebase, m.villages]);
+function swapMap(id, why){
+  const t0 = Date.now(), soft = id === MAP_ID, sig0 = mapSig(map); loadMapEdits(id); const m = createMap();
+  for(const k of Object.keys(map)) delete map[k]; Object.assign(map, m); buildCover();
+  if(soft && mapSig(map) === sig0){
+    for(const p of players.values()) if(p.bot && !p.porter) resetBot(p);
+    console.log(`[delta67] mapa "${map.name}" upravena za běhu (${why}, ${Date.now() - t0} ms)`);
+    broadcast({ t:'mapchg', id:MAP_ID, hash:MAP_EDITS_HASH, name:map.name, soft:true }); return;
+  }
+  nades = []; shells = []; score = { us:0, vc:0 }; resetObjectives(); clearDrops(); clearTraps();
+  for(const p of players.values()){ p.k = 0; p.d = 0; p.alive = false; p.respawnAt = clock() + 300; p.spawned = false; if(p.bot && !p.porter) resetBot(p); }
+  roundOver = false; roundEndsAt = clock() + roundSec*1000;
+  console.log(`[delta67] mapa "${map.name}" načtena za běhu (${why}, ${Date.now() - t0} ms)`);
+  broadcast({ t:'mapchg', id:MAP_ID, hash:MAP_EDITS_HASH, name:map.name }); broadcast({ t:'roundStart' }); broadcast(roster());
+}
+// v54 stavění ve hře na dev mapě (public/build.js): hráč pošle jeden krok (přidat / smazat / vrátit), server ho zapíše do maps/dev.json
+// a mapu hned načte (swapMap – ostatním se prvek objeví na místě). Jen na dev mapě, nejvýš 6 kroků za sekundu na hráče.
+const BUILD_TYPES = new Set(['hut', 'rock', 'sandwall', 'crate', 'drum', 'haystack', 'well', 'fence', 'tent', 'bunker', 'truck', 'target', 'range', 'dum1', 'dum2', 'blok', 'zed', 'silnice', 'lavka']);
+function cleanAdd(a){
+  if(!a || typeof a !== 'object' || !BUILD_TYPES.has(a.type)) return null;
+  const n = (v, lo, hi, d)=>{ v = +v; return Number.isFinite(v) ? Math.round(Math.max(lo, Math.min(hi, v))*100)/100 : d; }, L = PLAY_LIMIT - 2;
+  if(!Number.isFinite(+a.x) || !Number.isFinite(+a.z)) return null;
+  const o = { type:a.type, x:n(a.x, -L, L, 0), z:n(a.z, -L, L, 0) };
+  if(['dum1', 'dum2', 'blok'].includes(a.type)) o.rot = (a.rot|0) & 3;
+  if(a.type === 'blok'){ o.w = n(a.w, 4, 30, 10); o.d = n(a.d, 4, 30, 10); o.h = n(a.h, 4, 30, 12); }
+  if(['zed', 'silnice', 'lavka'].includes(a.type)){ o.ang = Math.abs(Math.sin(n(a.ang, -7, 7, 0))) > 0.7 ? 1.571 : 0; o.len = n(a.len, 2, 60, 8); if(a.type !== 'zed') o.w = n(a.w, 2, 14, a.type === 'silnice' ? 6 : 5); else o.h = n(a.h, 0.6, 5, 2.2); }
+  if(['sandwall', 'fence', 'tent', 'target', 'range'].includes(a.type)) o.ang = Math.round((n(a.ang, -7, 7, 0))*1000)/1000;
+  if(a.type === 'sandwall' || a.type === 'fence') o.len = n(a.len, 1, 12, 4);
+  if(a.type === 'rock'){ o.r = n(a.r, 0.5, 4, 1.4); o.h = n(a.h, 0.5, 5, 1.6); }
+  if(a.type === 'hut'){ o.w = n(a.w, 3, 14, 6); o.d = n(a.d, 3, 14, 5); o.door = ['+x', '-x', '+z', '-z'].includes(a.door) ? a.door : '+z'; }
+  if(a.type === 'range') o.lanes = n(a.lanes, 1, 6, 3);
+  return o;
+}
+function devBuild(p, m){
+  if(!isFlat(MAP_ID) || !p || p.bot) return;
+  const now = Date.now(); if(now - (p.buildAt || 0) < 150) return; p.buildAt = now;
+  const cur = getMapEdits() || { format:1, map:MAP_ID }, ed = { ...cur, add:[...(Array.isArray(cur.add) ? cur.add : [])] };
+  const same = (a, b)=>a.type === b.type && Math.abs(a.x - b.x) < 0.06 && Math.abs(a.z - b.z) < 0.06;
+  let what = '';
+  if(m.op === 'add'){ const a = cleanAdd(m.a); if(!a || ed.add.length >= 3000) return; ed.add.push(a); (p.built || (p.built = [])).push(a); if(p.built.length > 200) p.built.shift(); what = 'přidal ' + a.type; }
+  else if(m.op === 'del'){ const q = { type:String(m.type), x:+m.x, z:+m.z }, i = ed.add.findIndex(a=>same(a, q)); if(i < 0) return; ed.add.splice(i, 1); what = 'smazal ' + q.type; }
+  else if(m.op === 'publish' || m.op === 'reset'){      // s heslem: uložit rozestavěnou mapu jako výchozí pro všechny / zahodit místní stavby a vrátit výchozí
+    if(String(m.pw || '') !== DEV_PW){ send(p, { t:'note', text:'Špatné heslo.' }); return; }
+    try {
+      if(m.op === 'publish'){ devWrite(JSON.stringify(ed, null, 1), true); console.log(`[delta67] ${p.name} uložil mapu jako výchozí (public/maps/${MAP_ID}.json)`); send(p, { t:'note', text:'Mapa uložena jako výchozí – půjde do příštího vydání.' }); }
+      else { try { fs.unlinkSync(devLocal(MAP_ID)); } catch {} swapMap(MAP_ID, p.name + ' vrátil výchozí mapu'); send(p, { t:'note', text:'Místní stavby smazány, platí výchozí mapa.' }); }
+    } catch(e){ logError('dev mapa', e); }
+    return; }
+  else if(m.op === 'undo'){ let i = -1; while(p.built && p.built.length && i < 0){ const b = p.built.pop(); i = ed.add.findIndex(a=>same(a, b)); } if(i < 0) return; what = 'vrátil ' + ed.add[i].type; ed.add.splice(i, 1); }
+  else return;
+  try { devWrite(JSON.stringify(ed, null, 1), false); swapMap(MAP_ID, p.name + ' ' + what); }
+  catch(e){ logError('stavění na dev mapě', e); }
+}
+function coverAlong(ax, ay, az, bx, by, bz){
+  const dx = bx - ax, dz = bz - az, L2 = dx*dx + dz*dz, L = Math.sqrt(L2); if(L < 2) return 0;
+  const seen = new Set(); let sum = 0;
+  for(let d = 0; d <= L; d += COVER_CELL*0.7){
+    const cx = Math.floor((ax + dx*d/L)/COVER_CELL), cz = Math.floor((az + dz*d/L)/COVER_CELL);
+    for(let i=-1;i<=1;i++) for(let j=-1;j<=1;j++){
+      const key = (cx+i) + ',' + (cz+j); if(seen.has(key)) continue; seen.add(key);
+      const cell = coverGrid.get(key); if(!cell) continue;
+      for(const c of cell){
+        const t = ((c.x - ax)*dx + (c.z - az)*dz)/L2; if(t*L < 1.6 || t > 1) continue;        // rostlina, ve které pozorovatel sám stojí, mu nevadí
+        const px = ax + dx*t - c.x, pz = az + dz*t - c.z, dist = Math.hypot(px, pz); if(dist >= c.r) continue;
+        const y = ay + (by - ay)*t; if(y < c.y0 || y > c.y1) continue;
+        sum += c.k * Math.min(1, (1 - dist/c.r)*1.6);
+      }
+    }
+  }
+  return sum;
+}
+// viditelnost cíle 0..1 (1 = volný výhled)
+// kolik porostu má cíl přímo kolem sebe (sám stojí / dřepí / leží v křoví)
+function coverAt(x, z, h){
+  let sum = 0; const cx = Math.floor(x/COVER_CELL), cz = Math.floor(z/COVER_CELL);
+  for(let i=-1;i<=1;i++) for(let j=-1;j<=1;j++){ const cell = coverGrid.get((cx+i) + ',' + (cz+j)); if(!cell) continue;
+    for(const c of cell){ const d = Math.hypot(c.x - x, c.z - z); if(d < c.r && h < c.y1) sum += c.k * (1 - d/c.r*0.5); } }
+  return sum;
+}
+// co z cíle je z místa bota vidět přes pevné překážky: 0 nic, 0.5 jen hlava, 1 i tělo. Počítá s podřepem, lehem a výklonem.
+function exposure(b, eye, o){
+  if(smokeBetween(b.x, b.z, o.x, o.z, clock())) return 0;
+  const f = o.flags, prone = (f & 256) !== 0, crouch = (f & 1) !== 0, ln = (f & 1024) ? 1 : (f & 512) ? -1 : 0;
+  const rx = Math.cos(o.yaw || 0)*ln*0.34, rz = -Math.sin(o.yaw || 0)*ln*0.34;
+  const hy = prone ? 0.3 : crouch ? 1.02 : 1.6, by = prone ? 0.18 : crouch ? 0.55 : 1.05;
+  if(map.los(b.x, eye, b.z, o.x + rx*0.4, o.y + by, o.z + rz*0.4)) return 1;
+  return map.los(b.x, eye, b.z, o.x + rx, o.y + hy, o.z + rz) ? 0.5 : 0;
+}
+function visibility(b, eye, o, now){
+  const crouch = (o.flags & 1) !== 0, prone = (o.flags & 256) !== 0, head = o.y + (prone ? 0.32 : crouch ? 1.05 : 1.6), chest = o.y + (prone ? 0.2 : crouch ? 0.6 : 1.1);
+  let c = Math.min(coverAlong(b.x, eye, b.z, o.x, head, o.z), coverAlong(b.x, eye, b.z, o.x, chest, o.z));
+  // sám schovaný v porostu: čím níž a čím klidněji, tím hůř je vidět (v hustém křoví vleže ho bot nenajde ani zblízka)
+  { const own = coverAt(o.x, o.z, o.y + (prone ? 0.3 : crouch ? 0.9 : 1.5)); if(own > 0) c += own * (prone ? 3.2 : crouch ? 2.2 : 0.9) * ((o.flags & 2) ? 0.45 : 1); }
+  if(now - (o.lastShot || 0) < 2000) c *= 0.35;          // výstřel prozradí
+  if(o.flags & 2) c *= 0.8;                               // pohyb je vidět líp
+  if(crouch) c *= 1.25;
+  if(b.target && b.target.id === o.id) c *= 0.6;          // už sledovaného neztratí tak snadno
+  if(smokeBetween(b.x, b.z, o.x, o.z, now)) c += 8;       // přes kouř nevidí
+  return Math.exp(-c*1.1);
+}
+
+// ---------------------------------------------------------------- boti
+function balanceBots(){
+  if(MS.on) return;      // v misi jsou jen jednotky z editoru
+  if(BOTS_PER_TEAM <= 0){ for(const p of [...players.values()]) if(p.bot) removePlayer(p.id); return; }
+  for(const team of ['us','vc']){
+    const want = BOTS_PER_TEAM;
+    let total = teamCount(team);
+    while(total < want){
+      const used = new Set([...players.values()].map(p=>p.name));
+      const name = BOT_NAMES[team].find(n=>!used.has(n)) || (team.toUpperCase()+'-'+nextId);
+      makePlayer(name, team, true); total++;
+    }
+    while(total > want){
+      const bl = [...players.values()].filter(p=>p.bot && p.team===team && !p.porter), b = bl.find(p=>!KEY_ROLES.includes(p.cls)) || bl[0];      // ubývají nejdřív boti bez klíčové role
+      if(!b) break;
+      removePlayer(b.id); total--;
+    }
+  }
+}
+
+function resetBot(b){
+  // najdi nejbližší waypoint
+  let best=0, bd=1e9;
+  map.waypoints.forEach((w,i)=>{ const d=Math.hypot(w.x-b.x,w.z-b.z); if(d<bd){ bd=d; best=i; } });
+  b.wp = best; b.prevWp = -1; b.target = null; b.seenAt = 0; b.burst = 0; b.nextShot = 0; b.stuckT = 0; b.lastX = b.x; b.lastZ = b.z;
+  b.side = Math.random()<0.5?-1:1; b.thinkT = 0; b.sidestep = 0;
+  b.goal = null; b.goalT = 0; b.task = null; b.taskT = 0; b.route = Math.floor(Math.random()*10); b.detourT = 0; b.detourA = 0; b.stuckN = 0;
+}
+
+// pořadí bota v týmu → role (část Vietcongu chodí na výpady na západní břeh, jeden Američan hlídá týl)
+function botRank(b){ let r = 0; for(const p of players.values()) if(p.bot && p.team === b.team && p.id < b.id) r++; return r; }
+const vcRaider = b => botRank(b) % 2 === 1, usGuard = b => botRank(b) % 5 === 4;
+function nearestBots(team, x, z, n, maxD, filter){
+  const l = []; for(const p of players.values()) if(p.bot && p.alive && p.team === team && !p.inTunnel && !carrying(p) && (!filter || filter(p))){ const d = Math.hypot(p.x-x, p.z-z); if(d <= maxD) l.push([d, p.id]); }
+  l.sort((a, b)=>a[0]-b[0]); return l.slice(0, n).map(e=>e[1]);
+}
+// zvláštní úkoly kolem nálože a dokumentů: [cíl pohybu, na kolik metrů se k němu přiblížit]
+function botTask(b){
+  if(b.porter && b.order && b.order.pts){ const o = b.order, t = o.pts[o.i];      // nosič jde po stezce
+    if(Math.hypot(t[0] - b.x, t[1] - b.z) < 3.5 && ++o.i >= o.pts.length){ porterArrived(b); return null; }
+    const q = o.pts[Math.min(o.i, o.pts.length - 1)]; return [{ x:q[0], z:q[1], id:'trail' }, 1.2]; }
+  if(b.order){ const o = b.order, L = players.get(o.by);      // rozkaz od hráče (klávesa V)
+    if(clock() > o.until || !L) b.order = null;
+    else if(o.k === 'follow' && L.alive && !L.inTunnel) return [{ x:L.x, z:L.z, id:'cmd' }, 4];
+    else if(o.k === 'hold') return [{ x:o.x, z:o.z, id:'cmd' }, 2.5]; }
+  if(b.cls === 'eng' && tx[b.team].st === 0 && !MS.on && process.env.BOTTX !== '0') return [{ x:tx[b.team].x + 1.2, z:tx[b.team].z, id:'tx' }, 1.2];      // ženista / sapér jde zapnout vysílač
+  const mine = carry.find(c=>c.s === 'held' && c.by === b.id);
+  if(mine){ const o = objs[mine.i];
+    if(o.kind !== 'bomb') return [o.dest, 1];                                                    // dokumenty rovnou do bezpečí
+    // nosič nálože nejde první: počká, až je někdo z týmu blíž k cíli než on (jinak padne dřív, než dojde)
+    const dMe = Math.hypot(o.x-b.x, o.z-b.z); let lead = dMe < 30;
+    if(!lead) for(const p of players.values()) if(p !== b && p.alive && p.team === b.team && Math.hypot(o.x-p.x, o.z-p.z) < dMe - 8 && Math.hypot(p.x-b.x, p.z-b.z) < 90){ lead = true; break; }
+    return lead ? [o, 2.3] : [{ x:b.x, z:b.z, id:o.id }, 3];
+  }
+  for(const c of carry){
+    const o = objs[c.i]; if(o.taken || c.tun) continue;
+    if(c.team === b.team){
+      if(c.s === 'ground' && nearestBots(b.team, c.x, c.z, 2, 90).includes(b.id)) return [{ x:c.x, z:c.z, id:o.id }, 0.4];                                  // zvednout upuštěnou věc
+      if(c.s === 'home' && o.kind === 'bomb' && teamFocus(b.team) === o && nearestBots(b.team, c.x, c.z, 1, 1e9, b.team === 'vc' ? vcRaider : p=>!usGuard(p)).includes(b.id)) return [{ x:c.x, z:c.z, id:o.id }, 0.4];   // dojít si pro nálož
+    } else {
+      if(c.s === 'armed' && nearestBots(b.team, o.x, o.z, 3, 120).includes(b.id)) return [o, 2.3];                                                           // zneškodnit nálož
+      if(c.s === 'held' && o.kind === 'docs' && nearestBots(b.team, c.x, c.z, 3, 110).includes(b.id)) return [{ x:c.x, z:c.z, id:o.id }, 0.4];              // honit zloděje dokumentů
+      if(c.s === 'ground' && o.kind === 'docs' && nearestBots(b.team, c.x, c.z, 2, 110).includes(b.id)) return [{ x:c.x, z:c.z, id:o.id }, 0.4];            // vrátit dokumenty
+    }
+  }
+  return null;
+}
+// na který cíl se tým soustředí: ten, kde už se něco děje (nesená / odjištěná nálož, ukradené dokumenty), jinak nejbližší od nástupiště
+function teamFocus(team){
+  const att = objs.filter(o=>!o.taken && o.team === team); if(!att.length) return null;
+  for(const c of carry){ const o = objs[c.i]; if(c.team === team && !o.taken && (c.s === 'held' || c.s === 'armed' || c.s === 'ground')) return o; }
+  const sp = team === 'us' ? usSpawnList(false)[0] : map.spawns.vc[0];
+  return att.reduce((a, o)=>Math.hypot(o.x-sp[0], o.z-sp[1]) < Math.hypot(a.x-sp[0], a.z-sp[1]) ? o : a);
+}
+// cíl bota: útočníci jdou společně na jeden cíl, obránce drží přidělený (přednostně ten napadený)
+function botGoal(b, now){
+  if(now >= (b.taskT || 0)){ b.taskT = now + 700 + Math.random()*400; b.task = botTask(b); }
+  if(b.task){ b.goal = b.task[0]; b.holdR = b.task[1]; b.goalT = 0; return b.goal; }
+  if(b.goal && now < b.goalT && b.goal.i != null && !b.goal.taken) return b.goal;
+  const rk = botRank(b), att = objs.filter(o=>!o.taken && o.team === b.team), def = objs.filter(o=>!o.taken && o.team !== b.team);
+  const hot = l => l.filter(o=>o.st === 1 || o.st === 2 || o.st === 4 || o.st === 5 || o.cap > 0.05);
+  const hold = (g, wide)=> g.kind === 'cap' ? 3.5 + (b.id % 4) : wide ? 5 + (b.id % 3) : 2.3;      // u nálože a dokumentů musí aspoň část družstva až k cíli
+  let g = null;
+  if(b.team === 'us'){
+    if((usGuard(b) || !att.length) && def.length){ const h = hot(def); g = h.length ? h[0] : def[rk % def.length]; b.holdR = 5 + (b.id % 3); }      // hlídka v týlu
+    else if(att.length){
+      g = teamFocus('us');
+      if(rk % 4 === 3 && att.length > 1) g = att.filter(o=>o !== g && o.kind === 'cap')[0] || g;         // jeden jde obsazovat jinam, ať se obrana dělí
+      b.holdR = hold(g, rk % 2 === 1);
+    }
+  } else {
+    if(vcRaider(b) && att.length){ g = teamFocus('vc'); b.holdR = hold(g, false); }                                               // výpad na západní břeh
+    else if(def.length){
+      const h = hot(def);
+      g = h.length && (rk % 3 !== 0 || h.length === def.length) ? h[Math.floor(Math.random()*h.length)] : def[rk % def.length];
+      b.holdR = 4 + (b.id % 5) * VC_HOLD * (1 + objs.filter(o=>o.taken && o.team === 'us').length * VC_SPREAD);                                     // část obránců drží širší okolí cíle
+    } else if(att.length){ g = att[0]; b.holdR = hold(g, false); }
+  }
+  b.goal = g; b.goalT = now + 4000 + Math.random()*3000;
+  return g;
+}
+
+// přechod přes řeku (most nebo brod): bot si ho vybere sám podle toho, kudy to má k cíli. Nejpřímější se volí nejčastěji, ale ne vždy –
+// část družstva jde jiným mostem nebo brodem a tak se útok rozloží i po okrajích mapy. Volba se obnoví při novém cíli nebo po čase (ať bot "přemýšlí").
+function pickCrossing(b, goal, now){
+  const W = map.waypoints, side = (x, z)=>x < map.riverX(z) ? -1 : 1, sb = side(b.x, b.z), sg = side(goal.x, goal.z);
+  const key = (goal.id || Math.round(goal.x) + ',' + Math.round(goal.z)) + '|' + sb;
+  if(b.crKey === key && now < (b.crT || 0)) return b.cross;
+  b.crKey = key; b.crT = now + 25000 + Math.random()*35000;
+  if(sb === sg){ b.cross = -1; return -1; }      // už je na správném břehu
+  const near = c=>sb < 0 ? W[map.crossings[c][0]] : W[map.crossings[c][1]], far = c=>sb < 0 ? W[map.crossings[c][1]] : W[map.crossings[c][0]];
+  const len = map.crossings.map((_, c)=>Math.hypot(near(c).x - b.x, near(c).z - b.z) + Math.hypot(far(c).x - near(c).x, far(c).z - near(c).z)*(c === 3 ? 1.6 : 1) + Math.hypot(goal.x - far(c).x, goal.z - far(c).z));      // brod počítáme jako delší (voda zpomaluje)
+  const min = Math.min(...len), w = len.map(l=>Math.pow(min/l, CROSS_SHARP));
+  let r = Math.random()*w.reduce((a, v)=>a + v, 0), c = 0; for(; c < w.length - 1; c++){ r -= w[c]; if(r <= 0) break; }
+  b.cross = c; return c;
+}
+const CROSS_SHARP = Number(process.env.CROSSSHARP) || 3;      // čím vyšší, tím víc boti volí nejkratší přechod (3 = zhruba 2 ze 3 nejkratším)
+// nejkratší cesta po síti waypointů (Dijkstra); každý bot má trochu jiné „ceny“ úseků, takže se dělí mezi mosty a brod
+function chooseNextWp(b){
+  const W = map.waypoints, goal = b.goal || (b.team==='us' ? map.villages[1] : map.firebase);
+  const cr = pickCrossing(b, goal, clock()), blockedEdge = new Set();      // ostatní přechody jsou pro tohoto bota dražší, ne zakázané
+  if(cr >= 0) map.crossings.forEach(([w, e], c)=>{ if(c !== cr){ blockedEdge.add(w + '>' + e); blockedEdge.add(e + '>' + w); } });
+  let tgt = 0, bd = 1e9;
+  W.forEach((w,i)=>{ const d = Math.hypot(w.x-goal.x, w.z-goal.z); if(d < bd){ bd = d; tgt = i; } });
+  if(tgt === b.wp){ b.prevWp = b.wp; return; }
+  const dist = W.map(()=>1e9), prev = W.map(()=>-1), done = W.map(()=>false);
+  dist[tgt] = 0;                                   // od cíle zpět: prev[i] = další uzel směrem k cíli
+  for(;;){
+    let u = -1; for(let i=0;i<W.length;i++) if(!done[i] && (u < 0 || dist[i] < dist[u])) u = i;
+    if(u < 0 || dist[u] >= 1e9) break; done[u] = true;
+    for(const v of W[u].n){
+      const jit = 1 + (((b.id*31 + Math.min(u,v)*17 + Math.max(u,v)*7 + (b.route||0)*13) % 10) / 10) * 0.9;
+      const d = dist[u] + Math.hypot(W[u].x-W[v].x, W[u].z-W[v].z) * jit * (blockedEdge.has(u + '>' + v) ? 6 : 1);
+      if(d < dist[v]){ dist[v] = d; prev[v] = u; }
+    }
+  }
+  b.prevWp = b.wp;
+  if(prev[b.wp] >= 0) b.wp = prev[b.wp];
+}
+
+// chýše: bot, který se dostal dovnitř, nejdřív najde dveře a vyjde ven; zvenku do chýší nevchází
+function hutAt(x, z, m = 0){ for(const h of map.huts) if(x > h.x1 - m && x < h.x2 + m && z > h.z1 - m && z < h.z2 + m) return h; return null; }
+function hutExit(h, x, z){
+  const cx = (h.x1+h.x2)/2, cz = (h.z1+h.z2)/2, d = h.door;
+  const ox = d==='+x' ? 1 : d==='-x' ? -1 : 0, oz = d==='+z' ? 1 : d==='-z' ? -1 : 0;
+  const ex = ox ? (ox > 0 ? h.x2 : h.x1) : cx, ez = oz ? (oz > 0 ? h.z2 : h.z1) : cz;      // střed dveří
+  const off = ox ? Math.abs(z - cz) : Math.abs(x - cx);
+  const tx = off > 0.35 ? ex - ox*0.9 : ex + ox*2.2, tz = off > 0.35 ? ez - oz*0.9 : ez + oz*2.2;  // nejdřív před dveře zevnitř, pak ven
+  const dx = tx - x, dz = tz - z, l = Math.hypot(dx, dz) || 1;
+  return [dx/l, dz/l];
+}
+
+// sluch botů: jak daleko slyší hráče. Kroky podle pohybu a postoje (stojící nebo plazící se skoro nic), střelba podle zbraně (pistole a samopaly tiše, kulomety nejdál). Déšť slyšení zkracuje.
+const HEAR_ON = process.env.BOTHEAR !== '0';
+function hearRange(o, now){
+  if(!HEAR_ON) return 0;
+  const f = o.flags || 0, mv = (f & 2) !== 0;
+  let r = !mv ? 0 : (f & 16) ? 14 : (f & 256) ? 4 : (f & 1) ? 9 : (f & 32) ? 32 : 20;
+  if(now - (o.lastShot || 0) < 1500){ const role = WEAPONS[o.w]?.role; r = Math.max(r, role === 'Pistole' || role === 'Průzkumník' ? 60 : role === 'Kulometčík' ? 130 : 105); }
+  if(now - (o.painAt || -1e9) < 1500) r = Math.max(r, 30);      // v59 výkřik bolesti je slyšet do 30 m
+  return r * (env.weather !== 'clear' ? 0.7 : 1);
+}
+function updateBot(b, dt, now){
+  if(!b.alive || roundOver) return;
+  if(b.cls === 'radio' && b.target && b.target.alive && !b.target.inTunnel && now >= mortarAt[b.team] && now >= (b.mortarTry || 0)){ b.mortarTry = now + 4000; const t = b.target, d = Math.hypot(t.x - b.x, t.z - b.z);
+    if(d > 45 && d < MORTAR.max && process.env.BOTMORTAR !== '0') callMortar(b, t.x + (Math.random() - 0.5)*14, t.z + (Math.random() - 0.5)*14); }
+  if(b.cls === 'eng' && b.team === 'vc' && !b.inTunnel && !MS.on && now >= (b.trapAt || (b.trapAt = now + 15000 + Math.random()*20000))){ b.trapAt = now + 30000 + Math.random()*30000; botTrap(b); }
+  // bot kulometčík: občas dá munici lidskému spoluhráči poblíž
+  if(b.cls === 'mg' && now >= (b.giveAt || 0)){
+    b.giveAt = now + 4000;
+    for(const o of players.values()) if(!o.bot && o.alive && o.team === b.team && Math.hypot(o.x-b.x, o.z-b.z) < 5 && now - (o.gotAmmo || 0) > 45000){ o.gotAmmo = now; send(o, { t:'ammo', by:b.name, mags:2 }); break; }
+  }
+  // bot medik: jednou za čas ošetří nejvíc zraněného spolubojovníka poblíž (nebo sebe)
+  if(b.cls === 'medic' && now >= (b.healAt || 0)){
+    b.healAt = now + 1100; let best = null;
+    for(const o of players.values()) if(o.alive && o.team === b.team && o.hp < 80 && (o === b || Math.hypot(o.x-b.x, o.z-b.z) < 7) && (!best || o.hp < best.hp)) best = o;
+    if(best){ best.hp = Math.min(100, best.hp + (best === b ? 6 : 12)); if(best !== b && !best.bot && now - (best.healNote || 0) > 2500){ best.healNote = now; send(best, { t:'healed', by:b.name }); } }
+  }
+  const yaw0 = b.yaw;
+  const eye = b.y + 1.55;
+  // --- vnímání
+  b.thinkT -= dt;
+  if(b.civ){ b.target = null; b.thinkT = 1; }      // civilista nikoho nehledá a nestřílí
+  if(b.thinkT <= 0){
+    b.thinkT = 0.25 + Math.random()*0.1;
+    let best=null, bd = 140, bex = 1, spot = null, sd = 1e9; const vr = b.cls === 'sniper' ? 130 : 90;
+    for(const o of players.values()){
+      if(!o.alive || o.team===b.team || o.inTunnel || o.civ || o.cine > now) continue;
+      const d = Math.hypot(o.x-b.x, o.z-b.z), hr = hearRange(o, now);
+      if(d >= vr && d >= hr) continue;                                    // ani ho nevidí, ani neslyší
+      if(b.mis?.beh === 'ambush' && d > 55 && !(b.target && b.target.id === o.id)) continue;      // přepad: čeká, až nepřítel přijde blíž
+      if(d >= bd) continue;
+      const ex = exposure(b, eye, o);                                       // za skálou, zdí nebo kmenem ho nevidí – počítá se skutečná výška postavy
+      const heard = d < hr * (ex ? 1 : 0.65);                               // přes překážku je slyšet hůř
+      if(!ex){ if(heard && d < sd){ sd = d; spot = o; } continue; }
+      const vis = COVER_ON ? visibility(b, eye, o, now) : 1;
+      if(!heard && d > vr * (ex < 1 ? 0.7 : 1) * Math.max(0.06, vis) * ((o.flags & 256) ? 0.6 : (o.flags & 1) ? 0.85 : 1) * (CLASSES[o.cls]?.stealth ?? 1)) continue;      // vleže / v podřepu je vidět hůř, za vegetací až zblízka – kdo se ale hýbe nebo střílí, toho bot v přímém výhledu najde i v křoví
+      bd = d; best = o; b.tVis = vis; bex = ex;
+    }
+    if(!best && spot){ b.invest = { x:spot.x, z:spot.z, t:now + 7000 }; if(b.mis){ b.scanYaw = Math.atan2(-(spot.x-b.x), -(spot.z-b.z)); b.scanT = 3; } }      // slyšel ho, ale nevidí: otočí se a jde se podívat
+    if(best) b.invest = null;
+    if(best && (!b.target || b.target.id!==best.id)){ b.seenAt = now; }
+    b.target = best; b.tExp = bex;
+  }
+  const speed = 3.6 * (WEAPONS[b.w].speed || 1) * (now < (b.limpUntil || 0) ? 0.55 : 1) * (b.inWire ? TRAPS.barb.slow : 1);
+  let mx=0, mz=0, holding = false, spK = 1;
+  if(b.target && b.target.alive){
+    const o = b.target;
+    const dx=o.x-b.x, dz=o.z-b.z, d=Math.hypot(dx,dz);
+    b.yaw = Math.atan2(-dx,-dz);
+    b.pitch = Math.atan2((o.y+1.2)-eye, d);
+    // boční úkroky během boje
+    if(d > 25){ mx = dx/d*0.5; mz = dz/d*0.5; }
+    mx += -dz/d*0.35*b.side; mz += dx/d*0.35*b.side;
+    if(Math.random()<dt*0.4) b.side*=-1;
+    if(b.cls === 'sniper' && d > 25){ mx = 0; mz = 0; }                 // odstřelovač na dálku střílí z místa (a lehne si)
+    botNade(b, o, d, now);
+    // střelba
+    const D = o.bot ? BOT_DIFF.hard : BOT_DIFF[botDiff];
+    const react = 650 + Math.random()*250 + D.react;
+    shoot: if(now - b.seenAt > react && now >= b.nextShot && now >= (b.reloadUntil||0) && (b.tExp = exposure(b, eye, o)) > 0){      // nestřílí na toho, kdo se mezitím schoval
+      let w = WEAPONS[b.w];
+      // granátník: na blízko (nebo bez střel) bere pistoli, jinak pálí z granátometu
+      if(b.cls === 'gren' && !b.mis){
+        const lw = CLASSES.gren.w[b.team], wantL = d > SHELLS[WEAPONS[lw].launcher].arm + 6 && (b.shellsLeft ?? 1) > 0, ww = wantL ? lw : SIDEARM[b.team];
+        if(b.w !== ww){ b.w = ww; b.ammo = WEAPONS[ww].mag; b.nextShot = now + 900; broadcast(roster()); break shoot; }
+        w = WEAPONS[b.w];
+      }
+      if(w.launcher){
+        if(botShell(b, o, d, eye, now)){ b.shellsLeft = (b.shellsLeft ?? (w.mag + w.reserve)) - 1; b.lastShot = now; b.reloadUntil = now + w.reload*1000*1.25; broadcast({ t:'rl', id:b.id }); }
+        b.nextShot = now + 1800 + Math.random()*1600;
+        break shoot;
+      }
+      const moving = (o.flags & 2) !== 0, crouch = (o.flags & 1) !== 0;
+      let p = (b.cls === 'sniper' ? (b.team === 'us' ? (+process.env.SNPU || 0.13) : (+process.env.SNPV || 0.30))*(1 - d/300) : 0.42*(1 - d/120)) * (0.45 + 0.55*(b.tVis ?? 1));      // přes listí se míří hůř
+      if(moving) p *= 0.65; if(o.flags & 256) p *= 0.55; else if(crouch) p *= 0.8;
+      if(b.tExp < 1) p *= 0.45;                                          // vidět je jen hlava
+      p = Math.max(0.04, Math.min(0.42, p)) * D.acc;
+      if(b.mis && !o.bot){ p *= 0.7; if(now - b.seenAt < 3500) p *= 0.35; }      // mise (hráč proti přesile): první dávky po spatření jdou hlavně do okolí, ať je čas skočit do krytu
+      let hit = Math.random() < p;
+      let head = hit && Math.random() < 0.08;
+      // za krytem (kámen, val, kmen) je vidět jen hlava: zásah jde buď do hlavy, nebo kulka skončí v krytu – tělo za kamenem trefit nejde
+      if(hit && b.tExp < 1){ if(Math.random() < 0.35) head = true; else hit = false; }
+      const ox=b.x, oy=eye, oz=b.z;
+      let ex, ey, ez;
+      if(hit){ ex=o.x; ey=o.y+(head?1.6:1.1); ez=o.z; }
+      else { const sp=1.5+d*0.04; ex=o.x+(Math.random()-0.5)*sp; ey=o.y+0.4+Math.random()*1.8; ez=o.z+(Math.random()-0.5)*sp; }
+      broadcast({ t:'shot', id:b.id, w:w.id, o:[ox,oy,oz], e:[ex,ey,ez] }); MSI.lastShot = { t:now, x:b.x, z:b.z };
+      if(hit) applyDamage(o, Math.round(w.dmg*(head?w.head:1)*(0.85+Math.random()*0.3)*(b.mis && !o.bot ? 0.6 : 1)), b, w.id, head, [dx/d, dz/d]);      // v misi hráč vydrží víc (sám proti přesile)
+      b.burst++; b.lastShot = now; b.ammo = (b.ammo ?? w.mag) - 1;
+      if(b.ammo <= 0){ b.ammo = w.mag; b.burst = 0; b.reloadUntil = now + w.reload*1000; broadcast({ t:'rl', id:b.id }); }
+      const interval = 60000/w.rpm;
+      if(b.burst >= (w.auto ? 6 : 3) + Math.floor(Math.random()*3)){ b.burst=0; b.nextShot = now + 450 + Math.random()*700; }
+      else b.nextShot = now + interval*1.15;
+    }
+  } else if(b.invest && now < b.invest.t && !b.mis && !b.civ){
+    // slyšel nepřítele: opatrně jde na místo zvuku a rozhlíží se
+    const ix = b.invest.x - b.x, iz = b.invest.z - b.z, id = Math.hypot(ix, iz) || 1;
+    b.yaw = Math.atan2(-ix, -iz); b.pitch *= 0.9;
+    if(id > 5){ mx = ix/id; mz = iz/id; spK = 0.8; } else holding = true;
+  } else if(b.mis){
+    // mise: chování z editoru (stráž, hlídka, přepad, útok, civilista)
+    const r = missionMove(b, dt, now, MSI); mx = r[0]; mz = r[1]; holding = r[2]; spK = r[3] || 1; b.pitch *= 0.9;
+    if(holding && !b.civ){ b.scanT = (b.scanT||0) - dt; if(b.scanT <= 0){ b.scanT = 2 + Math.random()*3; b.scanYaw = (b.mis.faceYaw ?? b.yaw) + (Math.random()-0.5)*(b.mis.faceYaw != null ? 1.2 : 2.2); }
+      let dy = (b.scanYaw ?? b.yaw) - b.yaw; while(dy>Math.PI) dy-=Math.PI*2; while(dy<-Math.PI) dy+=Math.PI*2; b.yaw += dy * Math.min(1, dt*2); }
+  } else {
+    const g = botGoal(b, now);
+    const gd = g ? Math.hypot(g.x-b.x, g.z-b.z) : 1e9;
+    if(g && gd < (b.holdR||6)){
+      // drží cíl: přikrčený, rozhlíží se směrem, odkud může přijít nepřítel
+      holding = true;
+      b.scanT = (b.scanT||0) - dt;
+      if(b.scanT <= 0){ b.scanT = 1.5 + Math.random()*2.5; const e = b.team==='us' ? [184,2] : [map.bridges[b.id % map.bridges.length].x2, (b.id%2 ? map.bridges[b.id % map.bridges.length].z : -60)]; b.scanYaw = Math.atan2(-(e[0]-b.x), -(e[1]-b.z)) + (Math.random()-0.5)*1.6; }
+      let dy = (b.scanYaw ?? b.yaw) - b.yaw; while(dy>Math.PI) dy-=Math.PI*2; while(dy<-Math.PI) dy+=Math.PI*2;
+      b.yaw += dy * Math.min(1, dt*3); b.pitch *= 0.9;
+    } else if(g && gd < 16){
+      // poslední úsek přímo k cíli
+      mx=(g.x-b.x)/gd; mz=(g.z-b.z)/gd; b.yaw = Math.atan2(-mx,-mz); b.pitch *= 0.9;
+    } else {
+    // pochod po waypointech
+    const w = map.waypoints[b.wp];
+    const dx=w.x-b.x, dz=w.z-b.z, d=Math.hypot(dx,dz);
+    if(d < 3) chooseNextWp(b);
+    else { mx=dx/d; mz=dz/d; b.yaw = Math.atan2(-mx,-mz); b.pitch *= 0.9; }
+    }
+    // vyhýbání se kmenům
+    for(const i of map.nearby(b.x,b.z,3)){
+      const c = map.colliders[i]; if(c.t!=='c') continue;
+      const ax=b.x-c.x, az=b.z-c.z, ad=Math.hypot(ax,az);
+      if(ad < c.r+1.8 && (ax*mx+az*mz) < 0){ mx += -mz*0.9*b.side; mz += mx*0.9*b.side; }
+    }
+  }
+  // chýše: uvnitř → ven dveřmi; venku → kolem stěn, ne dovnitř
+  if(!b.inTunnel){
+    const inH = hutAt(b.x, b.z);
+    if(inH){ [mx, mz] = hutExit(inH, b.x, b.z); if(!(b.target && b.target.alive)) b.yaw = Math.atan2(-mx, -mz); b.sidestep = 0; b.detourT = 0; }
+    else if(mx || mz){
+      const ml0 = Math.hypot(mx, mz), h = hutAt(b.x + mx/ml0*1.2, b.z + mz/ml0*1.2, 0.4);
+      if(h){ const hx = (h.x1+h.x2)/2 - b.x, hz = (h.z1+h.z2)/2 - b.z, hl = Math.hypot(hx, hz) || 1, k = (mx*hx + mz*hz)/hl;
+        if(k > 0){ mx -= hx/hl*k*1.3; mz -= hz/hl*k*1.3; if(Math.hypot(mx, mz) < 0.2*ml0){ mx = -hz/hl*b.side*ml0; mz = hx/hl*b.side*ml0; } } }
+    }
+  }
+  // zaseknutí
+  b.stuckT += dt;
+  if(b.stuckT > 1.5){
+    if(Math.hypot(b.x-b.lastX, b.z-b.lastZ) < 0.6 && (mx||mz)){
+      b.sidestep = 1.0; b.side *= -1; b.detourT = 0; b.stuckN = (b.stuckN||0) + 1;
+      if(b.stuckN >= 3){ b.stuckN = 0; b.route = Math.floor(Math.random()*10);             // dlouho zaseknutý: vrátí se na nejbližší bod sítě a zkusí jinou trasu
+        let best=0, bd=1e9; map.waypoints.forEach((w,i)=>{ const d=Math.hypot(w.x-b.x,w.z-b.z); if(d<bd && i!==b.wp){ bd=d; best=i; } }); b.wp = best; }
+    } else b.stuckN = 0;
+    b.stuckT = 0; b.lastX=b.x; b.lastZ=b.z;
+  }
+  if(b.sidestep > 0){ b.sidestep -= dt; const t=mx; mx = -mz*b.side; mz = t*b.side; }
+  // rozestupy: boti neprocházejí skrz ostatní vojáky
+  for(const o of players.values()){
+    if(o === b || !o.alive || o.inTunnel) continue;
+    const ax = b.x - o.x, az = b.z - o.z, ad = Math.hypot(ax, az);
+    if(ad < 1.1 && ad > 0.01){ const k = (1.1 - ad) * 1.6; mx += ax/ad*k; mz += az/ad*k; }
+  }
+  const ml = Math.hypot(mx,mz);
+  let flags = 0;
+  if(ml > 0.01){
+    const sp = speed * spK * (map.surface(b.x,b.z).wade>0.2 ? 0.7 : 1);
+    // krok s obcházením překážek: když je cesta blokovaná, zkusí se vyhnout do strany a směr chvíli drží
+    const step = sp*dt*Math.min(1,ml); let ux = mx/ml, uz = mz/ml;
+    const rot = (a)=>[ux*Math.cos(a) - uz*Math.sin(a), ux*Math.sin(a) + uz*Math.cos(a)];
+    const tryMove = (ax,az)=>{ const [px,pz] = map.collide(b.x + ax*step, b.z + az*step, b.y, 0.35); return [px, pz, Math.hypot(px-b.x, pz-b.z)]; };
+    if(b.detourT > 0){ b.detourT -= dt; [ux,uz] = rot(b.detourA); }
+    let r = tryMove(ux, uz);
+    if(r[2] < step*0.55){
+      for(const a of [0.8, -0.8, 1.5, -1.5, 2.3, -2.3]){
+        const aa = a*b.side, [rx,rz] = rot(aa), q = tryMove(rx, rz);
+        if(q[2] > step*0.75){ r = q; b.detourA = (b.detourT > 0 ? b.detourA : 0) + aa; b.detourT = 0.9; break; }
+      }
+    }
+    b.x = r[0]; b.z = r[1]; flags |= 2;
+    for(const br of map.bridges){ const lim = br.hw - 0.45;        // na mostě se drží mezi zábradlím
+      if(b.x > br.x1 - 0.5 && b.x < br.x2 + 0.5 && Math.abs(b.z - br.z) < br.hw + 1){ b.z = Math.max(br.z - lim, Math.min(br.z + lim, b.z)); break; } }
+  }
+  const s = map.surface(b.x,b.z);
+  b.y = s.y;
+  if(s.swim) flags |= 16;
+  const lowHold = !b.mis || b.mis.beh === 'ambush' || b.civ;      // stráže a hlídky v misi stojí, přepad a vyděšení civilisté jsou při zemi
+  if(holding && lowHold && !(b.target && b.target.alive)) flags |= 1;
+  // leh: odstřelovač, když střílí z místa; ostatní, když drží cíl a nepřítel není blízko
+  { const tg = b.target && b.target.alive ? b.target : null, td = tg ? Math.hypot(tg.x-b.x, tg.z-b.z) : 0;
+    b.stillT = (flags & 2) ? 0 : (b.stillT || 0) + dt;
+    if(process.env.BOTPRONE !== '0' && !s.swim && !b.inTunnel && b.stillT > 1.2 && (b.cls === 'sniper' ? !!tg : (holding && lowHold && (!tg || td > 28)))) flags = (flags & ~1) | 256; }
+  if(b.target && b.target.alive) flags |= 64;                    // míří na nepřítele (ostatní ho vidí se zbraní v rameni)
+  // plynulé otáčení (dřív se bot otáčel skokem)
+  { let dy = b.yaw - yaw0; while(dy > Math.PI) dy -= Math.PI*2; while(dy < -Math.PI) dy += Math.PI*2;
+    const lim = (b.target && b.target.alive ? 10 : 5.5) * dt; b.yaw = yaw0 + Math.max(-lim, Math.min(lim, dy)); }
+  b.flags = flags | 4;
+}
+
+// ---------------------------------------------------------------- síť
+const wss = new WebSocketServer({ server, path:'/ws' });
+wss.on('error', ()=>{});      // chybu portu hlásí server.on('error') níž
+
+// spojení, které neodpovídá (spadlý prohlížeč, uspaný počítač), se po chvíli zavře, aby hráč nezůstal viset v seznamu
+setInterval(()=>{ for(const ws of wss.clients){ if((ws.miss = (ws.miss || 0) + 1) > 4){ LOG.write(' ', '[delta67] spojení 40 s neodpovídá – zavírám ho'); try { ws.terminate(); } catch {} continue; } try { ws.pingAt = Date.now(); ws.ping(); } catch {} } }, 10000);      // 4 nezodpovězené dotazy = asi 40 s ticha
+wss.on('connection', (ws, req) => {
+  if(STATIC){ ws.close(); return; }
+  ws.on('pong', ()=>{ ws.miss = 0; if(ws.pingAt){ ws.rtt = Date.now() - ws.pingAt; ws.pingAt = 0; } }); setTimeout(()=>{ try { ws.pingAt = Date.now(); ws.ping(); } catch {} }, 1500);      // v62: odezva hráče do tabulky (Tab) ws.on('message', ()=>{ ws.miss = 0; });
+  let me = null;
+  ws.on('error', e=>console.log(`[delta67] chyba spojení${me ? ' (' + me.name + ')' : ''}: ${e.message}`));
+  ws.on('message', raw => { let m; try { m = JSON.parse(raw); } catch { return; } try { onMsg(m); } catch(e){ logError(`zpráva „${String(m && m.t).slice(0, 12)}“ od ${me ? me.name : 'nepřipojeného'}`, e); } });
+  const onMsg = m => {
+    if(m.t === 'clog'){ clientLog(me ? me.name : m.name, req.socket.remoteAddress, m.list); return; }
+    if(m.t === 'join' && !me){
+      let team = m.team;
+      if(team!=='us' && team!=='vc') team = teamCount('us',false) <= teamCount('vc',false) ? 'us' : 'vc';
+      if(MS.on) team = MS.team;      // do běžící mise se přidává na stranu hráče (kooperace)
+      const name = String(m.name||'Vojín').replace(/[<>]/g,'').slice(0,18) || 'Vojín';
+      // stejné jméno ze stejného počítače = stará karta prohlížeče nebo nedoběhlé odpojení → starou odpojíme, ať v lobby nestraší dvojník
+      const addr = req.socket.remoteAddress;
+      for(const o of [...players.values()]) if(!o.bot && o.ws && o.name === name && o.addr === addr){ try { send(o, { t:'kick', why:'Připojil ses znovu z jiné karty prohlížeče.' }); o.ws.close(); } catch {} removePlayer(o.id); }
+      me = makePlayer(name, team, false); me.addr = addr; me.local = isLocalAddr(addr);
+      me.ws = ws; me.lo = cleanLo(m.lo); me.cls = me.lo[team].cls; me.w = me.lo[team].w; me.look = me.lo[team].look; fitClass(me);
+      send(me, { t:'welcome', id:me.id, team, seed:map.seed, map:map.name });
+      send(me, { t:'drops', list:drops.map(dropMsg) });
+      send(me, { t:'traps', list:traps.map(trapMsg) }); send(me, { t:'bodies', list:bodies.map(bodyMsg) }); send(me, doorsMsg());
+      // mise z editoru nebo kampaně: spustí ji hráč na počítači se serverem, nebo kdokoli, kdo je na serveru sám
+      if(m.mission && (me.local || humans().length <= 1)){
+        if(MS.start(m.mission, me)){ clearDrops(); clearTraps(); lobby = false; startAt = 0; roundOver = false; score = { us:0, vc:0 }; objs = []; carry = []; roundEndsAt = clock() + 6*3600e3; last = clock(); }
+      } else if(MS.on) MS.onJoin(me);
+      balanceBots(); pickHost();
+      broadcast(roster());
+      console.log(`[delta67] ${name} se připojil (${team}), hráčů: ${humans().length}`);
+      LOG.write(' ', `   ${name}: adresa ${addr}, klient v${m.v ?? '?'}, ${String(req.headers['user-agent'] || '').slice(0, 160)}`);
+      return;
+    }
+    if(!me) return;
+    if(m.t === 'cine'){ me.cine = MS.on && m.on ? clock() + 90000 : 0; return; }      // scéna v misi: hráč se dívá na záběr, ne na hru
+    if(m.t === 'st'){
+      if(!me.alive) return;
+      me.x=+m.x||0; me.y=+m.y||0; me.z=+m.z||0; me.yaw=+m.yaw||0; me.pitch=+m.pitch||0; me.flags=(m.f|0) | 4;
+      me.inTunnel = (me.flags & 8) !== 0;
+      if(m.am != null){ me.am = m.am|0; me.rs = m.rs|0; }      // náboje v ruce (kdyby padl, tolik jich bude ve zbrani na zemi)
+      if(me.team === 'us' && !me.inTunnel && map.tentAt(me.x, me.z)) me.nades = CLASSES[me.cls]?.nades ?? NADE.count;      // sklad ve stanu: granáty se doplní
+    } else if(m.t === 'shoot'){
+      if(!me.alive || roundOver) return;
+      const w = WEAPONS[me.w];
+      const now = clock();
+      if(now - me.lastShot < 60000/w.rpm*0.7) return;
+      if(HITCHECK){
+        // munice: v zásobníku je jen w.mag nábojů, pak se musí přebít (klient přebíjení hlásí zprávou 'rl'); během přebíjení se nestřílí
+        if(now < (me.rlUntil || 0)) return;
+        const sh = me.shotsIn || (me.shotsIn = {}), n = (sh[me.w] || 0) + 1;
+        if(n > w.mag + 2){ suspect(me, `střílí bez přebíjení (${w.name})`); return; }
+        sh[me.w] = n;
+      }
+      me.lastShot = now; MSI.lastShot = { t:now, x:me.x, z:me.z };
+      heliShot(me, m.o, m.e, w);
+      broadcast({ t:'shot', id:me.id, w:w.id, o:m.o, e:m.e }, ws);
+      if(m.hit){
+        const target = players.get(m.hit.id);
+        if(target && target.alive && target.team !== me.team){
+          const d = Math.hypot(target.x-me.x, target.z-me.z);
+          if(d < 350){
+            let head = !!m.hit.head;
+            // kontrola zásahu: výstřel od střelce, paprsek přes místo, kde cíl byl, a bez překážky mezi nimi
+            if(HITCHECK){
+              const r = checkHit(map, me, target, m.o, m.e, head, now);
+              if(!r.ok){ suspect(me, `zásah ${target.name} zamítnut – ${r.why}`); return; }
+              head = r.head;
+            }
+            // zásahové zóny: hlava × násobek zbraně, trup × 1, nohy × 0,7; síla klesá s dálkou podle zbraně (samopaly a pistole nejdřív, odstřelovačky vůbec)
+            const zone = head ? w.head : m.hit.legs ? 0.7 : 1;
+            const falloff = w.near ? Math.max(0.55, Math.min(1, 1 - (d - w.near)/(w.near*3))) : w.far ? 1 : d > 120 ? 0.8 : 1;
+            applyDamage(target, Math.round(w.dmg*zone*falloff), me, w.id, head, [ (target.x-me.x)/(d||1), (target.z-me.z)/(d||1) ]);
+          }
+        }
+      }
+    } else if(m.t === 'pick'){
+      pickDrop(me, m);
+    } else if(m.t === 'give'){
+      // kulometčík dává munici spoluhráči (člověku) na dosah; pětkrát za život, nejdřív po 3 s
+      const now = clock(), tg = players.get(m.id);
+      if(!me.alive || roundOver || !CLASSES[me.cls]?.supply || !(me.supplies > 0) || now - (me.giveAt || 0) < 3000) return;
+      if(!tg || tg === me || tg.bot || !tg.alive || tg.team !== me.team || Math.hypot(tg.x-me.x, tg.y-me.y, tg.z-me.z) > HEAL.range + 1) return;
+      me.giveAt = now; me.supplies--; send(tg, { t:'ammo', by:me.name, mags:2 }); send(me, { t:'gave', to:tg.name, left:me.supplies });
+    } else if(m.t === 'sw'){
+      // přepnutí mezi hlavní a záložní zbraní
+      const pri = me.pri || CLASSES[me.cls]?.w[me.team], side = me.side || SIDEARM[me.team], w = m.w === side ? side : pri;
+      if(me.alive && w && w !== me.w){ me.w = w; broadcast(roster()); }
+    } else if(m.t === 'fall'){
+      // v55 pád z výšky: klient pošle rychlost dopadu (m/s). Do 12 m/s (asi 3,3 m) nic, 5 m ≈ 22, 8 m ≈ 54, 14 m smrt.
+      const v = Math.min(60, Number(m.v) || 0), now = Date.now();
+      if(me.alive && v > 12 && now - (me.fallT || 0) > 700){ me.fallT = now; applyDamage(me, Math.round((v - 12)*8), null, 'fall', false, [0, 0]); }
+    } else if(m.t === 'heal'){
+      // medik ošetřuje: spolubojovníka na dosah, nebo sebe (pomaleji)
+      const now = clock();
+      if(!me.alive || roundOver || !CLASSES[me.cls]?.heal || now - (me.healAt || 0) < HEAL.every) return;
+      const tg = m.id === me.id ? me : players.get(m.id);
+      if(!tg || !tg.alive || tg.team !== me.team || tg.hp >= 100) return;
+      if(tg !== me && Math.hypot(tg.x-me.x, tg.y-me.y, tg.z-me.z) > HEAL.range + 1) return;
+      const amt = tg === me ? HEAL.self : HEAL.other;
+      if(!(me.items.bandage > 0)){ if(now - (me.noBandAt || 0) > 4000){ me.noBandAt = now; send(me, { t:'note', text:'Došly ti obvazy – doplň je z bedny nebo u běžícího vysílače.' }); } return; }
+      me.healAcc = (me.healAcc || 0) + Math.min(amt, 100 - tg.hp); if(me.healAcc >= HEAL.per){ me.healAcc -= HEAL.per; me.items.bandage--; sendInv(me); }
+      me.healAt = now; tg.hp = Math.min(100, tg.hp + amt);
+      if(tg !== me && !tg.bot && now - (tg.healNote || 0) > 2500){ tg.healNote = now; send(tg, { t:'healed', by:me.name }); }
+    } else if(m.t === 'rl'){
+      // přebíjení: zásobník je zase plný; střílet jde až po době přebití (s rezervou na zpoždění sítě)
+      if(me.alive){ const w = WEAPONS[me.w]; (me.shotsIn || (me.shotsIn = {}))[me.w] = 0; me.rlUntil = clock() + (w?.reload || 0)*1000*0.75; }
+      if(me.alive && !roundOver) broadcast({ t:'rl', id:me.id }, ws);
+    } else if(m.t === 'nade'){
+      const o = (m.o||[]).map(Number), d = (m.d||[]).map(Number);
+      if(o.length !== 3 || d.length !== 3 || o.concat(d).some(a=>!Number.isFinite(a))) return;
+      if(Math.hypot(o[0]-me.x, o[1]-me.y-1.5, o[2]-me.z) > 3) return;
+      const L = Math.hypot(...d); if(L < 0.5) return;
+      if(typeof m.k === 'string' && ITEMS[m.k]?.kind === 'smoke') throwSmoke(me, o, [d[0]/L*NADE.speed*0.92, d[1]/L*NADE.speed*0.92 + 1.5, d[2]/L*NADE.speed*0.92], m.k);
+      else throwNade(me, o, [d[0]/L*NADE.speed, d[1]/L*NADE.speed + 1.5, d[2]/L*NADE.speed]);
+    } else if(m.t === 'gl'){
+      // výstřel z granátometu: střelu počítá server
+      const w = WEAPONS[me.w]; if(!me.alive || roundOver || !w?.launcher) return;
+      const o = (m.o||[]).map(Number), d = (m.d||[]).map(Number), now = clock();
+      if(o.length !== 3 || d.length !== 3 || o.concat(d).some(a=>!Number.isFinite(a)) || Math.hypot(...d) < 0.5) return;
+      if(Math.hypot(o[0]-me.x, o[1]-me.y-1.5, o[2]-me.z) > 3) return;
+      if(now - me.lastShot < 60000/w.rpm*0.7 || now < (me.rlUntil || 0)) return;
+      if(HITCHECK){ const sh = me.shotsIn || (me.shotsIn = {}), n = (sh[me.w] || 0) + 1; if(n > w.mag){ suspect(me, `střílí bez přebíjení (${w.name})`); return; } sh[me.w] = n; }
+      fireShell(me, o, d);
+    } else if(m.t === 'oact'){
+      me.oact = !!m.on && me.alive;
+    } else if(m.t === 'txact'){
+      me.txAct = !!m.on && me.alive;
+    } else if(m.t === 'cmd'){
+      if(!me.alive || roundOver || MS.on) return; const now = clock();
+      if(m.k === 'free'){ let n = 0; for(const b of players.values()) if(b.bot && b.order && b.order.by === me.id){ b.order = null; b.taskT = 0; n++; } send(me, { t:'note', text:n ? `Rozkaz zrušen (${n}).` : 'Žádný bot tvůj rozkaz neplní.' }); return; }
+      if(m.k === 'tx' || m.k === 'medic' || m.k === 'fire'){      // rozkaz jedné roli: ženista / sapér, medik, radista
+        const role = m.k === 'tx' ? 'eng' : m.k === 'medic' ? 'medic' : 'radio', nm = role === 'eng' ? (me.team === 'us' ? 'Ženista' : 'Sapér') : role === 'medic' ? 'Medik' : 'Radista';
+        const b = [...players.values()].find(b=>b.bot && b.alive && b.team === me.team && b.cls === role);
+        if(!b){ send(me, { t:'note', text:`${nm}: žádný živý bot v téhle roli.` }); return; }
+        if(m.k === 'fire'){ if(!Array.isArray(m.p)) return; if(callMortar(b, +m.p[0], +m.p[2], me)) send(me, { t:'note', text:`${b.name} (radista): palba na cestě.` }); return; }
+        const T = tx[me.team];
+        b.order = m.k === 'tx' ? { k:'hold', by:me.id, x:T.x + 1.2, z:T.z, until:now + 240000 } : { k:'follow', by:me.id, x:me.x, z:me.z, until:now + 180000 }; b.taskT = 0;
+        send(me, { t:'note', text:m.k === 'tx' ? `${b.name} (${nm.toLowerCase()}): jdu k vysílači${T.st === 0 ? ' a zapnu ho' : T.st === 1 ? ' a budu ho hlídat' : ' – je ale zničený'}.` : `${b.name} (medik): jdu za tebou.` }); return; }
+      if(m.k !== 'follow' && m.k !== 'hold') return;
+      const near = [...players.values()].filter(b=>b.bot && b.alive && b.team === me.team && !b.inTunnel && Math.hypot(b.x - me.x, b.z - me.z) < 45).sort((a, b)=>Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z)).slice(0, 3);
+      for(const b of near){ b.order = { k:m.k, by:me.id, x:me.x + (Math.random() - 0.5)*5, z:me.z + (Math.random() - 0.5)*5, until:now + 120000 }; b.taskT = 0; }
+      send(me, { t:'note', text:near.length ? `${m.k === 'follow' ? 'Za mnou' : 'Držet pozici'}: ${near.map(b=>b.name).join(', ')}` : 'Žádný bot z tvé strany není do 45 m.' });
+    } else if(m.t === 'mortar'){
+      if(Array.isArray(m.p)) callMortar(me, +m.p[0], +m.p[2]);
+    } else if(m.t === 'door'){      // v57 dveře: F otevře / zavře; když v nich někdo stojí, nezavřou se
+      const d = map.doors[m.id|0];
+      if(m.shot){      /* v63 (požadavek): prostřelený klacek okenice chýše – rohož spadne a okno se zavře všem (střela, takže z dálky) */
+        if(d && me.alive && !me.inTunnel && d.kind === 'win' && d.skin === 'hut' && d.open && Math.hypot(me.x - d.x, me.z - d.z) < 330){ map.setDoor(d.id, false); broadcast({ t:'door', id:d.id, c:1, shot:1 }); }
+      } else if(m.kick){      /* v63 (Filip): vykopnutý klacek při výskoku z chýše, nebo hráč vrazil do otevřené okenice – rohož spadne a okno se zavře (jen zblízka) */
+        if(d && me.alive && !me.inTunnel && d.kind === 'win' && d.skin === 'hut' && d.open && Math.hypot(me.x - d.x, me.z - d.z) < 3.2 && Math.abs(me.y - d.y) < 2.5){ map.setDoor(d.id, false); broadcast({ t:'door', id:d.id, c:1, kick:1 }); }
+      } else if(d && me.alive && !me.inTunnel && Math.hypot(me.x - d.x, me.z - d.z) < 3.2 && Math.abs(me.y - d.y) < 2){
+        /* v63 (hlášení): dveře se otevřou / zavřou jen po prvního člověka v cestě a tam zůstanou (dřív po jeho odchodu pokračovaly); a = pootevření 0–1.
+           Zpráva s a: klient hlásí, že křídlo zastavil (zaseklo se o něj) nebo ho dotlačil (hráč do něj vešel) – jen dveře, ne okenice. */
+        if(d.kind === 'door' && typeof m.a === 'number' && isFinite(m.a)){
+          const ppl = [...players.values()].filter(p=>p !== me && p.alive && !p.inTunnel).map(p=>[p.x, p.y, p.z]), a = doorSweep(d, d.a ?? (d.open ? 1 : 0), Math.max(0, Math.min(1, m.a)), ppl);
+          map.setDoor(d.id, a > 0, a); broadcast({ t:'door', id:d.id, c:d.a > 0 ? 0 : 1, a:d.a, by:me.id });
+        } else if(d.kind === 'door'){
+          const a0 = d.a ?? (d.open ? 1 : 0), ppl = [...players.values()].filter(p=>p.alive && !p.inTunnel).map(p=>[p.x, p.y, p.z]), a = doorSweep(d, a0, a0 > 0 ? 0 : 1, ppl);
+          if(Math.abs(a - a0) < 0.02) send(me, { t:'door', id:d.id, c:a0 > 0 ? 0 : 1, a:a0, blk:1 });
+          else { map.setDoor(d.id, a > 0, a); broadcast({ t:'door', id:d.id, c:d.a > 0 ? 0 : 1, a:d.a }); }
+        } else {
+        const open = !d.open; let blocked = false;
+        const inHut = open && d.kind === 'win' && d.skin === 'hut' && (me.x - d.x)*d.nx + (me.z - d.z)*d.nz < 0;      // v61: okenici chýše otevře jen ten, kdo stojí venku
+        if(inHut){ /* klient to hráči napíše sám */ } else { map.setDoor(d.id, open); broadcast({ t:'door', id:d.id, c:open ? 0 : 1 }); } } }
+    } else if(m.t === 'tdet'){
+      for(const t of traps.filter(t=>t.by === me.id && t.k === 'c4')) if(me.alive && !roundOver) trapBoom(t, me.id);
+    } else if(m.t === 'tbuild'){
+      trapBuild(me, m);
+    } else if(m.t === 'tdef'){
+      trapDefuse(me, m);
+    } else if(m.t === 'giveup'){
+      me.giveUp = true;
+    } else if(m.t === 'revive'){
+      if(!m.on){ me.rv = null; return; }
+      const b = bodies.find(b=>b.id === m.id), v = b && players.get(b.pid);
+      if(!me.alive || roundOver || me.cls !== 'medic' || !b || !v || v.alive || v.body !== b || v.team !== me.team || b.tun !== !!me.inTunnel || Math.hypot(b.x - me.x, b.z - me.z) > REVIVE.reach + 0.8) return;
+      if(!(me.items.medkit > 0)){ send(me, { t:'note', text:'Na zvednutí padlého potřebuješ lékárničku.' }); return; }
+      me.rv = { id:b.id, done:clock() + REVIVE.time*1000*0.97 };
+    } else if(m.t === 'copen'){
+      sendCont(me, m.c);
+    } else if(m.t === 'take'){
+      takeFromCrate(me, m);
+    } else if(m.t === 'use'){
+      useItem(me, m);
+    } else if(m.t === 'team'){
+      if(MS.on) return;      // v misi se strana nemění
+      if(m.team==='us'||m.team==='vc'){ me.team=m.team; if(m.lo) me.lo = cleanLo(m.lo); me.cls = me.lo[me.team].cls; me.w = me.lo[me.team].w; me.look = me.lo[me.team].look; fitClass(me); me.alive=false; me.respawnAt=clock()+1000; balanceBots(); broadcast(roster()); }
+    } else if(m.t === 'loadout'){
+      me.lo = cleanLo(m.lo);                         // změna výstroje platí od příštího nástupu
+      if(lobby){ me.cls = me.lo[me.team].cls; me.w = me.lo[me.team].w; me.look = me.lo[me.team].look; fitClass(me); broadcast(roster()); }      // v lobby hned
+    } else if(m.t === 'start'){
+      // hostitel spouští z lobby odpočet; druhým kliknutím ho zruší
+      if(lobby && (me.id === hostId || me.local)){
+        if(startAt){ startAt = 0; console.log(`[delta67] ${me.name} zrušil odpočet`); }
+        else { startAt = clock() + COUNTDOWN*1000; console.log(`[delta67] ${me.name} dal START, odpočet ${COUNTDOWN} s`); }
+        broadcast(roster());
+      }
+    } else if(m.t === 'env'){
+      if(lobby && !startAt && (me.id === hostId || me.local)){
+        if(TODS.includes(m.tod)) env.tod = m.tod; if(WEATHERS.includes(m.weather)) env.weather = m.weather;
+        console.log(`[delta67] denní doba ${env.tod}, počasí ${env.weather}`); broadcast(roster());
+      }
+    } else if(m.t === 'rtime'){
+      if(lobby && !startAt && (me.id === hostId || me.local) && ROUND_MINS.includes(+m.v) && +m.v*60 !== roundSec){ roundSec = +m.v*60; roundEndsAt = clock() + roundSec*1000; console.log(`[delta67] délka kola: ${m.v} min`); broadcast(roster()); }
+    } else if(m.t === 'diff'){
+      if((me.id === hostId || me.local) && BOT_DIFF[m.v] && m.v !== botDiff){ botDiff = m.v; console.log(`[delta67] obtížnost botů: ${botDiff}`); broadcast(roster()); }
+    } else if(m.t === 'ld'){
+      // kolik procent modelů a textur má hráč načteno (lobby to ukazuje, aby hostitel věděl, kdy dát Start)
+      const v = Math.max(0, Math.min(100, Math.round(Number(m.p) || 0)));
+      if(v !== me.ld){ me.ld = v; broadcast(roster()); }
+    } else if(m.t === 'build'){ devBuild(me, m);
+    } else if(m.t === 'chat'){
+      const text = String(m.text||'').slice(0,120);
+      if(text) broadcast({ t:'chat', id:me.id, text });
+    }
+  };
+  ws.on('close', code=>{
+    if(me){ console.log(`[delta67] ${me.name} odešel${code === 1006 ? ' (spojení spadlo bez rozloučení – pád prohlížeče, výpadek sítě nebo 40 s bez odezvy)' : code && code !== 1000 && code !== 1001 && code !== 1005 ? ` (kód ${code})` : ''}`); removePlayer(me.id);
+      if(MS.on && !humans().length){ MS.stop(); roundOver = false; resetObjectives(); roundEndsAt = clock() + roundSec*1000; }      // poslední hráč odešel z mise → zpátky běžná hra
+      balanceBots(); pickHost();
+      if(!humans().length && process.env.LOBBY !== '0' && !process.env.SIM){ lobby = true; startAt = 0; for(const p of players.values()) p.alive = false; }      // nikdo nezbyl → příště zase lobby
+      broadcast(roster()); }
+  });
+});
+
+function removePlayer(id){ players.delete(id); broadcast({ t:'leave', id }); }
+
+// ---------------------------------------------------------------- granáty
+const NADES_ON = process.env.NADES !== '0';
+let nades = [], nextNade = 1;
+function throwNade(p, o, v, fuse = NADE.fuse){
+  if(!NADES_ON || !p.alive || roundOver || p.inTunnel || !(p.nades > 0)) return false;
+  const now = clock(); if(now < (p.nadeCd||0)) return false;
+  p.nades--; p.nadeCd = now + NADE.cooldown;
+  const n = { id:nextNade++, by:p.id, team:p.team, s:{ x:o[0], y:o[1], z:o[2], vx:v[0], vy:v[1], vz:v[2] }, at:now + fuse*1000, acc:0 };
+  nades.push(n);
+  broadcast({ t:'nade', id:n.id, by:p.id, team:p.team, o:o.map(a=>+a.toFixed(2)), v:v.map(a=>+a.toFixed(2)) });
+  return true;
+}
+// kouřové granáty: letí stejnou fyzikou jako granát, po 1,5 s začnou kouřit; oblak 26 s zakrývá výhled botům i hráčům
+const SMOKE = { fuse:1.5, life:26000, r:6.5 };
+let clouds = [];
+function throwSmoke(p, o, v, k){
+  if(!NADES_ON || !p.alive || roundOver || p.inTunnel || !(p.items[k] > 0)) return false;
+  const now = clock(); if(now < (p.smokeCd||0)) return false;
+  p.items[k]--; p.smokeCd = now + 1100; sendInv(p);
+  const n = { id:nextNade++, by:p.id, team:p.team, sm:ITEMS[k].col, s:{ x:o[0], y:o[1], z:o[2], vx:v[0], vy:v[1], vz:v[2] }, at:now + SMOKE.fuse*1000, acc:0 };
+  nades.push(n);
+  broadcast({ t:'nade', id:n.id, by:p.id, team:p.team, k, o:o.map(a=>+a.toFixed(2)), v:v.map(a=>+a.toFixed(2)) });
+  return true;
+}
+function popSmoke(n){
+  const { x, y, z } = n.s, now = clock();
+  clouds.push({ x, y, z, r:SMOKE.r, from:now, until:now + SMOKE.life });
+  broadcast({ t:'smoke', id:n.id, p:[+x.toFixed(2), +y.toFixed(2), +z.toFixed(2)], c:n.sm, life:SMOKE.life/1000 });
+}
+// vede spojnice pozorovatele a cíle přes kouř? (kouř naskočí za ~3 s, pak drží, poslední 4 s řídne)
+function smokeBetween(ax, az, bx, bz, now){
+  if(!clouds.length) return false;
+  for(const c of clouds){
+    if(now > c.until) continue;
+    const age = now - c.from, grow = Math.min(1, age/3000), fade = Math.min(1, (c.until - now)/4000), r = c.r*grow*(fade < 1 ? 0.5 + fade*0.5 : 1);
+    if(r < 1) continue;
+    const dx = bx - ax, dz = bz - az, L2 = dx*dx + dz*dz;
+    const t = L2 < 1e-6 ? 0 : Math.max(0, Math.min(1, ((c.x - ax)*dx + (c.z - az)*dz)/L2));
+    if(Math.hypot(ax + dx*t - c.x, az + dz*t - c.z) < r*0.85) return true;
+  }
+  return false;
+}
+// výbuch v bodě: zraní nepřátele (a toho, kdo ho způsobil) v dosahu; kryt mezi výbuchem a vojákem chrání
+function blast(x, y, z, R, D, ownerId, team, weapon){
+  const owner = players.get(ownerId) || null;
+  for(const p of [...players.values()]){
+    if(!p.alive || p.inTunnel) continue;
+    if(p.team === team && p.id !== ownerId) continue;                 // spolubojovníky výbuch nezraní, vlastního majitele ano
+    const dx = p.x - x, dz = p.z - z, dy = (p.y + 0.9) - y, d = Math.hypot(dx, dy, dz);
+    if(d >= R) continue;
+    let dmg = D * Math.pow(1 - d/R, 1.25);
+    const crouch = (p.flags & 1) !== 0;
+    const open = map.los(x, y + 0.35, z, p.x, p.y + (crouch ? 0.7 : 1.2), p.z) || map.los(x, y + 0.35, z, p.x, p.y + 0.3, p.z);
+    if(!open) dmg *= d < 2.5 ? 0.35 : 0;                                // za zdí nebo pytli chrání kryt
+    if(crouch) dmg *= 0.85;
+    if(p.id === ownerId) dmg *= SHELLS[weapon] && d < 4 ? 3 : 0.7;      // vlastní granát z granátometu nebo raketa u nohou zabíjí
+    if(dmg >= 1) applyDamage(p, Math.round(dmg), owner && owner.id !== p.id ? owner : (owner || null), weapon, false, [dx/(Math.hypot(dx,dz)||1), dz/(Math.hypot(dx,dz)||1)]);
+  }
+  for(const t of traps.filter(t=>!t.tun && Math.hypot(t.x - x, t.y - y, t.z - z) < R*0.45)) removeTrap(t, 'blown');
+  txDamage(x, y, z, R, D, team, weapon, ownerId);
+  if(heli && team !== 'us' && weapon === 'b40'){ const d = Math.hypot(x - heli.x, y - (heli.y + 1.5), z - heli.z); if(d < R + 2) heliHit(D*(1 - d/(R + 2)), ownerId); }      /* v65: jen raketa B-40 */      // výbuch zničí pasti poblíž
+}
+function explodeNade(n){
+  const { x, y, z } = n.s, under = map.height(x,z) < WATER_Y - 0.35 && y < WATER_Y - 0.3;
+  broadcast({ t:'boom', id:n.id, p:[+x.toFixed(2), +y.toFixed(2), +z.toFixed(2)] });
+  blast(x, y, z, NADE.radius * (under ? 0.5 : 1), NADE.dmg, n.by, n.team, 'nade');
+}
+// ---------------------------------------------------------------- pasti (etapa 4): jáma s bodci, nástražný drát s granátem
+// Staví sapér Vietcongu (věc v inventáři, drží F). Spouští je jen nepřítel; výbuch poblíž past zničí; Američan ji může zneškodnit (F).
+let traps = [], trapSeq = 1;
+const r2 = v => +v.toFixed(2);
+const trapMsg = t => [t.id, t.k, r2(t.x), r2(t.y), r2(t.z), t.tun ? 1 : 0, t.a ? t.a.map(r2) : 0, t.b ? t.b.map(r2) : 0, t.by, t.team, +(t.yaw || 0).toFixed(3)];
+function addTrap(owner, k, pl, tun){
+  const t = { id:trapSeq++, k, x:pl.x, y:pl.y, z:pl.z, tun:!!tun, a:pl.a, b:pl.b, yaw:pl.yaw || 0, by:owner.id, team:owner.team, at:clock() };
+  if(k === 'tnt') t.boomAt = clock() + TRAPS.tnt.fuse*1000;
+  traps.push(t); broadcast({ t:'trap', d:trapMsg(t) }); return t;
+}
+function removeTrap(t, why, by){ if(!traps.includes(t)) return; traps = traps.filter(o=>o !== t); broadcast({ t:'untrap', id:t.id, why, by:by || 0 }); }
+const doorsMsg = ()=>({ t:'doors', c:map.doors.filter(d=>!d.open).map(d=>d.id), p:map.doors.filter(d=>d.open && d.a < 1).map(d=>[d.id, +d.a.toFixed(3)]) });      // p (v63): pootevřené dveře
+// boti si zavřené (i pootevřené) dveře otevřou sami (jinak by před nimi zůstali stát)
+let botDoorAt = 0;
+function botDoors(now){ if(now < botDoorAt) return; botDoorAt = now + 300; const closed = map.doors.filter(d=>d.kind !== 'win' && (!d.open || d.a < 1)); if(!closed.length) return;
+  for(const d of closed) for(const p of players.values()) if(p.bot && p.alive && !p.inTunnel && Math.abs(p.y - d.y) < 1.7 && Math.hypot(p.x - d.x, p.z - d.z) < 1.5){ map.setDoor(d.id, true, 1); broadcast({ t:'door', id:d.id, c:0, a:1 }); break; } }
+function clearTraps(){ for(const d of map.doors) map.setDoor(d.id, true); broadcast({ t:'doors', c:[] }); traps = []; broadcast({ t:'traps', list:[] }); for(const p of players.values()){ p.tb = p.td = null; p.gotStart = false; } clearBodies(); }
+// hráč začal / přestal stavět (drží F): místo spočítá stejná funkce jako u klienta
+function trapBuild(me, m){
+  if(!m.on){ me.tb = null; return; }
+  const k = m.k, T = TRAPS[k], fail = why=>{ me.tb = null; send(me, { t:'tb', ok:0, why }); };
+  if(!T || !T.item || !me.alive || roundOver || lobby) return;
+  if(!CLASSES[me.cls]?.traps || !(me.items[T.item] > 0)) return fail('tuhle past nemáš');
+  if(traps.filter(t=>t.by === me.id).length >= TRAPS.maxPer) return fail(`víc než ${TRAPS.maxPer} pastí najednou mít nemůžeš`);
+  const x = +m.x, z = +m.z, yaw = +m.yaw; if(![x, z, yaw].every(Number.isFinite) || Math.hypot(x - me.x, z - me.z) > 2) return fail('stůj na místě');
+  const pl = trapPlace(map, k, x, z, yaw, me.inTunnel, traps, me.inTunnel ? undefined : me.y); if(!pl.ok) return fail(pl.why);
+  me.tb = { k, pl, x:me.x, z:me.z, hp:me.hp, tun:me.inTunnel, done:clock() + T.build*1000*0.97 };
+}
+function trapDefuse(me, m){
+  if(!m.on){ me.td = null; return; }
+  const t = traps.find(t=>t.id === m.id); if(!t || !me.alive || roundOver || t.team === me.team || t.tun !== !!me.inTunnel || trapDist(t, me.x, me.z) > TRAPS.reach + 0.8) return;
+  me.td = { id:t.id, done:clock() + (CLASSES[me.cls]?.traps ? TRAPS.defuseEng : TRAPS.defuse)*1000*0.97 };
+}
+function trapBoom(t, by){
+  const x = t.x, y = t.y + 0.3, z = t.z, W = TRAPS[t.k], wpn = t.k;
+  removeTrap(t, 'boom', by);
+  broadcast({ t:'boom', id:0, p:[r2(x), r2(y), r2(z)], tun:t.tun ? 1 : 0 });
+  if(t.k === 'clay'){      // směrová mina: výseč před minou, za ní jen malý výbuch
+    const owner = players.get(t.by) || null, fx = -Math.sin(t.yaw), fz = -Math.cos(t.yaw);
+    for(const p of [...players.values()]){ if(!p.alive || !!p.inTunnel !== t.tun || (p.team === t.team && p.id !== t.by)) continue;
+      const dx = p.x - x, dz = p.z - z, d = Math.hypot(dx, dz) || 0.01, front = (dx*fx + dz*fz)/d >= W.cos; let dmg = 0;
+      if(front && d < W.reach) dmg = W.dmg * Math.pow(1 - d/W.reach, 0.8); else if(d < 3) dmg = 60*(1 - d/3);
+      if(dmg >= 1 && !t.tun && !map.los(x, y + 0.2, z, p.x, p.y + 1.0, p.z) && d > 2) dmg = 0;
+      if(dmg >= 1) applyDamage(p, Math.round(dmg), owner && owner.id !== p.id ? owner : null, wpn, false, [dx/d, dz/d]); }
+    return;
+  }
+  if(!t.tun) return blast(x, y, z, W.radius, W.dmg, t.by, t.team, wpn);
+  const owner = players.get(t.by) || null;      // v tunelu: jen ti, kdo jsou v chodbě poblíž
+  for(const p of [...players.values()]){ if(!p.alive || !p.inTunnel || (p.team === t.team && p.id !== t.by)) continue;
+    const dx = p.x - x, dz = p.z - z, d = Math.hypot(dx, dz); if(d >= W.radiusTun) continue;
+    applyDamage(p, Math.round(W.dmg * Math.pow(1 - d/W.radiusTun, 1.25)), owner && owner.id !== p.id ? owner : null, wpn, false, [dx/(d || 1), dz/(d || 1)]); }
+}
+function updateTraps(dt, now){
+  for(const p of players.values()){
+    if(p.tb){ const b = p.tb;
+      if(!p.alive || roundOver || p.hp < b.hp || p.inTunnel !== b.tun || Math.hypot(p.x - b.x, p.z - b.z) > 1.2){ p.tb = null; send(p, { t:'tb', ok:0, why:p.alive && p.hp < b.hp ? 'zásah stavbu přerušil' : 'stavba přerušena' }); }
+      else if(now >= b.done){ p.tb = null; const T = TRAPS[b.k];
+        if(traps.some(t=>t.tun === b.tun && Math.hypot(t.x - b.pl.x, t.z - b.pl.z) < TRAPS.gap) || !(p.items[T.item] > 0)) send(p, { t:'tb', ok:0, why:'moc blízko jiné pasti' });
+        else { p.items[T.item]--; sendInv(p); addTrap(p, b.k, b.pl, b.tun); send(p, { t:'tb', ok:1, k:b.k, left:p.items[T.item] }); } } }
+    if(p.td){ const t = traps.find(t=>t.id === p.td.id);
+      if(!t || !p.alive || t.tun !== !!p.inTunnel || trapDist(t, p.x, p.z) > TRAPS.reach + 0.8) p.td = null;
+      else if(now >= p.td.done){ p.td = null; removeTrap(t, 'defused', p.id); } }
+  }
+  // v57 ostnatý drát kolem základny: zpomaluje všechny (boty tady, hráče klient), Vietcong v něm ztrácí zdraví
+  for(const p of players.values()){ p.inWire = false; if(!p.alive || p.inTunnel || roundOver || !map.wire.length || !map.wireAt(p.x, p.z, p.y)) continue;
+    p.inWire = true; if(p.team === 'vc' && now >= (p.barbAt || 0)){ p.barbAt = now + 500; applyDamage(p, Math.round(TRAPS.barb.dps/2), null, 'barb', false, [0, 0]); } }
+  botDoors(now);
+  if(!traps.length || roundOver) return;
+  for(const t of [...traps]){
+    if(t.k === 'tnt'){ if(now >= t.boomAt) trapBoom(t, t.by); continue; }      // časovaná nálož
+    for(const p of players.values()){
+      if(!p.alive || p.team === t.team || !!p.inTunnel !== t.tun) continue;
+      const d = trapDist(t, p.x, p.z), dy = p.y - t.y;
+      if(t.k === 'pit'){ if(d > TRAPS.pit.r || dy > 0.55 || dy < -1) continue;      // kdo jámu přeskočí, nespadne do ní
+        const owner = players.get(t.by) || null; removeTrap(t, 'sprung', p.id);
+        p.limpUntil = now + TRAPS.pit.limp*1000; send(p, { t:'limp', s:TRAPS.pit.limp });
+        applyDamage(p, TRAPS.pit.dmg, owner, 'pit', false, [0, 0]); break; }
+      if(t.k === 'barb'){ if(d > TRAPS.barb.hit || Math.abs(dy) > 0.9) continue;      // ostnatý drát ženisty: nezmizí, zraňuje po půl vteřině
+        p.inWire = true; if(now >= (p.barbAt || 0)){ p.barbAt = now + 500; applyDamage(p, Math.round(TRAPS.barb.dps/2), players.get(t.by) || null, 'barb', false, [0, 0]); } continue; }
+      if(t.k === 'c4') break;                                               // nálož čeká na roznětku
+      if(t.k === 'clay'){ const C = TRAPS.clay, dx = p.x - t.x, dz = p.z - t.z, dd = Math.hypot(dx, dz) || 0.01;
+        if(dd > C.range || Math.abs(dy) > 2 || (dx*-Math.sin(t.yaw) + dz*-Math.cos(t.yaw))/dd < C.cos || (!t.tun && !map.los(t.x, t.y + 0.4, t.z, p.x, p.y + 1.0, p.z))) continue;
+        trapBoom(t, p.id); break; }
+      if(d > TRAPS.wire.hit || Math.abs(dy) > 0.9) continue;
+      trapBoom(t, p.id); break;
+    }
+  }
+}
+// bot sapér: občas položí past na stezku, po které chodí nepřítel (bez stavění, jen když zrovna nebojuje)
+function botTrap(b){
+  const dbg = why=>{ if(process.env.TRAPDBG) console.log('[past-bot]', b.name, why, b.x.toFixed(0), b.z.toFixed(0)); };
+  // kde: na stezce, nebo 8–55 m od cíle, který jeho strana brání (tudy útočníci přijdou)
+  const nearObj = objs.some(o=>o.team !== b.team && !o.taken && Math.hypot(o.x - b.x, o.z - b.z) > 8 && Math.hypot(o.x - b.x, o.z - b.z) < 55);
+  if(b.target || traps.filter(t=>t.by === b.id).length >= 4 || !(nearObj || map.pathDist(b.x, b.z) < 4)){ if(!b.target) b.trapAt = clock() + 6000; return dbg('cíl/limit/mimo ' + (b.target ? 'T' : '')); }
+  const k = Math.random() < 0.6 ? 'pit' : 'wire', item = TRAPS[k].item; if(!(b.items[item] > 0)) return;
+  for(const o of players.values()) if(o.alive && o.team === b.team && o.id !== b.id && Math.hypot(o.x - b.x, o.z - b.z) < 2.5) return;
+  const pl = trapPlace(map, k, b.x, b.z, b.yaw, false, traps, b.y); if(!pl.ok){ b.trapAt = clock() + 5000; return dbg('místo: ' + pl.why); }
+  for(const sp of [...map.spawns.vc, ...(map.spawns.us || []), ...(map.spawns.usEast || [])]) if(Math.hypot((sp.x ?? sp[0]) - pl.x, (sp.z ?? sp[1]) - pl.z) < 14) return;
+  b.items[item]--; addTrap(b, k, pl, false); dbg('POLOŽENO ' + k);
+}
+// ---------------------------------------------------------------- střely z granátometů (M79, B-40)
+let shells = [];
+function fireShell(p, o, d){
+  const w = WEAPONS[p.w], P = SHELLS[w?.launcher]; if(!P || !p.alive || roundOver || p.inTunnel) return false;
+  const now = clock(), L = Math.hypot(d[0], d[1], d[2]) || 1;
+  const n = { id:nextNade++, by:p.id, team:p.team, k:w.launcher, w:w.id, s:{ x:o[0], y:o[1], z:o[2], vx:d[0]/L*P.speed, vy:d[1]/L*P.speed, vz:d[2]/L*P.speed, dist:0 }, born:now, acc:0 };
+  shells.push(n); p.lastShot = now; MSI.lastShot = { t:now, x:p.x, z:p.z };
+  broadcast({ t:'shell', id:n.id, by:p.id, team:p.team, k:n.k, o:o.map(a=>+a.toFixed(2)), v:[+n.s.vx.toFixed(2), +n.s.vy.toFixed(2), +n.s.vz.toFixed(2)] });
+  if(P.back){      // zpětný plamen: kdo stojí těsně za střelcem, je popálen (i spolubojovník)
+    const hx = d[0]/L, hz = d[2]/L, hl = Math.hypot(hx, hz) || 1;
+    for(const q of [...players.values()]){
+      if(q === p || !q.alive || q.inTunnel) continue;
+      const bx = q.x - p.x, bz = q.z - p.z, bd = Math.hypot(bx, bz); if(bd > P.back || bd < 0.05 || Math.abs(q.y - p.y) > 1.5) continue;
+      if((bx*-hx + bz*-hz)/(bd*hl) < 0.72) continue;                 // jen v kuželu za zády
+      applyDamage(q, Math.round(55 * (1 - bd/P.back) + 12), q.team === p.team ? null : p, w.id, false, [bx/bd, bz/bd]);
+    }
+  }
+  return true;
+}
+function endShell(n, hitP){
+  const P = SHELLS[n.k], { x, y, z } = n.s, pos = [+x.toFixed(2), +y.toFixed(2), +z.toFixed(2)];
+  if(n.s.kind === 'none'){      // v52: střela vybuchne vždy, i těsně před hlavní (Filip: výstřel pod sebe má zabít). P.arm už je jen bezpečná vzdálenost pro boty.
+    broadcast({ t:'dud', id:n.id, p:pos });
+    if(hitP && hitP.alive) applyDamage(hitP, 45, players.get(n.by) || null, n.w, false, [0, 0]);
+    return;
+  }
+  const under = map.height(x, z) < WATER_Y - 0.35 && y < WATER_Y - 0.3;
+  broadcast({ t:'boom', id:n.id, p:pos, sh:n.k });
+  if(hitP && hitP.alive) applyDamage(hitP, 120, players.get(n.by) || null, n.w, false, [0, 0]);      // přímý zásah
+  blast(x, y, z, P.radius * (under ? 0.5 : 1), P.dmg, n.by, n.team, n.w);
+}
+function updateShells(dt, now){
+  if(!shells.length) return;
+  const keep = [];
+  for(const n of shells){
+    const P = SHELLS[n.k]; let done = false, hitP = null; n.acc += dt;
+    while(!done && n.acc >= P.step){
+      n.acc -= P.step;
+      const x0 = n.s.x, y0 = n.s.y, z0 = n.s.z;
+      done = shellStep(map, n.s, P.step, P);
+      // přímý zásah vojáka (nepřítele) na úseku letu
+      const u = [n.s.x - x0, n.s.y - y0, n.s.z - z0];
+      if(heli && n.k === 'b40' && n.team !== 'us' && !done){ const cx = heli.x - x0, cy = heli.y + 1.6 - y0, cz = heli.z - z0, L2 = u[0]*u[0] + u[1]*u[1] + u[2]*u[2] || 1, k = Math.max(0, Math.min(1, (cx*u[0] + cy*u[1] + cz*u[2])/L2));
+        if(Math.hypot(cx - u[0]*k, cy - u[1]*k, cz - u[2]*k) < DELIV.heli.hitR){ n.s.x = x0 + u[0]*k; n.s.y = y0 + u[1]*k; n.s.z = z0 + u[2]*k; n.s.kind = 'heli'; done = true; break; } }
+      for(const q of players.values()){
+        if(!q.alive || q.inTunnel || q.team === n.team) continue;
+        if(Math.abs(q.x - x0) > 4 + Math.abs(u[0]) || Math.abs(q.z - z0) > 4 + Math.abs(u[2])) continue;
+        const hgt = (q.flags & 256) ? 0.45 : (q.flags & 1) ? 1.15 : 1.75;
+        const [dd, sT] = segSeg([x0, y0, z0], u, [q.x, q.y + 0.15, q.z], [0, hgt - 0.15, 0]);
+        if(dd < 0.42){ n.s.x = x0 + u[0]*sT; n.s.y = y0 + u[1]*sT; n.s.z = z0 + u[2]*sT; n.s.kind = 'body'; hitP = q; done = true; break; }
+      }
+    }
+    if(!done && now - n.born > P.life*1000){ n.s.kind = 'none'; done = true; }
+    if(done) endShell(n, hitP); else keep.push(n);
+  }
+  shells = keep;
+}
+// bot s granátometem: vypálí na cíl (M79 obloukem, B-40 přímo), s chybou podle vzdálenosti
+function botShell(b, o, d, eye, now){
+  const w = WEAPONS[b.w], P = SHELLS[w.launcher];
+  for(const q of players.values()) if(P.back && q !== b && q.alive && q.team === b.team && Math.hypot(q.x-b.x, q.z-b.z) < P.back + 0.8) return false;      // za zády stojí kamarád – nevystřelí
+  const err = (2.0 + d*0.1) * (o.bot ? 1 : 1.2), from = [b.x - Math.sin(b.yaw)*0.5, eye - 0.1, b.z - Math.cos(b.yaw)*0.5];
+  const dir = shellAim(from, [o.x + (Math.random()-0.5)*2*err, o.y + 0.2, o.z + (Math.random()-0.5)*2*err], P); if(!dir) return false;
+  return fireShell(b, from, dir);
+}
+function updateNades(dt, now){
+  if(clouds.length) clouds = clouds.filter(c=>now < c.until);
+  if(!nades.length) return;
+  for(const n of nades){ n.acc += dt; while(n.acc >= NADE.step){ nadeStep(map, n.s, NADE.step); n.acc -= NADE.step; } }
+  const due = nades.filter(n=>now >= n.at); if(!due.length) return;
+  nades = nades.filter(n=>now < n.at);
+  for(const n of due){ if(n.sm) popSmoke(n); else explodeNade(n); }
+}
+// bot hodí granát na nepřítele na střední vzdálenost
+function botNade(b, o, d, now){
+  if(!(b.nades > 0) || now < b.nadeAt || d < 9 || d > 24) return;
+  b.nadeAt = now + 9000 + Math.random()*14000;
+  if(Math.random() < 0.45) return;
+  const from = [b.x, b.y + 1.5, b.z], err = 1 + d*0.07, k = 0.8;      // míří kratší hod, granát se dokutálí
+  const t = [b.x + (o.x-b.x)*k + (Math.random()-0.5)*2*err, o.y, b.z + (o.z-b.z)*k + (Math.random()-0.5)*2*err];
+  const v = nadeAim(from, t, 0.62, Math.hypot(NADE.speed, 1.5)); if(!v) return;      // stejná nejvyšší síla hodu jako u hráče (dřív až 21 m/s místo 17 → boti házeli o třetinu dál)
+  const fl = Math.hypot(t[0]-from[0], t[2]-from[2]) / Math.hypot(v[0], v[2]);
+  throwNade(b, from, v, Math.min(NADE.fuse, fl + 1.3 + Math.random()*0.6));
+}
+
+const CARRY_S = { home:0, held:1, ground:2, armed:3, gone:4 };
+function carrySnap(now){ return carry.map(c=>[c.i, CARRY_S[c.s], +c.x.toFixed(1), +c.z.toFixed(1), c.tun ? 1 : 0, c.by, Number.isFinite(c.t) && c.t > now ? Math.ceil((c.t - now)/1000) : 0]); }
+// ---------------------------------------------------------------- herní smyčka
+let last = clock();
+function tick(){
+  const now = clock(), dt = Math.min(0.1, (now-last)/1000); last = now;
+  if(lobby && startAt && now >= startAt) beginGame();
+  if(lobby){ roundEndsAt = now + roundSec*1000; broadcast({ t:'snap', time:now, p:[], o:objs.map(o=>[+o.cap.toFixed(2), o.st]), c:carrySnap(now), tk:tickets, tv:vcTickets, end:roundEndsAt }); return; }
+  const mis = MS.on;
+  if(mis){ MS.tick(dt, now); if(MS.over) roundOver = true; }
+  else { if(!roundOver && now > roundEndsAt) endRound('vc', 'time');      // čas hraje pro Vietcong: Američané musí splnit cíle, nebo mu vyčerpat posily (zkoušeno i „víc cílů vyhrává“ – USA pak vyhrály 22 z 24 kol botů)
+    updateObjectives(dt); }
+  updateNades(dt, now); updateShells(dt, now); updateTraps(dt, now); if(!mis){ updateTx(dt, now); updateRevive(now); updateDeliv(dt, now); }
+  for(const p of [...players.values()]) if(p.porter && !p.alive && now >= (p.diedAt || (p.diedAt = now)) + 9000){ removePlayer(p.id); broadcast(roster()); porterDone(p.grp); }
+  for(const p of [...players.values()]) if(p.porter && p.alive && now > p.bornAt + 300000) porterArrived(p);      // zabloudilý nosič: po pěti minutách se počítá, že došel      // padlý nosič už nenastoupí (jeho zásoby zůstanou u těla)
+  { const old = bodies.find(b=>now - b.at > 240000); if(old) removeBody(old); }      // padlí jdou prohledat 4 minuty
+  if(!mis && drops.length && now - drops[0].at > DROP_LIFE){ for(const d of drops.filter(o=>now - o.at > DROP_LIFE)) removeDrop(d); }      // v běžné hře zbraně po 4 minutách zmizí
+  if(process.env.SIMDBG && now - (globalThis._sd||0) > 60000){ globalThis._sd = now; console.log(Math.round((roundEndsAt-now)/1000)+'s', [...players.values()].map(p=>`${p.team}${p.alive?'':'†'}(${p.x.toFixed(0)},${p.z.toFixed(0)})${map.waypoints[p.wp]?.id||''}${p.goal?'>'+(p.goal.id||'pt')+(p.task?'!':''):''}`).join(' '), '|', carry.map(c=>`${objs[c.i].id}:${c.s}(${c.x.toFixed(0)},${c.z.toFixed(0)})${c.by||''}`).join(' '), objs.map(o=>o.id+(o.taken?'X':o.cap.toFixed(1))).join(' ')); }
+  if(process.env.STATLOG && !SIM && now - (globalThis._sl||0) > 60000){ globalThis._sl = now; console.log(`[stat] ${Math.round((roundEndsAt-now)/1000)}s posily ${tickets} cíle ${objs.map(o=>o.id+':'+(o.taken?'X':o.cap.toFixed(2))).join(' ')} zabití ${score.us}:${score.vc}`); }
+  for(const p of players.values()){
+    const wm = !mis && !p.alive && !p.bot && !roundOver && waitMedic(p, now);      // padlý se o čekání na medika dozví hned
+    if(!mis && !p.alive && !p.porter && !roundOver && now >= p.respawnAt && (p.bot || p.ws) && !wm){ if(p.body){ p.body.pid = 0; broadcast({ t:'body', d:bodyMsg(p.body) }); p.body = null; } respawn(p); }
+    if(p.bot) updateBot(p, dt, now);
+  }
+  const snap = { t:'snap', time:now, p:[] };
+  for(const p of players.values()){
+    if(HITCHECK && !SIM && p.alive) recordPos(p, now);      // historie poloh pro kontrolu zásahů (posledních pár set milisekund)
+    snap.p.push([p.id, +p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2), +p.yaw.toFixed(3), +p.pitch.toFixed(3), p.alive ? p.flags : 0, Math.round(p.hp)]);
+  }
+  snap.o = objs.map(o=>[+o.cap.toFixed(2), o.st]); snap.c = carrySnap(now); snap.tk = tickets; snap.tv = vcTickets; snap.end = roundEndsAt;
+  if(heli) snap.h = [r2(heli.x), r2(heli.y), r2(heli.z), +heli.yaw.toFixed(2), heli.st, Math.round(heli.hp/DELIV.heli.hp*100)];
+  snap.x = ['us', 'vc'].map(t=>[tx[t].st, Math.round(tx[t].hp), Math.floor(tx[t].pts), +tx[t].prog.toFixed(2)]);
+  broadcast(snap);
+}
+// smyčka přes pojistku: chyba v jednom kroku se zapíše do logu i se stavem hry a server běží dál (dřív spadl celý)
+const perf = { n:0, sum:0, max:0, gap:0, last:0, slowAt:0, statAt:Date.now(), err0:0 };
+function safeTick(){
+  const t0 = performance.now(); if(perf.last) perf.gap = Math.max(perf.gap, t0 - perf.last); perf.last = t0;
+  try { tick(); } catch(e){ logError('herní smyčka', e); }
+  const ms = performance.now() - t0, now = Date.now(); perf.n++; perf.sum += ms; if(ms > perf.max) perf.max = ms;
+  if(ms > 120 && now - perf.slowAt > 5000){ perf.slowAt = now; console.log(`[pozor] krok serveru trval ${Math.round(ms)} ms (má být pod 50) – hráčům se hra zasekla`); }
+  if(now - perf.statAt >= 60000){      // jednou za minutu řádek o zdraví serveru (jen když někdo hraje)
+    if(humans().length) LOG.write(' ', `[stav] krok ⌀ ${(perf.sum/Math.max(1, perf.n)).toFixed(1)} ms, nejdelší ${Math.round(perf.max)} ms, největší prodleva mezi kroky ${Math.round(perf.gap)} ms, chyb ${errTotal - perf.err0} · ${logState().slice(6)}`);
+    perf.n = perf.sum = perf.max = perf.gap = 0; perf.statAt = now; perf.err0 = errTotal;
+  }
+}
+if(!SIM && !STATIC) setInterval(safeTick, 1000/TICK);
+
+Object.assign(MSI, { makePlayer, removePlayer, spawnAt, broadcast, send, clock, map, env, roster, route:routeStep, kill:p=>applyDamage(p, 999, null, 'script', false, [0, 0]),
+  boom:(x, z)=>broadcast({ t:'boom', id:-1, p:[+x.toFixed(2), +(map.height(x, z) + 0.4).toFixed(2), +z.toFixed(2)] }) });
+MS = createMissions(MSI);
+balanceBots();
+resetObjectives();
+
+if(SIM){
+  while(simLog.length < SIM){
+    simTime += 1000/TICK;
+    for(let i=simQueue.length-1;i>=0;i--) if(simQueue[i][0] <= simTime){ const [,fn] = simQueue.splice(i,1)[0]; fn(); }
+    tick();
+    if(process.env.SIMJIT) for(const b of players.values()){      // ladění: cukání hlavy/těla botů (SIM + SIMJIT=1) – počítá obraty směru yaw/pitch za 10 s
+      if(!b.bot || !b.alive) continue;
+      if(b.jit && b.jit.s !== b.spawnClk) b.jit = null;
+      const J = b.jit ||= { t:simTime, s:b.spawnClk, py:b.yaw, pp:b.pitch, dy:0, dp:0, ny:0, np:0, x:b.x, z:b.z, tf:0, tg:b.target ? b.target.id : 0 };
+      const dy = b.yaw - J.py, dp = b.pitch - J.pp;
+      if(Math.abs(dy) > 0.02 && Math.sign(dy) !== Math.sign(J.dy) && J.dy) J.ny++; if(Math.abs(dy) > 0.02) J.dy = dy;
+      if(Math.abs(dp) > 0.02 && Math.sign(dp) !== Math.sign(J.dp) && J.dp) J.np++; if(Math.abs(dp) > 0.02) J.dp = dp;
+      const tg = b.target ? b.target.id : 0; if(tg !== J.tg){ J.tf++; J.tg = tg; }
+      J.py = b.yaw; J.pp = b.pitch;
+      if(simTime - J.t > 10000){
+        if((J.ny > 3 || J.np > 3) && J.tf <= 1) console.log(`[jit] t+${((J.t-(b.spawnClk||0))/1000).toFixed(0)} ${b.team}#${b.id} ny=${J.ny} np=${J.np} tf=${J.tf} pohyb=${Math.hypot(b.x-J.x, b.z-J.z).toFixed(1)} @${b.x.toFixed(0)},${b.z.toFixed(0)} wp=${b.wp} cil=${b.target ? b.target.id : '-'} hold=${b.holdR||''} inv=${b.invest?1:0} step=${b.sidestep>0?1:0} stuck=${b.stuckN||0}`);
+        b.jit = null; }
+    }
+    if(process.env.SIMCROSS) for(const b of players.values()){      // ladění: kudy boti přecházejí řeku (SIM + SIMCROSS=1)
+      if(!b.bot || !b.alive) continue;
+      const sd = b.x < map.riverX(b.z) ? -1 : 1;
+      if(b.sd !== undefined && sd !== b.sd && Math.abs(b.x - map.riverX(b.z)) < 6){
+        const zs = [...map.bridges.map(br=>br.z), map.ford.z], k = zs.reduce((a, z, i)=>Math.abs(z - b.z) < Math.abs(zs[a] - b.z) ? i : a, 0), name = Math.abs(zs[k] - b.z) < 12 ? (k < map.bridges.length ? 'most' + (k + 1) : 'brod') : 'mimo';
+        (globalThis.simCross ||= {})[b.team + ':' + name] = (globalThis.simCross[b.team + ':' + name] || 0) + 1; }
+      b.sd = sd;
+    }
+  }
+  if(globalThis.simCross) console.log('přechody řeky:', JSON.stringify(globalThis.simCross));
+  for(const r of simLog) console.log(JSON.stringify(r));
+  const w = simLog.filter(r=>r.winner==='us').length;
+  console.log(`US vyhrály ${w}/${simLog.length}`);
+  console.log('zabití podle zbraně:', JSON.stringify(simKills));
+  process.exit(0);
+}
+// vyhledání hry v síti: spouštěč DELTA67.bat pošle UDP dotaz „D67?" (i broadcastem přes Radmin VPN) a server odpoví
+const udp = dgram.createSocket({ type:'udp4', reuseAddr:true });
+udp.on('error', e=>{ console.log('  (vyhledávání v síti nejde zapnout: ' + e.message + ' – kamarádi můžou zadat adresu ručně)'); try{ udp.close(); }catch{} });
+udp.on('message', (msg, r)=>{
+  if(String(msg).slice(0, 4) !== 'D67?') return;
+  const h = humans(), host = h.find(p=>p.id === hostId);
+  udp.send(JSON.stringify({ d67:1, ver:VER, port:PORT, pc:os.hostname(), name:SERVERNAME, host:host ? host.name : '', players:h.length, lobby, map:map.name }), r.port, r.address, ()=>{});
+});
+if(!SIM && !STATIC) udp.bind(PORT);
+server.on('error', e=>{
+  if(e.code === 'EADDRINUSE'){
+    console.log('');
+    console.log(`  CHYBA: port ${PORT} už používá jiný server – nejspíš zůstalo otevřené staré okno DELTA 67.`);
+    console.log('  Zavři to staré okno serveru a spusť START.bat znovu. Jinak poběží stará verze hry.');
+    console.log('');
+  } else console.log('  CHYBA serveru:', e.message);
+  booted = true;
+  if(process.env.D67_EMBED === '1') return;      // uvnitř aplikace (exe) nesmí chyba serveru zavřít celou hru
+  process.exit(1);
+});
+server.listen(PORT, ()=>{
+  booted = true;
+  const ips = Object.values(os.networkInterfaces()).flat().filter(i=>i && i.family==='IPv4' && !i.internal).map(i=>i.address);
+  if(STATIC){ console.log(`\n  DELTA 67 – místní soubory hry na http://localhost:${PORT}\n  Hra samotná běží u hostitele. Tohle okno nech otevřené, dokud hraješ.\n`); return; }
+  console.log('');
+  console.log('  DELTA 67 server běží');
+  console.log(`  Na tomhle PC:           http://localhost:${PORT}`);
+  // Radmin VPN přiděluje adresy 26.x.x.x – tu pošli kamarádům (musí být ve stejné síti Radminu)
+  const rad = ips.filter(ip=>ip.startsWith('26.')), lan = ips.filter(ip=>!ip.startsWith('26.'));
+  for(const ip of rad) console.log(`  >>> RADMIN VPN (pošli kamarádům):  http://${ip}:${PORT}`);
+  for(const ip of lan) console.log(`  Domácí síť (Wi-Fi/kabel):  http://${ip}:${PORT}`);
+  if(!rad.length) console.log('  Radmin VPN: adresa 26.x.x.x nenalezena – zapni Radmin VPN a připoj se do sítě, pak spusť START.bat znovu.');
+  console.log('  Kamarádi nic neinstalují: stačí jim Radmin VPN a prohlížeč (Chrome/Edge).');
+  console.log('  Když se nepřipojí: spusť jednou POVOLIT-FIREWALL.bat (pravým → Spustit jako správce).');
+  console.log(`  Boti: ${BOTS_PER_TEAM} na tým (změna: BOTS=0 node server.js)`);
+  console.log(`  Kontrola zásahů proti podvádění: ${HITCHECK ? 'zapnutá (vypnutí: HITCHECK=0)' : 'VYPNUTÁ'}`);
+  console.log(`  Záznam (log) pro případ potíží: ${LOG.file || 'vypnutý'}`);
+  console.log('');
+});

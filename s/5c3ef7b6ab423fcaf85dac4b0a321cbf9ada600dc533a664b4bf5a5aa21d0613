@@ -1,0 +1,178 @@
+// Okno inventáře (klávesa I): výstroj, dvě zbraně, batoh, rychlé sloty 3–5 a bedna s vybavením.
+// Rychlé sloty jsou vidět jen tady; ve hře se věci používají klávesami 3, 4, 5 (1 a 2 jsou zbraně, G granát).
+import { GEAR_ICON } from './gearicons.js';
+
+const CSS = `
+#ivRoot{position:fixed;inset:0;z-index:60;background:radial-gradient(ellipse at 50% 40%,rgba(10,12,8,.72),rgba(6,8,5,.94));color:var(--fg,#ece6d0);font-family:var(--body,Arial);display:none}
+#ivRoot.on{display:block}
+#ivStage{position:absolute;left:50%;top:50%;width:1600px;height:900px;transform-origin:center center}
+#ivRoot .iv-hdr{position:absolute;left:48px;right:48px;top:22px;display:flex;align-items:baseline;gap:22px;border-bottom:1px solid var(--line,rgba(236,230,208,.18));padding-bottom:10px}
+#ivRoot h1{font:800 34px var(--display,Impact);letter-spacing:.06em;text-transform:uppercase;margin:0}
+#ivRoot .iv-key{margin-left:auto;font:400 13px var(--mono,monospace);color:var(--muted,#a29f88)}
+#ivRoot .iv-key b{color:var(--fg,#ece6d0);border:1px solid var(--line);padding:1px 7px;border-radius:3px;margin:0 2px}
+#ivRoot .iv-col{position:absolute;top:100px;bottom:182px;background:var(--panel,rgba(14,17,12,.86));border:1px solid var(--line);border-radius:4px;padding:14px;overflow:hidden}
+#ivL{left:40px;width:330px}#ivC{left:386px;width:470px;padding:0}#ivR{left:872px;right:48px}
+#ivRoot h2{font:800 17px var(--display,Impact);letter-spacing:.06em;text-transform:uppercase;color:var(--napalm,#e48a32);margin:0 0 10px;display:flex;justify-content:space-between;align-items:baseline}
+#ivRoot h2 small{font:400 11.5px var(--mono,monospace);color:var(--muted);text-transform:none;letter-spacing:0}
+.iv-slot{display:flex;align-items:center;gap:11px;background:rgba(236,230,208,.06);border:1px solid var(--line);border-radius:3px;padding:7px 10px;margin-bottom:8px;height:62px;position:relative}
+.iv-slot .ic{width:44px;height:44px;flex:none;display:grid;place-items:center;background:rgba(0,0,0,.28);border-radius:3px}
+.iv-slot .ic svg,.iv-slot .ic img{width:38px;height:38px;object-fit:contain}
+.iv-slot .nm{font-size:14px;font-weight:600;line-height:1.15}.iv-slot .st{font:400 11px var(--mono,monospace);color:var(--muted);margin-top:2px}
+.iv-slot .tag{position:absolute;right:8px;top:5px;font:500 9.5px var(--mono,monospace);color:var(--muted);letter-spacing:.08em}
+.iv-slot.future{opacity:.5;border-style:dashed}
+.iv-note{font:400 11px/1.45 var(--mono,monospace);color:var(--muted);margin-top:6px}
+.iv-crate .row{display:flex;align-items:center;gap:10px;background:rgba(236,230,208,.06);border:1px solid var(--line);border-radius:3px;padding:6px 8px;margin-bottom:7px}
+.iv-crate .row img{width:42px;height:42px;object-fit:contain;background:rgba(0,0,0,.28);border-radius:3px}
+.iv-crate .row .t{flex:1;font-size:13px;font-weight:600;line-height:1.15}.iv-crate .row .t small{display:block;font:400 10.5px var(--mono,monospace);color:var(--muted)}
+.iv-btn{font:500 12px var(--mono,monospace);border:1px solid var(--line);border-radius:3px;padding:5px 10px;color:var(--fg);background:rgba(236,230,208,.06);cursor:pointer;user-select:none}
+.iv-btn:hover{border-color:var(--napalm);color:var(--napalm)}.iv-btn.dis{opacity:.35;pointer-events:none}.iv-btn.pri{border-color:var(--napalm);color:var(--napalm)}.iv-btn.on{background:rgba(228,138,50,.18);border-color:var(--napalm);color:var(--napalm)}
+#ivC .ctitle{position:absolute;left:14px;top:12px;z-index:2}
+#ivC .soldier{position:absolute;left:50%;top:5%;height:70%;transform:translateX(-50%);filter:drop-shadow(0 10px 18px rgba(0,0,0,.6))}
+#ivC .ring{position:absolute;left:50%;top:68%;width:34%;height:7%;transform:translateX(-50%);border:2px solid rgba(228,138,50,.55);border-radius:50%;background:rgba(0,0,0,.3)}
+#ivC .wpn{position:absolute;left:12px;right:12px;bottom:12px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.iv-w{background:rgba(10,12,8,.85);border:1px solid var(--line);border-radius:3px;padding:7px 10px 7px;height:96px;position:relative;cursor:pointer}
+.iv-w.act{border-color:var(--napalm);box-shadow:0 0 0 1px var(--napalm) inset}
+.iv-w .n{font:600 13px var(--mono,monospace);color:var(--napalm)}.iv-w .act-t{position:absolute;right:9px;top:7px;font:500 10px var(--mono,monospace);color:var(--napalm)}
+.iv-w img{display:block;width:100%;height:48px;object-fit:contain;margin:2px 0}
+.iv-w .wn{font-size:13px;font-weight:600;display:flex;justify-content:space-between}.iv-w .wn span{font:400 11px var(--mono,monospace);color:var(--muted)}
+.iv-grid{display:grid;grid-template-columns:repeat(6,1fr);grid-auto-rows:76px;gap:6px}
+.iv-cell{background:rgba(236,230,208,.06);border:1px solid var(--line);border-radius:3px;position:relative;display:grid;place-items:center;cursor:pointer}
+.iv-cell img{width:78%;height:78%;object-fit:contain}
+.iv-cell .q{position:absolute;right:5px;bottom:2px;font:500 12px var(--mono,monospace);text-shadow:0 1px 2px #000}
+.iv-cell .qs{position:absolute;left:5px;top:3px;font:600 11px var(--mono,monospace);color:var(--napalm);background:rgba(0,0,0,.5);padding:0 4px;border-radius:2px}
+.iv-cell.sel{border-color:var(--napalm);box-shadow:0 0 0 1px var(--napalm) inset;background:rgba(228,138,50,.10)}
+.iv-cell.lock{background:repeating-linear-gradient(45deg,rgba(0,0,0,.3) 0 6px,rgba(0,0,0,.12) 6px 12px);border-style:dashed;opacity:.5;cursor:default}
+.iv-cell.lock svg{width:50%;height:50%}
+.iv-wt{display:flex;align-items:center;gap:10px;margin:10px 0;font:400 12px var(--mono,monospace);color:var(--muted)}
+.iv-wt .b{flex:1;height:7px;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:2px;overflow:hidden}.iv-wt .b i{display:block;height:100%;background:linear-gradient(90deg,var(--olive,#56602c),var(--napalm,#e48a32))}
+.iv-det{position:absolute;left:14px;right:14px;bottom:14px;height:160px;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:3px;padding:12px 14px;display:flex;gap:14px}
+.iv-det .big{width:96px;height:96px;background:rgba(0,0,0,.35);border-radius:3px;display:grid;place-items:center;flex:none}.iv-det .big img{width:88%;height:88%;object-fit:contain}
+.iv-det h3{font:800 22px var(--display,Impact);letter-spacing:.05em;text-transform:uppercase;margin:0}
+.iv-det p{font-size:13px;line-height:1.45;color:var(--muted);margin:4px 0 8px}.iv-det .row{display:flex;gap:7px;flex-wrap:wrap;align-items:center}.iv-det .lab{font:400 11px var(--mono,monospace);color:var(--muted);margin-right:2px}
+.iv-qb{position:absolute;left:386px;right:48px;bottom:30px;height:128px;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:10px 14px;display:flex;gap:12px;align-items:center}
+.iv-qb .lab{width:150px;flex:none}.iv-qb .lab p{font:400 11px/1.4 var(--mono,monospace);color:var(--muted);margin:4px 0 0}
+.iv-q{width:112px;height:100%;border:1px solid var(--line);border-radius:3px;background:rgba(236,230,208,.06);position:relative;display:grid;place-items:center}
+.iv-q img{width:62%;height:56%;object-fit:contain;margin-bottom:12px}
+.iv-q .k{position:absolute;left:7px;top:3px;font:600 14px var(--mono,monospace);color:var(--napalm)}
+.iv-q .nm{position:absolute;left:0;right:0;bottom:3px;text-align:center;font:400 10.5px var(--mono,monospace);color:var(--muted);white-space:nowrap;overflow:hidden}
+.iv-q .q{position:absolute;right:6px;top:4px;font:500 12px var(--mono,monospace)}
+.iv-q .x{position:absolute;right:5px;bottom:20px;font:600 11px var(--mono,monospace);color:var(--muted);cursor:pointer;display:none}.iv-q:hover .x{display:block}
+.iv-q.fixed{opacity:.85}.iv-q.empty{border-style:dashed}.iv-q.empty:not(.fixed)::after{content:"+";font:300 28px var(--mono,monospace);color:rgba(236,230,208,.22)}
+.iv-q.over{border-color:#8fc05a;background:rgba(143,192,90,.14)}
+.iv-legend{position:absolute;left:40px;bottom:30px;width:330px;height:128px;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:10px 14px}
+.iv-legend div{font:400 11.5px/1.7 var(--mono,monospace);color:var(--muted)}.iv-legend b{color:var(--fg);border:1px solid var(--line);padding:0 5px;border-radius:3px}
+`;
+const gearFor = team => team === 'vc' ? [
+  ['hat', 'Nón lá (slaměný klobouk)', 'nižší viditelnost v trávě', 'HLAVA'], ['vest', 'Bandalír na zásobníky', 'vzhled · sloty později', 'VESTA'],
+  ['pack2', 'Pletený batoh', 'batoh 24 míst', 'BATOH'], ['belt', 'Látkový pás', 'vzhled', 'OPASEK'], ['sandals', 'Sandály z pneumatiky', 'vzhled', 'OBUV'],
+] : [
+  ['helmet', 'Přilba M1', 'ochrana hlavy (vzhled)', 'HLAVA'], ['vest', 'Nosič M56', 'vzhled · sloty později', 'VESTA'],
+  ['pack', 'Batoh ALICE', 'batoh 24 míst', 'BATOH'], ['belt', 'Opasek se sumkami', 'vzhled', 'OPASEK'], ['boots', 'Polní boty', 'vzhled', 'OBUV'],
+];
+
+export function createInventory(host){
+  const { ITEMS, WEAPONS, SMOKE_COLORS } = host;
+  const st = document.createElement('style'); st.textContent = CSS; document.head.append(st);
+  const root = document.createElement('div'); root.id = 'ivRoot'; document.body.append(root);
+  let selected = null, open = false, dragId = null;
+  const S = () => host.state();
+  const iconOf = id => ITEMS[id] ? `icons/${id}.png` : `icons/w_${id}.png`;
+  const nameOf = id => ITEMS[id]?.short || WEAPONS[id]?.name || id;
+
+  function cells(s){
+    const list = [];
+    if(s.maxNades > 0) list.push({ id:'__frag', name:'Ruční granát', count:s.nades, img:s.team === 'vc' ? null : null, frag:true });
+    for(const id of Object.keys(ITEMS)) if((s.items[id] || 0) > 0) list.push({ id, name:ITEMS[id].name, count:s.items[id] });
+    return list;
+  }
+  function fit(){ const st = root.firstElementChild; if(!st) return; const k = Math.min(innerWidth/1600, innerHeight/900); st.style.transform = `translate(-50%,-50%) scale(${k})`; }
+  addEventListener('resize', ()=>{ if(open) fit(); });
+  function render(){
+    if(!open) return;
+    const s = S(), team = s.team, gear = gearFor(team), list = cells(s);
+    if(selected && !list.some(c=>c.id === selected)) selected = null;
+    if(!selected && list.length) selected = list.find(c=>!c.frag)?.id || list[0].id;
+    const qIdx = id => s.qs.indexOf(id);
+    const wsl = s.wslots;
+    root.innerHTML = `<div id="ivStage">
+    <div class="iv-hdr"><h1>Výstroj · ${team === 'vc' ? 'Vietcong' : 'US Army'}</h1><span class="iv-key"><b>I</b> zavřít &nbsp; <b>1</b><b>2</b> zbraně &nbsp; <b>G</b> granát &nbsp; <b>3</b><b>4</b><b>5</b> rychlé sloty &nbsp; <b>F</b> bedna</span></div>
+    <div class="iv-col" id="ivL">${s.crate ? crateHtml(s) : `<h2>Oblečení a vybavení <small>vzhled postavy</small></h2>
+      ${gear.map(g=>`<div class="iv-slot"><div class="ic">${GEAR_ICON[g[0]]}</div><div><div class="nm">${g[1]}</div><div class="st">${g[2]}</div></div><span class="tag">${g[3]}</span></div>`).join('')}
+      <div class="iv-slot future"><div class="ic">${GEAR_ICON.lock}</div><div><div class="nm">Bradny / plášť / chrániče</div><div class="st">sloty do budoucna</div></div><span class="tag">později</span></div>
+      <div class="iv-note">Bedna s vybavením je na základně${team === 'vc' ? ' (komora tunelu)' : ' u stanů'} – přistup k ní a stiskni <b>F</b>.</div>`}</div>
+    <div class="iv-col" id="ivC"><h2 class="ctitle">Postava</h2>
+      <canvas class="soldier" width="420" height="640" data-fallback="icons/soldier_${team === 'vc' ? 'vc' : 'us'}.png"></canvas><div class="ring"></div>
+      <div class="wpn">${wsl.map((w,i)=>`<div class="iv-w ${w.cur ? 'act' : ''}" data-w="${w.id}"><span class="n">${i+1}</span>${w.cur ? '<span class="act-t">● V RUKOU</span>' : ''}<img src="icons/w_${w.id}.png" alt=""><div class="wn">${WEAPONS[w.id]?.name || w.id}<span>${w.ammo} / ${w.reserve}</span></div></div>`).join('')}</div></div>
+    <div class="iv-col" id="ivR"><h2>Batoh <small>${list.length} / 24 míst · váha ${weight(s, list)} kg</small></h2>
+      <div class="iv-grid">${Array.from({length:24},(_,i)=>{
+        const c = list[i];
+        if(!c) return `<div class="iv-cell ${i >= 18 ? 'lock' : ''}" data-i="${i}">${i >= 18 ? GEAR_ICON.lock : ''}</div>`;
+        const q = qIdx(c.id);
+        return `<div class="iv-cell ${c.id === selected ? 'sel' : ''}" draggable="${c.frag ? 'false' : 'true'}" data-id="${c.id}">${c.frag ? fragSvg() : `<img src="${iconOf(c.id)}" alt="">`}${q >= 0 ? `<span class="qs">${q+3}</span>` : ''}${c.count > 1 || c.frag ? `<span class="q">×${c.count}</span>` : ''}</div>`;
+      }).join('')}</div>
+      <div class="iv-wt"><span>Váha</span><div class="b"><i style="width:${Math.min(100, weight(s, list)/20*100)}%"></i></div><span>${weight(s, list)} / 20 kg</span></div>
+      <div class="iv-det">${detail(s, list)}</div></div>
+    <div class="iv-legend"><h2>Ovládání</h2><div><b>Táhni</b> věc na slot 3–5 dole</div><div><b>Klik</b> vybrat · <b>Dvojklik</b> použít</div><div><b>3 4 5</b> ve hře použije věc ve slotu</div></div>
+    <div class="iv-qb"><div class="lab"><h2>Rychlé sloty</h2><p>jen tady je vidíš,<br>ve hře se používají klávesami</p></div>
+      ${quick(s, wsl)}</div></div>`;
+    fit(); wire();
+  }
+  const fragSvg = () => `<img src="icons/frag_${S().team === 'vc' ? 'vc' : 'us'}.png" alt="" style="width:86%;height:86%;object-fit:contain">`;      // vykreslený model granátu (dřív kreslená značka)
+  function weight(s, list){ let w = 0; for(const c of list) w += (c.frag ? 0.45 : (ITEMS[c.id]?.w || 0.3)) * c.count; for(const x of s.wslots) w += x.heavy ? 8 : 3.3; return (w).toFixed(1); }
+  function quick(s, wsl){
+    const fixed = (k, id, sub, qty) => `<div class="iv-q fixed ${id ? '' : 'empty'}"><span class="k">${k}</span>${id ? `<img src="${id.startsWith('__') ? '' : iconOf(id)}" alt="" ${id.startsWith('__') ? 'style="display:none"' : ''}>` : ''}${qty != null ? `<span class="q">${qty}</span>` : ''}<span class="nm">${sub}</span></div>`;
+    const sl = [fixed('1', wsl[0]?.id, wsl[0] ? (WEAPONS[wsl[0].id]?.name) : 'zbraň', ''), fixed('2', wsl[1]?.id, wsl[1] ? (WEAPONS[wsl[1].id]?.name) : 'zbraň', ''),
+      `<div class="iv-q fixed"><span class="k">G</span><div style="margin-bottom:12px;display:grid;place-items:center;width:62%;height:56%">${fragSvg()}</div><span class="q">×${s.nades}</span><span class="nm">Granát</span></div>`];
+    for(let i=0;i<3;i++){ const id = s.qs[i]; const have = id && (s.items[id] || 0) > 0;
+      sl.push(`<div class="iv-q ${have ? '' : 'empty'}" data-slot="${i}"><span class="k">${i+3}</span>${have ? `<img src="${iconOf(id)}" alt=""><span class="q">×${s.items[id]}</span><span class="x" data-clr="${i}">✕</span><span class="nm">${nameOf(id)}</span>` : `<span class="nm">${id ? nameOf(id) + ' (došlo)' : 'prázdný'}</span>`}</div>`); }
+    return `<div style="display:flex;gap:10px;height:100%;flex:1">${sl.join('')}</div>`;
+  }
+  function detail(s, list){
+    const c = list.find(x=>x.id === selected); if(!c) return `<div style="color:var(--muted);font-size:13px">Batoh je prázdný. U bedny na základně si vezmi kouřovnice a lékárničky.</div>`;
+    if(c.frag) return `<div class="big">${fragSvg()}</div><div><h3>Ruční granát</h3><p>Hází se klávesou <b>G</b> (drž pro nabití hodu). Doplňuje se ve stanech na základně.</p></div>`;
+    const it = ITEMS[c.id], q = s.qs.indexOf(c.id);
+    let btns = [3,4,5].map((k,i)=>`<span class="iv-btn ${q === i ? 'on' : ''}" data-bind="${i}">${k}</span>`).join('');
+    let act = '';
+    if(it.kind === 'heal') act = `<span class="iv-btn pri" data-use="1">Použít</span>`;
+    if(it.kind === 'light') act = `<span class="lab">Režim:</span><span class="iv-btn ${s.light.mode === 'hand' ? 'on' : ''}" data-lm="hand">V ruce</span><span class="iv-btn ${s.light.mode === 'vest' ? 'on' : ''}" data-lm="vest">Na vestě</span><span class="iv-btn pri" data-tl="1">${s.light.on ? 'Vypnout' : 'Zapnout'}</span>`;
+    if(it.kind === 'smoke') act = `<span class="lab">Hodit: drž slot, nebo rovnou</span><span class="iv-btn pri" data-use="1">Hodit</span>`;
+    return `<div class="big"><img src="${iconOf(c.id)}" alt=""></div><div style="flex:1"><h3>${it.name}</h3><p>${it.desc}</p><div class="row"><span class="lab">Rychlý slot:</span>${btns}</div><div class="row" style="margin-top:7px">${act}</div></div>`;
+  }
+  function crateHtml(s){
+    const cr = s.crate, team = s.team;
+    // obsah posílá server (cr.stock = { věc: počet }); u vysílače má věc cenu v bodech (cr.cost), nástrahy unese jen ženista / sapér
+    const st = cr.stock || {}, ids = Object.keys(st).filter(id=>ITEMS[id] && st[id] > 0);
+    const rows = ids.map(id=>{ const it = ITEMS[id], n = s.items[id] || 0, c = cr.cost ? (cr.cost[id] || 1) : 0, no = it.kind === 'trap' && !s.traps, full = n >= it.max, poor = c > (cr.pts || 0);
+      return `<div class="row"><img src="${iconOf(id)}" alt=""><div class="t">${it.name}<small>${cr.cost ? `cena ${c} b.` : `je tu ${st[id]}×`} · máš ${n} / ${it.max}${no ? ' · unese jen ženista / sapér' : ''}</small></div><span class="iv-btn ${full || no || poor ? 'dis' : 'pri'}" data-take="${id}">+ vzít</span></div>`; }).join('');
+    return `<div class="iv-crate"><h2>${cr.name} <small>${cr.cost ? `body vysílače: ${cr.pts || 0}` : 'klávesa F'}</small></h2>${rows || `<div class="row"><div class="t" style="padding-left:4px">${cr.wait ? 'Prohledávám…' : cr.ammo ? 'Bedna je prázdná – naplní ji dodávka.' : 'Nic tu není.'}</div></div>`}
+      ${cr.drop ? `<div class="row"><div class="t" style="padding-left:4px">Zbraň na zemi: ${cr.drop}<small>sebrat ji nebo náboje z ní</small></div><span class="iv-btn pri" data-take="__drop">sebrat</span></div>` : ''}
+      ${cr.ammo ? `<div class="row"><div class="t" style="padding-left:4px">Munice do hlavní zbraně<small>doplní 2 zásobníky (jednou za 25 s)</small></div><span class="iv-btn pri" data-take="ammo">+ vzít</span></div>` : ''}</div>`;
+  }
+  function wire(){
+    root.querySelectorAll('.iv-w').forEach(el=>el.onclick = ()=>host.act.switchWeapon(el.dataset.w));
+    root.querySelectorAll('.iv-cell[data-id]').forEach(el=>{
+      el.onclick = ()=>{ selected = el.dataset.id; render(); };
+      el.ondblclick = ()=>{ const it = ITEMS[el.dataset.id]; if(it) host.act.use(el.dataset.id); };
+      el.ondragstart = e=>{ dragId = el.dataset.id; e.dataTransfer.setData('text/plain', dragId); e.dataTransfer.effectAllowed = 'move'; selected = dragId; };
+      el.ondragend = ()=>{ dragId = null; };
+    });
+    root.querySelectorAll('.iv-q[data-slot]').forEach(el=>{
+      el.ondragover = e=>{ e.preventDefault(); el.classList.add('over'); };
+      el.ondragleave = ()=>el.classList.remove('over');
+      el.ondrop = e=>{ e.preventDefault(); const id = dragId || e.dataTransfer.getData('text/plain'); if(id && ITEMS[id]) host.act.bind(+el.dataset.slot, id); render(); };
+      el.onclick = ()=>{ if(selected && ITEMS[selected] && !el.querySelector('.x')) { host.act.bind(+el.dataset.slot, selected); render(); } };
+    });
+    root.querySelectorAll('[data-clr]').forEach(el=>el.onclick = e=>{ e.stopPropagation(); host.act.bind(+el.dataset.clr, null); render(); });
+    root.querySelectorAll('[data-bind]').forEach(el=>el.onclick = ()=>{ host.act.bind(+el.dataset.bind, selected); render(); });
+    root.querySelectorAll('[data-use]').forEach(el=>el.onclick = ()=>host.act.use(selected));
+    root.querySelectorAll('[data-lm]').forEach(el=>el.onclick = ()=>{ host.act.lightMode(el.dataset.lm); render(); });
+    root.querySelectorAll('[data-tl]').forEach(el=>el.onclick = ()=>{ host.act.toggleLight(); render(); });
+    root.querySelectorAll('[data-take]').forEach(el=>el.onclick = ()=>host.act.take(el.dataset.take));
+  }
+  return {
+    get isOpen(){ return open; },
+    open(){ open = true; root.classList.add('on'); render(); },
+    close(){ open = false; root.classList.remove('on'); },
+    refresh(){ if(open) render(); },
+  };
+}

@@ -1,0 +1,88 @@
+// Delta 67 – výběr vzhledu a zbraně (pro každou stranu zvlášť, pamatuje si volbu)
+import { TEAMS, WEAPONS, weaponFor, CLASSES, classFor, clsName, clsDesc, CLS_INFO, clsJob, clsGain, SIDEARM, ITEMS, ITEM_START, CLS_ITEMS } from './map.js';
+import { previewSlot } from './lopreview.js';
+
+const KEY = 'd67loadout';
+export const loadout = { us: { cls:'rifle', w: TEAMS.us.weapon, look: 0 }, vc: { cls:'rifle', w: TEAMS.vc.weapon, look: 0 } };
+try {
+  const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+  if(s) for(const t of ['us', 'vc']) if(s[t]){ loadout[t].cls = classFor(s[t].cls, s[t].w); loadout[t].w = CLASSES[loadout[t].cls].w[t]; loadout[t].look = Math.abs(s[t].look | 0) % TEAMS[t].looks.length; }
+} catch {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(loadout)); } catch {} };
+
+let styled = false;
+function style(){
+  if(styled) return; styled = true;
+  const st = document.createElement('style');
+  st.textContent = `
+  .lo{margin-top:10px;} .lo .tabs{display:flex;gap:6px;margin-bottom:8px;}
+  .lo .tabs button{flex:1;padding:6px 8px;font:inherit;font-size:12px;letter-spacing:.06em;background:transparent;color:#bdb49a;border:1px solid rgba(255,255,255,.18);cursor:pointer;}
+  .lo .tabs button[aria-pressed=true]{color:#15110a;background:#d9cca0;border-color:#d9cca0;}
+  .lo .tabs button.vc[aria-pressed=true]{background:#f07a3c;border-color:#f07a3c;}
+  .lo h4{margin:8px 0 5px;font-size:10.5px;letter-spacing:.14em;color:#9a927c;font-weight:600;text-transform:uppercase;}
+  .lo .row{display:grid;gap:7px;} .lo .row.looks{grid-template-columns:repeat(3,1fr);} .lo .row.guns{grid-template-columns:repeat(2,1fr);}
+  .lo .opt{position:relative;padding:0;background:rgba(0,0,0,.35);border:2px solid rgba(255,255,255,.14);cursor:pointer;color:#e9e2cc;font:inherit;text-align:left;overflow:hidden;}
+  .lo .opt img{display:block;width:100%;height:118px;object-fit:cover;object-position:50% 12%;}
+  .lo .row.guns .opt .wi{background:radial-gradient(ellipse at 50% 42%,#d8d0b2 0%,#bdb492 62%,#9d9473 100%);border-bottom:1px solid rgba(0,0,0,.4);}
+  .lo .row.guns .opt img{height:58px;object-fit:contain;mix-blend-mode:multiply;padding:3px 6px;filter:contrast(1.06);}
+  .lo.single .row.guns{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));} .lo.single .row.looks{grid-template-columns:repeat(3,minmax(0,200px));}
+  .lo .side{font-family:"IBM Plex Mono",monospace;font-size:12px;letter-spacing:.08em;padding:7px 10px;margin-bottom:8px;border:1px solid #d9cca0;color:#d9cca0;text-transform:uppercase;} .lo.vc .side{border-color:#f07a3c;color:#f07a3c;}
+  .lo .opt b{display:block;padding:5px 7px 0;font-size:12.5px;} .lo .opt small{display:block;padding:1px 7px 6px;font-size:10.5px;color:#a79f88;line-height:1.3;}
+  .lo .opt[aria-pressed=true]{border-color:#d9cca0;box-shadow:0 0 0 1px #d9cca0 inset;}
+  .lo.vc .opt[aria-pressed=true]{border-color:#f07a3c;box-shadow:0 0 0 1px #f07a3c inset;}
+  .lo .opt:focus-visible,.lo .tabs button:focus-visible{outline:2px solid #fff;outline-offset:1px;}
+  .lo .note{margin-top:6px;font-size:11px;color:#9a927c;}
+  .lo .det{display:grid;grid-template-columns:minmax(150px,34%) 1fr;gap:12px;margin-bottom:6px;border:1px solid rgba(255,255,255,.14);background:linear-gradient(180deg,rgba(40,44,34,.55),rgba(0,0,0,.4));}
+  .lo .pv{position:relative;min-height:300px;background:radial-gradient(ellipse at 50% 62%,rgba(217,204,160,.16) 0%,rgba(0,0,0,0) 68%);overflow:hidden;}
+  .lo .pv .lopvc{position:absolute;inset:0;width:100%;height:100%;display:block;}
+  .lo .inf{padding:10px 12px 10px 0;min-width:0;}
+  .lo .inf .nm{font-family:var(--display,inherit);font-size:26px;line-height:1.05;color:#e9e2cc;} .lo .inf .wp{font-family:"IBM Plex Mono",monospace;font-size:11.5px;letter-spacing:.06em;color:#d9cca0;margin:2px 0 8px;text-transform:uppercase;} .lo.vc .inf .wp{color:#f07a3c;}
+  .lo .inf dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:12.5px;line-height:1.4;} .lo .inf dt{font-family:"IBM Plex Mono",monospace;font-size:10px;letter-spacing:.12em;color:#9a927c;text-transform:uppercase;padding-top:2px;} .lo .inf dd{margin:0;color:#e3dcc6;}
+  .lo .inf .more{margin-top:6px;font-size:11.5px;color:#a79f88;line-height:1.4;}
+  .lo .gear{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;} .lo .gear span{font-size:11.5px;padding:3px 7px;border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.35);color:#e3dcc6;white-space:nowrap;} .lo .gear span b{display:inline;padding:0;font-size:11.5px;color:#d9cca0;} .lo.vc .gear span b{color:#f07a3c;}
+  @media (max-width:560px){ .lo .det{grid-template-columns:1fr;} .lo .pv{min-height:220px;} .lo .inf{padding:0 10px 10px;} }`;
+  document.head.appendChild(st);
+}
+
+/** Vloží panel výstroje do prvku `host`. `onChange(team)` se volá po každé změně. Vrací { show(team) }. */
+export function mountLoadout(host, { onChange, note, single, taken } = {}){      // single: bez záložek, jen výstroj strany, za kterou hraju (záložka druhé strany se pletla s přechodem k ní)
+  style();
+  const el = document.createElement('div'); el.className = 'lo'; host.appendChild(el);
+  let team = 'us', pv = null;
+  // co má voják u sebe při prvním nástupu: zbraně, munice, granáty a věci profese
+  function gear(t, L){ const C = CLASSES[L.cls], w = WEAPONS[C.w[t]], sd = WEAPONS[SIDEARM[t]], out = [];
+    const res = Math.round(w.reserve*C.reserveK/w.mag)*w.mag;
+    out.push([w.name, w.mag === 1 ? (res + 1) + ' ran' : w.mag + ' + ' + res + ' ran']);
+    if(sd) out.push([sd.name, sd.mag + ' + ' + sd.reserve + ' ran']);
+    if(C.nades) out.push(['Ruční granát', C.nades + '×']);
+    const it = { ...(ITEM_START[t] || {}) }, ex = (CLS_ITEMS[L.cls] || {})[t] || {}; for(const k in ex) it[k] = ex[k];
+    for(const k in it) if(ITEMS[k]) out.push([ITEMS[k].short, it[k] + '×']);
+    if(C.supply) out.push(['Munice pro tým', 'F']);
+    return out.map(g => `<span>${g[0]} <b>${g[1]}</b></span>`).join(''); }
+  function render(){
+    el.classList.toggle('vc', team === 'vc'); el.classList.toggle('single', !!single);
+    const T = TEAMS[team], L = loadout[team];
+    el.innerHTML = `
+      ${single ? `<div class="side">Hraješ za ${team === 'us' ? 'US Army' : 'Vietcong'} · tvoje výstroj</div>` : `<div class="tabs" role="group" aria-label="Výstroj pro stranu">
+        <button type="button" class="us" data-tab="us" aria-pressed="${team === 'us'}">VÝSTROJ · US ARMY</button>
+        <button type="button" class="vc" data-tab="vc" aria-pressed="${team === 'vc'}">VÝSTROJ · VIETCONG</button>
+      </div>`}
+      <div class="det"><div class="pv"></div><div class="inf">
+        <div class="nm">${clsName(L.cls, team)}</div><div class="wp">${WEAPONS[CLASSES[L.cls].w[team]].name} · ${T.looks[L.look].name}</div>
+        <dl><dt>Úkol</dt><dd>${clsJob(L.cls, team)}</dd><dt>Přínos</dt><dd>${clsGain(L.cls, team)}</dd></dl>
+        <h4>Co máš u sebe</h4><div class="gear">${gear(team, L)}</div>
+        <div class="more">${clsDesc(L.cls, team)}</div>
+      </div></div>
+      <h4>Vzhled a uniforma</h4>
+      <div class="row looks">${T.looks.map((k, i) => `<button type="button" class="opt" data-look="${i}" aria-pressed="${L.look === i}"><img src="ui/look_${team}${i}.jpg" alt=""><b>${k.name}</b><small>${k.desc}</small></button>`).join('')}</div>
+      <h4>Profese</h4>
+      <div class="row guns">${Object.values(CLASSES).map(c => { const tk = taken ? taken(team, c.id) : null, full = tk && tk.full && L.cls !== c.id; return `<button type="button" class="opt" data-cls="${c.id}" aria-pressed="${L.cls === c.id}" ${full ? 'disabled' : ''} style="position:relative;${full ? 'opacity:.42;cursor:not-allowed' : ''}" title="${tk ? 'Omezená profese: nejvýš ' + tk.lim + ' na stranu' : ''}">${tk ? `<span style="position:absolute;right:6px;top:5px;font:600 10px var(--mono,monospace);color:${full ? '#ff6a4a' : '#a29f88'};z-index:2">${full ? 'OBSAZENO ' : ''}${tk.n}/${tk.lim}</span>` : ''}<div class="wi"><img src="ui/w_${c.w[team]}.jpg" alt=""></div><b>${clsName(c.id, team)} · ${WEAPONS[c.w[team]].name}</b><small>${CLS_INFO[c.id]?.tag || ''}</small></button>`; }).join('')}</div>
+      ${note ? `<div class="note">${note}</div>` : ''}`;
+    const ph = el.querySelector('.pv'); pv = previewSlot(ph); pv.set(team, L.look, CLASSES[L.cls].w[team]);
+    el.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { team = b.dataset.tab; render(); }));
+    el.querySelectorAll('[data-look]').forEach(b => b.addEventListener('click', () => { loadout[team].look = +b.dataset.look; save(); render(); onChange && onChange(team); }));
+    el.querySelectorAll('[data-cls]').forEach(b => b.addEventListener('click', () => { loadout[team].cls = b.dataset.cls; loadout[team].w = CLASSES[b.dataset.cls].w[team]; save(); render(); onChange && onChange(team); }));
+  }
+  render();
+  return { show(t){ if(t === 'us' || t === 'vc'){ team = t; render(); } }, refresh: render };
+}

@@ -1,0 +1,64 @@
+// ===================================================================
+//  DELTA 67 — sloučení statických objektů (v51)
+//  Chýše, pytle, bedny, základna… byly stovky samostatných meshů = stovky volání kreslení každý snímek.
+//  Tady se sloučí do jednoho meshe na (materiál × stín × čtverec mapy CELL m). Čtverce zůstávají kvůli ořezu mimo záběr.
+//  Spouští se jednou, až je všechno načtené (modely z GLTF nahrazují náhradní tvary – kdyby se slučovalo dřív, zůstaly by oba).
+//  Vynechá se: co má vlastní data (userData – rotory, interaktivní věci), skryté, animované, velké modely (> BIG vrcholů),
+//  zrcadlené (záporné měřítko) a sítě s víc materiály. Ty zůstávají, jak byly.
+// ===================================================================
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const BIG = 12000;
+const attrSig = g=>Object.keys(g.attributes).sort().map(k=>{ const a = g.attributes[k]; const arr = a.isInterleavedBufferAttribute ? a.data.array : a.array; return `${k}:${a.itemSize}:${a.normalized ? 1 : 0}:${arr.constructor.name}`; }).join(',');
+
+export function batchStatic(root, { cell = 48 } = {}){
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert(), m = new THREE.Matrix4(), box = new THREE.Box3(), c = new THREE.Vector3();
+  const buckets = new Map(); let skipped = 0;
+  const walk = o=>{
+    if(o !== root){
+      if(!o.visible) return;
+      if(o.userData && Object.keys(o.userData).length){ skipped++; return; }
+    }
+    if(o.isMesh) consider(o);
+    for(const ch of o.children) walk(ch);
+  };
+  const consider = o=>{
+    const g = o.geometry, mat = o.material;
+    if(o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(mat) || !g?.attributes?.position || g.morphAttributes?.position || o.renderOrder || o.layers.mask !== 1 || g.attributes.position.count > BIG
+      || o.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender || (o.parent && o.parent.isBone)){ skipped++; return; }
+    m.multiplyMatrices(inv, o.matrixWorld); if(m.determinant() <= 0){ skipped++; return; }
+    if(!g.boundingBox) g.computeBoundingBox(); box.copy(g.boundingBox).applyMatrix4(m).getCenter(c);
+    const key = `${mat.uuid}|${o.castShadow ? 1 : 0}${o.receiveShadow ? 1 : 0}|${attrSig(g)}|${g.index ? 'i' : 'n'}|${Math.floor(c.x/cell)},${Math.floor(c.z/cell)}`;
+    let b = buckets.get(key); if(!b){ b = { mat, cast:o.castShadow, recv:o.receiveShadow, list:[] }; buckets.set(key, b); }
+    b.list.push({ o, m:m.clone() });
+  };
+  walk(root);
+  let merged = 0, removed = 0;
+  const out = new THREE.Group(); out.name = 'static-batch';
+  for(const b of buckets.values()){
+    if(b.list.length < 2) continue;
+    const geos = [];
+    for(const { o, m } of b.list){
+      const src = o.geometry, g = new THREE.BufferGeometry();
+      for(const k in src.attributes){ const a = src.attributes[k]; g.setAttribute(k, a.clone()); }      // prokládané (GLTF) se klonem rozdělí
+      if(src.index) g.setIndex(src.index.clone());
+      const dr = src.drawRange; if(dr && (dr.start > 0 || dr.count !== Infinity)){ geos.length = 0; break; }
+      g.applyMatrix4(m); geos.push(g);
+    }
+    if(geos.length < 2) continue;
+    let mg = null; try { mg = mergeGeometries(geos, false); } catch(e){ mg = null; }
+    geos.forEach(g=>g.dispose());
+    if(!mg){ skipped += b.list.length; continue; }
+    mg.computeBoundingSphere(); mg.computeBoundingBox();
+    const mesh = new THREE.Mesh(mg, b.mat); mesh.castShadow = b.cast; mesh.receiveShadow = b.recv; mesh.matrixAutoUpdate = false;
+    out.add(mesh); merged++;
+    for(const { o } of b.list){ o.parent.remove(o); removed++; }      // geometrie originálu může sdílet jiná síť – nemažeme (dispose) ji
+  }
+  // prázdné skupiny po odebraných dílech pryč (míň procházení scény)
+  const prune = o=>{ for(const ch of [...o.children]) prune(ch); if(o !== root && !o.isMesh && !o.isLight && !o.children.length && !(o.userData && Object.keys(o.userData).length) && o.type === 'Group') o.parent.remove(o); };
+  prune(root);
+  root.add(out); out.updateMatrixWorld(true);
+  return { merged, removed, skipped };
+}

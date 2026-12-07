@@ -1,0 +1,662 @@
+// ===================================================================
+//  DELTA 67 — Dílna: editor map a editor misí (jen pro vývoj)
+//  Mapa: posun cílů, vesnic, základny a nástupů, terén štětcem, vykácení porostu,
+//        odebrání chýší a balvanů, přidání chýší, balvanů, pytlů, beden, sudů, kupek a studní.
+//        Ukládá se jako public/maps/balang.json – map.js ho použije u serveru i u hráčů.
+//  Mise: start hráče, jednotky (VC, US, civilisté) s hlídkovými trasami, předměty,
+//        cíle mise v pořadí a spouštěče (zóna → zpráva, posily, splnění cíle, výhra, prohra).
+//        Ukládá se do public/missions/<název>.json. Hra mise zatím nespouští – to je další krok.
+// ===================================================================
+import { createMap, SEED, MAP_HALF, GRID_N, GRID_STEP, WATER_Y, OBJ_RADIUS, CLASSES, TEAMS } from './map.js';
+import { isCity, citySize } from './citykit.js';
+import { initPlus } from './editor-plus.js';      // postup po krocích, průvodce, AI pomocník, scény a dabing
+let PLUS = null;
+// 3D pohled (volný let nad mapou) se načítá až při prvním přepnutí, ať 2D editor naběhne hned
+let V3 = null, v3Loading = null;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c=>({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const clamp = (v, a, b)=>v < a ? a : v > b ? b : v;
+const ls = { get:(k, d)=>{ try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set:(k, v)=>{ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }, del:k=>{ try { localStorage.removeItem(k); } catch {} } };
+// v52: ?map=dev otevře plochou dev mapu (public/maps/dev.json); rozpracovaný stav má každá mapa zvlášť
+const MAP_Q = new URLSearchParams(location.search).get('map'), MAP_FILE = MAP_Q === 'dev' || MAP_Q === 'mesto' ? MAP_Q : 'balang', FLAT_MAP = MAP_FILE !== 'balang', LSK = MAP_FILE === 'balang' ? '' : '_' + MAP_FILE;
+
+// ---------------------------------------------------------------- stav
+const emptyEdits = ()=>({ format:1, map:MAP_FILE, pos:{}, terrain:{ d:[] }, clear:[], remove:{ huts:[], rocks:[] }, add:[] });
+const newMission = (o = {})=>({ format:1, kind:'mission', id:o.id || 'mise', title:o.title || 'Nová mise', map:MAP_FILE, campaign:o.campaign ?? null, desc:o.desc || '', briefing:o.briefing || '',
+  tod:'day', weather:'clear', player:{ team:'us', cls:'rifle', x:-140, z:-50, yaw:0 }, units:[], items:[], objectives:[], triggers:[], scenes:[] });
+const S = {
+  tab:'map', tool:'select', map:null, D:new Float32Array(GRID_N*GRID_N), edits:emptyEdits(), mission:newMission(),
+  sel:null, brush:{ r:8, k:0.35, mode:'raise' }, clearR:6, view:{ cx:0, cz:0, s:1.6 }, undo:[], redo:[],
+  layers:{ trees:true, wp:false, grid:true, spawns:true, mission:true }, campaign:null, missionFiles:[],
+};
+
+// ---------------------------------------------------------------- nástroje
+const TOOLS = {
+  map:[
+    ['Úpravy', [['select', '↖', 'Vybrat a posunout', 'V'], ['delete', '✕', 'Smazat', 'X']]],
+    ['Terén', [['raise', '▲', 'Zvednout'], ['lower', '▼', 'Snížit'], ['flatten', '═', 'Vyrovnat'], ['smooth', '≈', 'Vyhladit'], ['clear', '⌫', 'Vykácet porost', 'C']]],
+    ['Přidat', [['hut', '⌂', 'Chýše', 'H'], ['rock', '●', 'Balvan'], ['sandwall', '▬', 'Pytle s pískem'], ['crate', '■', 'Bedna'], ['drum', '◍', 'Sud'], ['haystack', '▲', 'Kupka sena'], ['well', '◎', 'Studna'], ['fence', '┄', 'Plot'], ['tent', '⛺', 'Stan'], ['bunker', '▣', 'Bunkr'], ['truck', '▭', 'Náklaďák'], ['target', '⊕', 'Terč'], ['range', '⇶', 'Střelnice'], ['dum1', '⌂', 'Přízemní dům'], ['dum2', '▦', 'Dům s patrem'], ['blok', '▮', 'Vysoký dům'], ['zed', '▬', 'Zeď'], ['silnice', '═', 'Silnice'], ['lavka', '╤', 'Lávka / most']]],
+  ],
+  mission:[
+    ['Úpravy', [['select', '↖', 'Vybrat a posunout', 'V'], ['delete', '✕', 'Smazat', 'X']]],
+    ['Umístit', [['player', '★', 'Start hráče'], ['unit-vc', 'V', 'Vietcong'], ['unit-us', 'U', 'US Army'], ['unit-civ', 'C', 'Civilista'], ['item', '■', 'Předmět'], ['patrol', '⋯', 'Hlídková trasa', 'P']]],
+    ['Logika', [['objective', '⚑', 'Cíl mise', 'O'], ['trigger', '◌', 'Spouštěč (zóna)', 'T']]],
+  ],
+};
+const TERRAIN = new Set(['raise', 'lower', 'flatten', 'smooth']);
+const ADD = new Set(['hut', 'rock', 'sandwall', 'crate', 'drum', 'haystack', 'well', 'fence', 'tent', 'bunker', 'truck', 'target', 'range', 'dum1', 'dum2', 'blok', 'zed', 'silnice', 'lavka']);
+const ADD_ANG = new Set(['sandwall', 'fence', 'tent', 'target', 'range']), ADD_LEN = new Set(['sandwall', 'fence']);      // co má natočení a délku
+const ADD_NAME = { hut:'Chýše', rock:'Balvan', sandwall:'Pytle s pískem', crate:'Bedna', drum:'Sud', haystack:'Kupka sena', well:'Studna', fence:'Plot', tent:'Stan', bunker:'Bunkr', truck:'Náklaďák', target:'Terč', range:'Střelnice', dum1:'Přízemní dům', dum2:'Dům s patrem', blok:'Vysoký dům', zed:'Zeď', silnice:'Silnice', lavka:'Lávka / most' };
+const POS_NAME = { 'obj:A':'Cíl A · Sklad rýže', 'obj:B':'Cíl B · Minometné postavení', 'obj:C':'Cíl C · Vysílačka', 'obj:D':'Cíl D · Ap Thanh (VC)', 'obj:E':'Cíl E · Vrtulník (VC)', 'obj:F':'Cíl F · Polní velitelství (VC)', 'village:w':'Vesnice Ap Thanh', 'village:e':'Vesnice Ba Lang', 'firebase':'Firebase Kilo',
+  'spawn:us':'Nástup US (začátek)', 'spawn:usFwd':'Nástup US (posily)', 'spawn:usEast':'Nástup US (předmostí)', 'spawn:vc':'Nástup VC' };
+const BEHAV = { guard:'Stráž (stojí na místě)', patrol:'Hlídka (chodí po trase)', ambush:'Přepad (leží v úkrytu)', attack:'Útok (jde na hráče)', follow:'Doprovod (jde s hráčem)', civ:'Civilista (chodí, utíká)' };
+const ITEMS = { ammo:'Munice', medkit:'Lékárnička', radio:'Vysílačka', docs:'Dokumenty', explosive:'Nálož', rice:'Schovaná rýže' };
+const OBJ_T = { reach:'Dojít na místo', kill:'Zneškodnit jednotku', hold:'Udržet místo (sekund)', pickup:'Sebrat předmět', destroy:'Zničit předmět', survive:'Přežít (sekund)' };
+const ACT_T = { msg:'Zpráva na obrazovce', spawn:'Objeví se jednotka', objective:'Ukázat / splnit cíl', kill:'Jednotka padne (scénář)', scene:'Přehraje se scéna', win:'Mise splněna', lose:'Mise neúspěšná' };
+const TEAM_COL = { vc:'#e0553f', us:'#d9cca0', civ:'#7fb6d8' };
+
+// ---------------------------------------------------------------- kreslicí plocha
+const cv = $('cv'), g = cv.getContext('2d'), view = $('view');
+let W = 0, H = 0, DPR = 1;
+function resize(){ DPR = Math.min(2, devicePixelRatio || 1); W = view.clientWidth; H = view.clientHeight; cv.width = W*DPR; cv.height = H*DPR; draw(); }
+addEventListener('resize', resize);
+const toS = (x, z)=>[(x - S.view.cx)*S.view.s + W/2, (z - S.view.cz)*S.view.s + H/2];
+const toW = (sx, sy)=>[(sx - W/2)/S.view.s + S.view.cx, (sy - H/2)/S.view.s + S.view.cz];
+
+// podkladová mapa 1 px = 1 m: výška se stínováním, voda, džungle, stezky, rýžová pole
+const base = document.createElement('canvas'); base.width = base.height = MAP_HALF*2;
+const bg = base.getContext('2d'); let bimg = null, JUNG = null, PATH = null;
+function buildStatic(){
+  const N = MAP_HALF*2; JUNG = new Float32Array(N*N); PATH = new Uint8Array(N*N);
+  for(let j=0;j<N;j++) for(let i=0;i<N;i++){ const x = i - MAP_HALF + 0.5, z = j - MAP_HALF + 0.5, k = j*N + i;
+    JUNG[k] = S.map.jungle(x, z); PATH[k] = S.map.pathDist(x, z) < 1.8 ? 1 : S.map.paddies.some(p=>x>p.x1&&x<p.x2&&z>p.z1&&z<p.z2) ? 2 : 0; }
+  bimg = bg.createImageData(N, N); shade(0, 0, N-1, N-1);
+}
+function shade(i0, j0, i1, j1){
+  const N = MAP_HALF*2, m = S.map, d = bimg.data;
+  i0 = clamp(i0|0, 0, N-1); j0 = clamp(j0|0, 0, N-1); i1 = clamp(i1|0, 0, N-1); j1 = clamp(j1|0, 0, N-1);
+  for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){
+    const x = i - MAP_HALF + 0.5, z = j - MAP_HALF + 0.5, k = j*N + i, h = m.height(x, z);
+    const nx = m.height(x-1, z) - m.height(x+1, z), nz = m.height(x, z-1) - m.height(x, z+1), sh = clamp(1 + (nx*0.55 + nz*0.8)*0.35, 0.55, 1.45);
+    let r, gg, b;
+    if(h < WATER_Y){ const dep = clamp((WATER_Y - h)/2.5, 0, 1); r = 70 - dep*30; gg = 92 - dep*32; b = 84 - dep*22; }
+    else { const jf = JUNG[k]; r = (128 - jf*78 + h*1.6)*sh; gg = (126 - jf*52 + h*1.6)*sh; b = (78 - jf*40 + h)*sh;
+      if(PATH[k] === 1){ r = 150*sh; gg = 104*sh; b = 66*sh; } else if(PATH[k] === 2){ r = 86*sh; gg = 118*sh; b = 92*sh; } }
+    const o = k*4; d[o] = r; d[o+1] = gg; d[o+2] = b; d[o+3] = 255;
+  }
+  bg.putImageData(bimg, 0, 0, i0, j0, i1-i0+1, j1-j0+1);
+}
+
+// ---------------------------------------------------------------- generování mapy s úpravami
+function editsOut(){
+  const e = S.edits, d = [];
+  for(let k=0;k<S.D.length;k++){ const v = S.D[k]; if(Math.abs(v) >= 0.005) d.push([k % GRID_N, (k / GRID_N)|0, Math.round(v*100)/100]); }
+  return { ...e, terrain:{ d } };
+}
+function regen(){
+  $('busy').classList.remove('hidden');
+  return new Promise(res=>setTimeout(()=>{
+    const t0 = performance.now();
+    S.map = createMap(SEED, editsOut());
+    if(S.v3) staticStale = true; else { buildStatic(); staticStale = false; }
+    if(V3) V3.setMap(S.map);
+    $('busy').classList.add('hidden'); draw(); side();
+    note(`Mapa přegenerována (${Math.round(performance.now() - t0)} ms)`);
+    res();
+  }, 30));
+}
+let regenT = 0, staticStale = true; const regenSoon = (ms = 250)=>{ clearTimeout(regenT); regenT = setTimeout(regen, ms); };
+
+// ---------------------------------------------------------------- zpět / znovu
+const snap = ()=>({ e:JSON.stringify(S.edits), m:JSON.stringify(S.mission), D:S.D.slice() });
+function push(){ S.undo.push(snap()); if(S.undo.length > 60) S.undo.shift(); S.redo.length = 0; }
+// zpět/znovu přegeneruje mapu jen tehdy, když se změnila mapa (v editoru misí to bylo zbytečné čekání)
+function restore(s){ const mapCh = s.e !== JSON.stringify(S.edits) || !sameD(s.D, S.D); S.edits = JSON.parse(s.e); S.mission = JSON.parse(s.m); S.D = s.D; S.sel = null; autosave(); if(mapCh) regen(); else { draw(); side(); } }
+function sameD(a, b){ if(a.length !== b.length) return false; for(let i=0;i<a.length;i++) if(a[i] !== b[i]) return false; return true; }
+function undo(){ if(!S.undo.length) return; S.redo.push(snap()); restore(S.undo.pop()); }
+function redo(){ if(!S.redo.length) return; S.undo.push(snap()); restore(S.redo.pop()); }
+
+// ---------------------------------------------------------------- ukládání
+function autosave(){ ls.set('d67ed_map' + LSK, editsOut()); ls.set('d67ed_mission', S.mission); }
+let msgT = 0;
+function note(t, kind = ''){ const m = $('msg'); m.textContent = t; m.className = kind; clearTimeout(msgT); msgT = setTimeout(()=>{ m.textContent = ''; }, 6000); }
+function download(name, obj){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], { type:'application/json' })); a.download = name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href), 2000); }
+// dev mapa: Uložit zapisuje jen na tomhle serveru; s heslem (pole vedle tlačítka) se uloží jako výchozí pro všechny
+if(FLAT_MAP){ const b = $('bSave'), i = document.createElement('input'); i.type = 'password'; i.id = 'devPw'; i.placeholder = 'heslo = natrvalo'; i.autocomplete = 'off'; i.title = 'Bez hesla se dev mapa uloží jen na tomhle serveru. S heslem jako výchozí pro všechny.';
+  i.style.cssText = 'width:120px;padding:6px 8px;background:#0c0e09;border:1px solid rgba(233,226,200,.25);color:inherit;font:inherit;font-size:12px'; i.addEventListener('keydown', e=>e.stopPropagation()); b.before(i); }
+async function save(){
+  const map = S.tab === 'map', pw = map && FLAT_MAP ? ($('devPw')?.value || '') : '', obj = map ? editsOut() : S.mission, name = map ? MAP_FILE : S.mission.id;
+  if(!map && !/^[a-z0-9_-]+$/i.test(name)){ note('Název souboru mise: jen písmena bez diakritiky, čísla, - a _', 'err'); return; }
+  try {
+    const r = await fetch(`/dev/save?kind=${map ? 'map' : 'mission'}&name=${encodeURIComponent(name)}${pw ? '&pw=' + encodeURIComponent(pw) : ''}`, { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(obj, null, 1) }).then(r=>r.json());
+    if(r.ok){ note(`Uloženo: ${r.file}${!map ? '' : r.live ? ' · server mapu hned načetl, hráčům se hra sama obnoví' : ' · projeví se, až server poběží na téhle mapě (nebo po restartu START.bat)'}`, 'ok'); if(map) ls.del('d67ed_dirty' + LSK); return; }
+    if(pw && r.error){ note(r.error, 'err'); return; }
+    throw new Error(r.error);
+  } catch(e){
+    download(name + '.json', obj);
+    note(`Rovnou do hry uložit nejde (editor neběží ze START.bat). Stažený soubor dej do složky public\\${map ? 'maps' : 'missions'}.`, 'err');
+  }
+}
+
+// ---------------------------------------------------------------- výběr (co je pod kurzorem)
+function posHandles(){
+  const m = S.map, P = S.edits.pos, v = (k, x, z)=>P[k] || [x, z];
+  const fb = m.firebase, vw = m.villages[0], ve = m.villages[1];
+  const out = [];
+  for(const o of m.objectives) out.push({ k:'obj:' + o.id, x:o.x, z:o.z, col:'#f07a3c', lab:o.id });
+  out.push({ k:'village:w', x:vw.x, z:vw.z, col:'#e9e2cc', lab:'Ap Thanh' }, { k:'village:e', x:ve.x, z:ve.z, col:'#e9e2cc', lab:'Ba Lang' }, { k:'firebase', x:fb.x, z:fb.z, col:'#d9cca0', lab:'Kilo' });
+  if(S.layers.spawns){ const [a, b] = v('spawn:us', fb.x, fb.z), [c, d] = v('spawn:usFwd', vw.x, vw.z), [e, f] = v('spawn:usEast', 52, 34), [x, z] = v('spawn:vc', 184, 2);
+    out.push({ k:'spawn:us', x:a, z:b, col:'#9fc4e0', lab:'US', spawn:'us' }, { k:'spawn:usFwd', x:c, z:d, col:'#9fc4e0', lab:'US posily', spawn:'usFwd' }, { k:'spawn:usEast', x:e, z:f, col:'#9fc4e0', lab:'US předmostí', spawn:'usEast' }, { k:'spawn:vc', x, z, col:'#e0553f', lab:'VC', spawn:'vc' }); }
+  return out;
+}
+function pick(x, z){
+  const r = S.v3 ? (S.pickR || 3) : 12 / S.view.s;      // ve 3D poloměr podle vzdálenosti kamery
+  if(S.tab === 'mission'){
+    const M = S.mission;
+    let best = null, bd = r;
+    const t = (o, kind, i, d)=>{ if(d < bd){ bd = d; best = { kind, i, o }; } };
+    t(M.player, 'player', 0, Math.hypot(M.player.x - x, M.player.z - z));
+    M.units.forEach((u, i)=>{ t(u, 'unit', i, Math.hypot(u.x - x, u.z - z)); (u.patrol || []).forEach((p, pi)=>{ const d = Math.hypot(p[0] - x, p[1] - z); if(d < bd){ bd = d; best = { kind:'patrol', i, pi, o:u }; } }); });
+    M.items.forEach((u, i)=>t(u, 'item', i, Math.hypot(u.x - x, u.z - z)));
+    M.objectives.forEach((u, i)=>u.x != null && t(u, 'objective', i, Math.hypot(u.x - x, u.z - z)));
+    M.triggers.forEach((u, i)=>{ const d = Math.hypot(u.x - x, u.z - z); t(u, 'trigger', i, d < u.r ? Math.min(d, r*0.9) : d); });
+    return best;
+  }
+  let best = null, bd = r;
+  for(const h of posHandles()){ const d = Math.hypot(h.x - x, h.z - z); if(d < bd){ bd = d; best = { kind:'pos', k:h.k, o:h }; } }
+  if(best) return best;
+  S.edits.add.forEach((a, i)=>{ const d = Math.hypot(a.x - x, a.z - z); if(d < Math.max(bd, a.type === 'hut' ? Math.max(a.w || 6, a.d || 5)/2 : 0)){ bd = d; best = { kind:'add', i, o:a }; } });
+  if(best) return best;
+  for(const h of S.map.huts) if(h.added === undefined && x > h.x1 && x < h.x2 && z > h.z1 && z < h.z2) return { kind:'hut', o:h };
+  for(const rk of S.map.rocks) if(rk.added === undefined && Math.hypot(rk.x - x, rk.z - z) < Math.max(rk.r, r*0.6)) return { kind:'rock', o:rk };
+  return null;
+}
+
+// ---------------------------------------------------------------- kreslení
+const TREE_STYLE = { giant:['#1d3a14', 2.4], broad:['#2a4a1c', 1.5], palm:['#5c7a2c', 1.2], bamboo:['#6f8a3a', 1.0], banana:['#7a9a3a', 0.9] };
+function draw(){
+  if(S.v3){ if(V3 && S.map) V3.dirty(); $('hud').textContent = `${S.tab === 'map' ? 'Mapa' : 'Mise'} · ${toolName()} · 3D`; return; }
+  if(!S.map || !W) return;
+  if(staticStale){ buildStatic(); staticStale = false; }
+  const m = S.map, s = S.view.s;
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  g.fillStyle = '#070806'; g.fillRect(0, 0, W, H);
+  const [ox, oy] = toS(-MAP_HALF, -MAP_HALF);
+  g.imageSmoothingEnabled = s < 3; g.drawImage(base, ox, oy, MAP_HALF*2*s, MAP_HALF*2*s);
+  // mřížka po 50 m
+  if(S.layers.grid){ g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1; g.beginPath();
+    for(let v=-MAP_HALF; v<=MAP_HALF; v+=50){ const [a] = toS(v, 0), [, b] = toS(0, v); g.moveTo(a, oy); g.lineTo(a, oy + MAP_HALF*2*s); g.moveTo(ox, b); g.lineTo(ox + MAP_HALF*2*s, b); }
+    g.stroke(); }
+  // stromy
+  if(S.layers.trees) for(const [k, [col, rr]] of Object.entries(TREE_STYLE)){
+    const list = m.trees[k] || []; if(!list.length) continue; g.fillStyle = col; g.beginPath();
+    const rad = Math.max(0.8, rr*s*0.5);
+    for(const t of list){ const [x, y] = toS(t.x, t.z); if(x < -5 || y < -5 || x > W + 5 || y > H + 5) continue; g.moveTo(x + rad, y); g.arc(x, y, rad*(t.s || 1), 0, 6.283); }
+    g.fill();
+  }
+  // vykácená místa
+  g.setLineDash([4, 4]); g.strokeStyle = 'rgba(240,160,90,.55)'; g.lineWidth = 1;
+  for(const [x, z, r] of S.edits.clear){ const [a, b] = toS(x, z); g.beginPath(); g.arc(a, b, r*s, 0, 6.283); g.stroke(); }
+  g.setLineDash([]);
+  // most, základna, stany
+  for(const b of (m.bridges || [m.bridge])){ const [a, y] = toS(b.x1, b.z), [c] = toS(b.x2, b.z); g.strokeStyle = '#8a6a40'; g.lineWidth = Math.max(2, b.hw*2*s); g.beginPath(); g.moveTo(a, y); g.lineTo(c, y); g.stroke(); }
+  { const [a, b] = toS(m.firebase.x, m.firebase.z); g.strokeStyle = 'rgba(217,204,160,.7)'; g.lineWidth = 2; g.beginPath(); g.arc(a, b, 31*s, 0, 6.283); g.stroke(); }
+  g.fillStyle = '#6e6a4a'; for(const t of m.tents){ const [a, b] = toS(t.x1, t.z1); g.fillRect(a, b, (t.x2 - t.x1)*s, (t.z2 - t.z1)*s); }
+  // balvany
+  g.fillStyle = '#8f8b80'; g.strokeStyle = 'rgba(0,0,0,.5)'; g.lineWidth = 1;
+  for(const r of m.rocks){ if(r.added !== undefined) continue; const [a, b] = toS(r.x, r.z); if(a < -20 || b < -20 || a > W + 20 || b > H + 20) continue; g.beginPath(); g.arc(a, b, Math.max(1.5, r.r*s), 0, 6.283); g.fill(); if(s > 1.2) g.stroke(); }
+  // chýše
+  for(const h of m.huts){ if(h.added !== undefined) continue; drawHut(h.x1, h.z1, h.x2, h.z2, h.door, '#3a2a18', '#c9a46a'); }
+  for(const h of m.stiltHuts){ const [a, b] = toS(h.x - h.w/2, h.z - h.d/2); g.fillStyle = '#4a3a24'; g.fillRect(a, b, h.w*s, h.d*s); }
+  // drobnosti
+  for(const p of m.props){ if(p.added !== undefined) continue; drawProp(p.kind, p.x, p.z, p, 'rgba(210,190,150,.75)'); }
+  // přidané v editoru (oranžově)
+  S.edits.add.forEach((a, i)=>{ const on = S.sel?.kind === 'add' && S.sel.i === i;
+    if(a.type === 'hut'){ const w = a.w || 6, d = a.d || 5; drawHut(a.x - w/2, a.z - d/2, a.x + w/2, a.z + d/2, a.door || '+z', '#5a3a14', on ? '#fff' : '#f0a05a'); }
+    else drawProp(a.type, a.x, a.z, a, on ? '#fff' : '#f0a05a'); });
+  // vstupy do tunelů
+  g.font = `600 ${clamp(11*s/1.6, 9, 16)}px IBM Plex Mono, monospace`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for(const h of m.hatches){ const [a, b] = toS(h.x, h.z); g.fillStyle = '#1a1206'; g.fillRect(a - 7, b - 7, 14, 14); g.fillStyle = '#f0a05a'; g.fillText('T', a, b + 1); }
+  // trasy botů
+  if(S.layers.wp){ g.strokeStyle = 'rgba(127,196,90,.55)'; g.lineWidth = 1.5; g.beginPath();
+    for(const w of m.waypoints) for(const n of w.n){ const o = m.waypoints[n], [a, b] = toS(w.x, w.z), [c, d] = toS(o.x, o.z); g.moveTo(a, b); g.lineTo(c, d); }
+    g.stroke(); g.fillStyle = '#7fc45a'; for(const w of m.waypoints){ const [a, b] = toS(w.x, w.z); g.fillRect(a - 2.5, b - 2.5, 5, 5); } }
+  // nástupní body
+  if(S.layers.spawns) for(const [team, list] of Object.entries(m.spawns)){ g.fillStyle = team === 'vc' ? 'rgba(224,85,63,.8)' : 'rgba(159,196,224,.8)'; for(const [x, z] of list){ const [a, b] = toS(x, z); g.fillRect(a - 1.5, b - 1.5, 3, 3); } }
+  // cíle a posuvné body
+  if(S.tab === 'map'){
+    for(const o of m.objectives){ const [a, b] = toS(o.x, o.z); g.strokeStyle = 'rgba(240,122,60,.8)'; g.setLineDash([6, 4]); g.lineWidth = 1.5; g.beginPath(); g.arc(a, b, OBJ_RADIUS*s, 0, 6.283); g.stroke(); g.setLineDash([]); }
+    for(const h of posHandles()){ const [a, b] = toS(h.x, h.z), on = S.sel?.kind === 'pos' && S.sel.k === h.k, big = h.k.startsWith('obj:');
+      g.fillStyle = on ? '#fff' : h.col; g.strokeStyle = '#120e08'; g.lineWidth = 2;
+      g.beginPath(); if(big) g.arc(a, b, 11, 0, 6.283); else if(h.spawn) { g.moveTo(a, b - 9); g.lineTo(a + 8, b + 6); g.lineTo(a - 8, b + 6); g.closePath(); } else g.rect(a - 7, b - 7, 14, 14);
+      g.fill(); g.stroke();
+      g.fillStyle = big ? '#1a1206' : '#e9e2cc'; g.font = big ? '800 13px IBM Plex Sans, sans-serif' : '500 11px IBM Plex Mono, monospace';
+      if(big) g.fillText(h.lab, a, b + 1); else { g.fillStyle = 'rgba(0,0,0,.6)'; const tw = g.measureText(h.lab).width; g.fillRect(a - tw/2 - 3, b + 10, tw + 6, 15); g.fillStyle = '#e9e2cc'; g.fillText(h.lab, a, b + 18); } }
+  }
+  if(S.tab === 'mission' || S.layers.mission) drawMission(S.tab !== 'mission');
+  // vybraná původní chýše / balvan
+  if(S.sel?.kind === 'hut'){ const h = S.sel.o, [a, b] = toS(h.x1, h.z1); g.strokeStyle = '#fff'; g.lineWidth = 2; g.strokeRect(a, b, (h.x2 - h.x1)*s, (h.z2 - h.z1)*s); }
+  if(S.sel?.kind === 'rock'){ const r = S.sel.o, [a, b] = toS(r.x, r.z); g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.arc(a, b, r.r*s + 3, 0, 6.283); g.stroke(); }
+  // štětec
+  if(hover && (TERRAIN.has(S.tool) || S.tool === 'clear') && S.tab === 'map'){ const r = S.tool === 'clear' ? S.clearR : S.brush.r, [a, b] = toS(hover[0], hover[1]);
+    g.strokeStyle = S.tool === 'lower' ? '#9fc4e0' : S.tool === 'clear' ? '#f0a05a' : '#fff'; g.lineWidth = 1.5; g.beginPath(); g.arc(a, b, r*s, 0, 6.283); g.stroke(); g.globalAlpha = 0.35; g.beginPath(); g.arc(a, b, r*s*0.5, 0, 6.283); g.stroke(); g.globalAlpha = 1; }
+  $('hud').textContent = `${S.tab === 'map' ? 'Mapa' : 'Mise'} · ${toolName()} · přiblížení ${(s/1.6*100).toFixed(0)} %`;
+}
+function drawHut(x1, z1, x2, z2, door, fill, line){
+  const s = S.view.s, [a, b] = toS(x1, z1), w = (x2 - x1)*s, h = (z2 - z1)*s;
+  g.fillStyle = fill; g.fillRect(a, b, w, h); g.strokeStyle = line; g.lineWidth = 1.5; g.strokeRect(a, b, w, h);
+  const cx = a + w/2, cy = b + h/2, d = 0.7*s; g.strokeStyle = '#120e08'; g.lineWidth = 3; g.beginPath();
+  if(door === '+x'){ g.moveTo(a + w, cy - d); g.lineTo(a + w, cy + d); } else if(door === '-x'){ g.moveTo(a, cy - d); g.lineTo(a, cy + d); } else if(door === '-z'){ g.moveTo(cx - d, b); g.lineTo(cx + d, b); } else { g.moveTo(cx - d, b + h); g.lineTo(cx + d, b + h); }
+  g.stroke();
+}
+function drawProp(kind, x, z, p, col){
+  const s = S.view.s, [a, b] = toS(x, z); g.fillStyle = col; g.strokeStyle = col;
+  if(kind === 'sandwall'){ const len = (p.len || 4)*s/2, ang = p.ang || 0; g.lineWidth = Math.max(2, 1.4*s); g.beginPath(); g.moveTo(a - Math.cos(ang)*len, b - Math.sin(ang)*len); g.lineTo(a + Math.cos(ang)*len, b + Math.sin(ang)*len); g.stroke(); }
+  else if(kind === 'rock'){ g.beginPath(); g.arc(a, b, Math.max(2, (p.r || 1.2)*s), 0, 6.283); g.fill(); }
+  else if(p.type === 'fence'){ const len = (p.len || 6)*s/2, ax = Math.abs(Math.sin(p.ang || 0)) > 0.7; g.lineWidth = Math.max(1.5, 0.5*s); g.setLineDash([4, 3]); g.beginPath(); g.moveTo(a - (ax ? 0 : len), b - (ax ? len : 0)); g.lineTo(a + (ax ? 0 : len), b + (ax ? len : 0)); g.stroke(); g.setLineDash([]); }
+  else if(isCity(p.type)){ const [w, , d] = citySize(p); g.globalAlpha = p.type === 'silnice' ? 0.45 : 0.75; g.fillRect(a - w*s/2, b - d*s/2, w*s, d*s); g.globalAlpha = 1; }
+  else if(p.type === 'tent' || p.type === 'bunker' || p.type === 'truck'){ const ax = p.type === 'tent' && Math.abs(Math.sin(p.ang || 0)) > 0.7, [w, d] = p.type === 'tent' ? (ax ? [5, 8] : [8, 5]) : p.type === 'bunker' ? [7, 5] : [6.9, 2.5]; g.globalAlpha = 0.7; g.fillRect(a - w*s/2, b - d*s/2, w*s, d*s); g.globalAlpha = 1; }
+  else if(p.type === 'target' || kind === 'target'){ const r = Math.max(2.5, 0.4*s); g.lineWidth = 1.5; g.beginPath(); g.arc(a, b, r, 0, 6.283); g.stroke(); g.beginPath(); g.arc(a, b, r*0.3, 0, 6.283); g.fill(); }
+  else if(p.type === 'range'){ const ang = p.ang || 0, L = 200*s; g.lineWidth = 1.5; g.setLineDash([8, 6]); g.beginPath(); g.moveTo(a, b); g.lineTo(a + Math.cos(ang)*L, b + Math.sin(ang)*L); g.stroke(); g.setLineDash([]); g.beginPath(); g.arc(a, b, Math.max(4, 1.2*s), 0, 6.283); g.fill(); }
+  else if(kind === 'crate'){ const r = Math.max(2, 0.55*s); g.fillRect(a - r, b - r, r*2, r*2); }
+  else if(kind === 'haystack' || kind === 'well' || kind === 'drum'){ const r = Math.max(2, (kind === 'haystack' ? 1.3 : kind === 'well' ? 0.9 : 0.35)*s); g.beginPath(); g.arc(a, b, r, 0, 6.283); kind === 'well' ? (g.lineWidth = 2, g.stroke()) : g.fill(); }
+  else if(p.w && p.d){ g.globalAlpha = 0.5; g.fillRect(a - p.w*s/2, b - p.d*s/2, p.w*s, p.d*s); g.globalAlpha = 1; }
+  else if(p.r){ g.globalAlpha = 0.5; g.beginPath(); g.arc(a, b, p.r*s, 0, 6.283); g.fill(); g.globalAlpha = 1; }
+}
+function drawMission(faint){
+  const M = S.mission, s = S.view.s; g.globalAlpha = faint ? 0.35 : 1;
+  // spouštěče
+  M.triggers.forEach((t, i)=>{ const [a, b] = toS(t.x, t.z), on = S.sel?.kind === 'trigger' && S.sel.i === i; g.strokeStyle = on ? '#fff' : '#f0a05a'; g.fillStyle = 'rgba(240,160,90,.08)'; g.setLineDash([7, 5]); g.lineWidth = 2;
+    g.beginPath(); g.arc(a, b, t.r*s, 0, 6.283); g.fill(); g.stroke(); g.setLineDash([]); label(a, b - t.r*s - 9, '◌ ' + (t.name || 'Spouštěč ' + (i + 1)), '#f0a05a'); });
+  // cíle
+  M.objectives.forEach((o, i)=>{ if(o.x == null) return; const [a, b] = toS(o.x, o.z), on = S.sel?.kind === 'objective' && S.sel.i === i;
+    if(o.r){ g.strokeStyle = 'rgba(127,196,90,.8)'; g.lineWidth = 1.5; g.beginPath(); g.arc(a, b, o.r*s, 0, 6.283); g.stroke(); }
+    g.fillStyle = on ? '#fff' : '#7fc45a'; g.beginPath(); g.moveTo(a, b); g.lineTo(a, b - 22); g.lineTo(a + 14, b - 17); g.lineTo(a, b - 12); g.fill(); g.strokeStyle = '#120e08'; g.lineWidth = 1; g.stroke();
+    label(a + 8, b + 9, `${i + 1}. ${o.text || OBJ_T[o.type]}`, '#a9d98a'); });
+  // hlídkové trasy
+  M.units.forEach((u, i)=>{ if(!u.patrol?.length) return; g.strokeStyle = TEAM_COL[u.team]; g.setLineDash([3, 4]); g.lineWidth = 1.5; g.beginPath(); const [a, b] = toS(u.x, u.z); g.moveTo(a, b);
+    for(const p of u.patrol){ const [c, d] = toS(p[0], p[1]); g.lineTo(c, d); } g.stroke(); g.setLineDash([]);
+    g.fillStyle = TEAM_COL[u.team]; u.patrol.forEach(p=>{ const [c, d] = toS(p[0], p[1]); g.fillRect(c - 3, d - 3, 6, 6); }); });
+  // jednotky
+  M.units.forEach((u, i)=>{ const [a, b] = toS(u.x, u.z), on = S.sel?.kind === 'unit' && S.sel.i === i, r = 9;
+    g.fillStyle = on ? '#fff' : TEAM_COL[u.team]; g.strokeStyle = '#120e08'; g.lineWidth = 2; g.beginPath();
+    if(u.team === 'civ'){ g.arc(a, b, r*0.8, 0, 6.283); } else { g.moveTo(a, b - r); g.lineTo(a + r, b); g.lineTo(a, b + r); g.lineTo(a - r, b); g.closePath(); }
+    g.fill(); g.stroke(); g.fillStyle = '#120e08'; g.font = '700 10px IBM Plex Mono, monospace'; g.fillText(String(u.count || 1), a, b + 1);
+    if(u.spawn === 'trigger'){ g.strokeStyle = '#f0a05a'; g.setLineDash([2, 2]); g.beginPath(); g.arc(a, b, r + 4, 0, 6.283); g.stroke(); g.setLineDash([]); }
+    if(s > 1.2) label(a, b + 18, u.name || u.id, TEAM_COL[u.team]); });
+  // předměty
+  M.items.forEach((it, i)=>{ const [a, b] = toS(it.x, it.z), on = S.sel?.kind === 'item' && S.sel.i === i; g.fillStyle = on ? '#fff' : '#d8c49a'; g.strokeStyle = '#120e08'; g.lineWidth = 2; g.fillRect(a - 6, b - 6, 12, 12); g.strokeRect(a - 6, b - 6, 12, 12); if(s > 1.2) label(a, b + 15, ITEMS[it.type] || it.type, '#d8c49a'); });
+  // hráč
+  { const p = M.player, [a, b] = toS(p.x, p.z), on = S.sel?.kind === 'player'; g.save(); g.translate(a, b); g.rotate(-(p.yaw || 0));
+    g.fillStyle = on ? '#fff' : '#ffd23a'; g.strokeStyle = '#120e08'; g.lineWidth = 2; g.beginPath(); g.moveTo(0, -14); g.lineTo(9, 9); g.lineTo(0, 4); g.lineTo(-9, 9); g.closePath(); g.fill(); g.stroke(); g.restore();
+    label(a, b + 20, 'START HRÁČE', '#ffd23a'); }
+  g.globalAlpha = 1;
+}
+function label(x, y, t, col){ g.font = '500 11px IBM Plex Mono, monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; const w = g.measureText(t).width; g.fillStyle = 'rgba(0,0,0,.62)'; g.fillRect(x - w/2 - 3, y - 8, w + 6, 16); g.fillStyle = col; g.fillText(t, x, y + 1); }
+const toolName = ()=>{ for(const [, list] of TOOLS[S.tab]) for(const t of list) if(t[0] === S.tool) return t[2]; return ''; };
+
+// ---------------------------------------------------------------- terén štětcem
+let stroke = null;
+function dab(x, z){
+  const { r, k } = S.brush, mode = S.tool, step = GRID_STEP, Hm = S.map.H;
+  const i0 = Math.floor((x - r + MAP_HALF)/step), i1 = Math.ceil((x + r + MAP_HALF)/step), j0 = Math.floor((z - r + MAP_HALF)/step), j1 = Math.ceil((z + r + MAP_HALF)/step);
+  let avg = 0, n = 0;
+  if(mode === 'smooth') for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){ if(i < 0 || j < 0 || i >= GRID_N || j >= GRID_N) continue; avg += Hm[j*GRID_N + i]; n++; }
+  avg /= n || 1;
+  for(let j=Math.max(0,j0); j<=Math.min(GRID_N-1,j1); j++) for(let i=Math.max(0,i0); i<=Math.min(GRID_N-1,i1); i++){
+    const gx = -MAP_HALF + i*step, gz = -MAP_HALF + j*step, d = Math.hypot(gx - x, gz - z); if(d > r) continue;
+    const f = 1 - (d/r)*(d/r), f2 = f*f*(3 - 2*f), kk = j*GRID_N + i, h0 = Hm[kk];
+    let dh = 0;
+    if(mode === 'raise') dh = k*f2*0.5; else if(mode === 'lower') dh = -k*f2*0.5;
+    else if(mode === 'flatten') dh = (stroke.target - h0)*Math.min(1, k*f2*0.8);
+    else if(mode === 'smooth') dh = (avg - h0)*Math.min(1, k*f2*0.6);
+    Hm[kk] += dh; S.D[kk] += dh;
+  }
+  if(S.v3) V3?.terrainDirty(x, z, r); else if(!staticStale) shade(x - r - 3 + MAP_HALF, z - r - 3 + MAP_HALF, x + r + 3 + MAP_HALF, z + r + 3 + MAP_HALF);
+}
+
+// ---------------------------------------------------------------- myš
+let hover = null, drag = null, pan = null, spaceDown = false;
+view.addEventListener('contextmenu', e=>e.preventDefault());
+// Nástroje pracují se světovými souřadnicemi x, z – 2D plátno je dodá z pozice myši, 3D pohled z místa, kam míří kurzor na terénu.
+// pre = to, co 3D pohled našel pod kurzorem na obrazovce (značka jednotky, cíle…); undefined = hledat podle x, z
+function downAt(x, z, pre){
+  if(PLUS?.pick(x, z)) return;
+  const t = S.tool;
+  if(S.tab === 'map'){
+    if(TERRAIN.has(t)){ push(); stroke = { target:S.map.height(x, z), last:[x, z] }; dab(x, z); draw(); return; }
+    if(t === 'clear'){ push(); S.edits.clear.push([+x.toFixed(1), +z.toFixed(1), S.clearR]); stroke = { last:[x, z] }; draw(); return; }
+    if(ADD.has(t)){ push(); const a = { type:t, x:+x.toFixed(1), z:+z.toFixed(1) };
+      if(t === 'hut'){ a.w = 6; a.d = 5; a.door = '+z'; } else if(t === 'rock'){ a.r = 1.4; a.h = 1.6; } else if(t === 'sandwall'){ a.len = 4; a.ang = 0; } else if(t === 'fence'){ a.len = 6; a.ang = 0; } else if(t === 'range'){ a.ang = 0; a.lanes = 3; } else if(ADD_ANG.has(t)) a.ang = 0;
+      S.edits.add.push(a); S.sel = { kind:'add', i:S.edits.add.length - 1, o:a }; changed(false); return; }
+  } else {
+    const M = S.mission;
+    if(t === 'player'){ push(); Object.assign(M.player, { x:+x.toFixed(1), z:+z.toFixed(1) }); S.sel = { kind:'player', o:M.player }; changed(false); return; }
+    if(t.startsWith('unit-')){ push(); const team = t.slice(5), u = { id:nextId('u', M.units), name:'', team, x:+x.toFixed(1), z:+z.toFixed(1), count:team === 'civ' ? 1 : 3, behavior:team === 'civ' ? 'civ' : 'guard', cls:'rifle', spawn:'start', patrol:[] };
+      M.units.push(u); S.sel = { kind:'unit', i:M.units.length - 1, o:u }; changed(false); return; }
+    if(t === 'item'){ push(); const it = { id:nextId('i', M.items), type:'ammo', x:+x.toFixed(1), z:+z.toFixed(1) }; M.items.push(it); S.sel = { kind:'item', i:M.items.length - 1, o:it }; changed(false); return; }
+    if(t === 'objective'){ push(); const o = { id:nextId('o', M.objectives), type:'reach', text:'Dojdi na místo', x:+x.toFixed(1), z:+z.toFixed(1), r:8, shown:M.objectives.length === 0 }; M.objectives.push(o); S.sel = { kind:'objective', i:M.objectives.length - 1, o }; changed(false); return; }
+    if(t === 'trigger'){ push(); const tr = { id:nextId('t', M.triggers), name:'', x:+x.toFixed(1), z:+z.toFixed(1), r:12, who:'player', once:true, actions:[{ do:'msg', text:'' }] }; M.triggers.push(tr); S.sel = { kind:'trigger', i:M.triggers.length - 1, o:tr }; changed(false); return; }
+    if(t === 'patrol'){ const u = S.sel?.kind === 'unit' || S.sel?.kind === 'patrol' ? S.sel.o : null;
+      if(!u){ note('Nejdřív vyber jednotku (nástroj Vybrat), pak klikáním přidávej body trasy.', 'err'); return; }
+      push(); (u.patrol ||= []).push([+x.toFixed(1), +z.toFixed(1)]); if(u.behavior === 'guard') u.behavior = 'patrol'; changed(false); return; }
+  }
+  if(t === 'delete'){ const p = pre !== undefined && pre ? pre : pick(x, z); if(p){ S.sel = p; del(); } return; }
+  // vybrat a táhnout
+  const p = pre !== undefined && pre ? pre : pick(x, z); S.sel = p; side(); draw();
+  if(p && p.kind !== 'hut' && p.kind !== 'rock'){ push(); drag = { p, dx:x - (p.kind === 'patrol' ? p.o.patrol[p.pi][0] : p.o.x), dz:z - (p.kind === 'patrol' ? p.o.patrol[p.pi][1] : p.o.z), moved:false }; }
+}
+function moveAt(x, z){
+  if(!S.map) return;
+  hover = [x, z];
+  $('pos').textContent = `x ${x.toFixed(1)} · z ${z.toFixed(1)}`; $('hgt').textContent = Math.abs(x) <= MAP_HALF && Math.abs(z) <= MAP_HALF ? `${S.map.height(x, z).toFixed(2)} m` : '–';
+  if(stroke && TERRAIN.has(S.tool)){ if(Math.hypot(x - stroke.last[0], z - stroke.last[1]) > S.brush.r*0.2){ stroke.last = [x, z]; dab(x, z); } draw(); return; }
+  if(stroke && S.tool === 'clear'){ if(Math.hypot(x - stroke.last[0], z - stroke.last[1]) > S.clearR*0.6){ stroke.last = [x, z]; S.edits.clear.push([+x.toFixed(1), +z.toFixed(1), S.clearR]); } draw(); return; }
+  if(drag){ const nx = +(x - drag.dx).toFixed(1), nz = +(z - drag.dz).toFixed(1), p = drag.p; drag.moved = true;
+    if(p.kind === 'pos'){ S.edits.pos[p.k] = [nx, nz]; p.o.x = nx; p.o.z = nz; }
+    else if(p.kind === 'patrol') p.o.patrol[p.pi] = [nx, nz];
+    else { p.o.x = nx; p.o.z = nz; }
+    draw(); return; }
+  if(TERRAIN.has(S.tool) || S.tool === 'clear') draw();
+}
+function upAt(){
+  if(stroke){ const cl = S.tool === 'clear'; stroke = null; autosave(); ls.set('d67ed_dirty' + LSK, true);
+    if(cl || S.v3) regenSoon(S.v3 ? 500 : 250); side(); return; }      // ve 3D se po tahu štětcem přepočítá i porost na novém terénu
+  if(drag){ const p = drag.p, moved = drag.moved; drag = null; if(!moved){ S.undo.pop(); return; }
+    changed(p.kind === 'pos' || (p.kind === 'add' && S.v3)); }
+}
+const busyNow = ()=>!$('busy').classList.contains('hidden');
+view.addEventListener('pointerdown', e=>{
+  if(!S.map || S.v3) return;
+  view.setPointerCapture(e.pointerId);
+  const r = view.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top, [x, z] = toW(sx, sy);
+  if(e.button === 2 || e.button === 1 || spaceDown){ pan = { sx, sy, cx:S.view.cx, cz:S.view.cz }; view.style.cursor = 'grabbing'; return; }
+  if(e.button !== 0) return;
+  downAt(x, z);
+});
+view.addEventListener('pointermove', e=>{
+  if(!S.map || S.v3) return;
+  const r = view.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top, [x, z] = toW(sx, sy);
+  if(pan){ S.view.cx = pan.cx - (sx - pan.sx)/S.view.s; S.view.cz = pan.cz - (sy - pan.sy)/S.view.s; draw(); return; }
+  moveAt(x, z);
+});
+view.addEventListener('pointerup', ()=>{
+  if(S.v3) return;
+  if(pan){ pan = null; view.style.cursor = ''; return; }
+  upAt();
+});
+view.addEventListener('pointerleave', ()=>{ if(S.v3) return; hover = null; draw(); });
+view.addEventListener('wheel', e=>{
+  if(S.v3) return;
+  e.preventDefault();
+  const r = view.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top, [x, z] = toW(sx, sy);
+  if(e.shiftKey && (TERRAIN.has(S.tool) || S.tool === 'clear')){ const k = e.deltaY > 0 ? 0.88 : 1.14; if(S.tool === 'clear') S.clearR = clamp(S.clearR*k, 2, 40); else S.brush.r = clamp(S.brush.r*k, 2, 60); side(); draw(); return; }
+  S.view.s = clamp(S.view.s*(e.deltaY > 0 ? 0.85 : 1.18), 0.5, 14);
+  const [x2, z2] = toW(sx, sy); S.view.cx += x - x2; S.view.cz += z - z2; draw();
+}, { passive:false });
+const nextId = (p, list)=>{ let n = 1; while(list.some(o=>o.id === p + n)) n++; return p + n; };
+
+function changed(needRegen){ autosave(); ls.set('d67ed_dirty' + LSK, true); side(); if(needRegen) regen(); else { draw(); if(S.v3 && S.tab === 'map') regenSoon(350); } }
+function del(){
+  const p = S.sel; if(!p) return;
+  push();
+  if(S.tab === 'map'){
+    if(p.kind === 'add') S.edits.add.splice(p.i, 1);
+    else if(p.kind === 'hut'){ S.edits.remove.huts.push(p.o.idx); S.sel = null; return changed(true); }
+    else if(p.kind === 'rock'){ S.edits.remove.rocks.push(p.o.idx); S.sel = null; return changed(true); }
+    else if(p.kind === 'pos'){ delete S.edits.pos[p.k]; S.sel = null; note('Bod vrácen na původní místo.'); return changed(true); }
+  } else {
+    const M = S.mission, L = { unit:M.units, item:M.items, objective:M.objectives, trigger:M.triggers }[p.kind];
+    if(p.kind === 'patrol') p.o.patrol.splice(p.pi, 1);
+    else if(L){ L.splice(p.i, 1); }
+    else { S.undo.pop(); return; }
+  }
+  S.sel = null; changed(false);
+}
+
+// ---------------------------------------------------------------- klávesy
+addEventListener('keydown', e=>{
+  if(e.target.closest('input,textarea,select')) return;
+  if(e.code === 'Space'){ spaceDown = true; e.preventDefault(); return; }
+  if((e.ctrlKey || e.metaKey) && e.code === 'KeyZ'){ e.shiftKey ? redo() : undo(); e.preventDefault(); return; }
+  if((e.ctrlKey || e.metaKey) && e.code === 'KeyY'){ redo(); e.preventDefault(); return; }
+  if((e.ctrlKey || e.metaKey) && e.code === 'KeyS'){ save(); e.preventDefault(); return; }
+  if(e.code === 'Delete' || e.code === 'Backspace'){ del(); return; }
+  if(e.code === 'Escape'){ S.sel = null; side(); draw(); return; }
+  if(e.code === 'KeyR' && S.sel){ const o = S.sel.o; push();
+    if(S.sel.kind === 'add' && o.type === 'hut'){ o.door = { '+z':'-x', '-x':'-z', '-z':'+x', '+x':'+z' }[o.door || '+z']; }
+    else if(S.sel.kind === 'add' && ADD_ANG.has(o.type)) o.ang = +(((o.ang || 0) + (o.type === 'fence' || o.type === 'tent' ? Math.PI/2 : Math.PI/8)) % (Math.PI*2)).toFixed(3);
+    else if(S.sel.kind === 'player') o.yaw = +(((o.yaw || 0) + Math.PI/4) % (Math.PI*2)).toFixed(3);
+    else { S.undo.pop(); return; }
+    changed(false); return; }
+  for(const [, list] of TOOLS[S.tab]) for(const t of list) if(t[3] && e.code === 'Key' + t[3]){ setTool(t[0]); return; }
+});
+addEventListener('keyup', e=>{ if(e.code === 'Space') spaceDown = false; });
+
+// ---------------------------------------------------------------- levý panel
+function tools(){
+  $('tools').innerHTML = TOOLS[S.tab].map(([h, list])=>`<h4>${h}</h4>` + list.map(([id, ic, name, key])=>`<button type="button" class="tool" data-tool="${id}" aria-pressed="${S.tool === id}"><i>${ic}</i><span>${name}</span><kbd>${key || ''}</kbd></button>`).join('')).join('')
+    + `<h4>Zobrazit</h4>` + [['trees', 'Stromy'], ['grid', 'Mřížka 50 m'], ['spawns', 'Nástupní body'], ['wp', 'Trasy botů'], ...(S.tab === 'map' ? [['mission', 'Otevřená mise']] : [])].map(([k, n])=>`<label class="chk"><input type="checkbox" data-layer="${k}"${S.layers[k] ? ' checked' : ''}> ${n}</label>`).join('');
+}
+$('tools').addEventListener('click', e=>{ const b = e.target.closest('[data-tool]'); if(b) setTool(b.dataset.tool); });
+$('tools').addEventListener('change', e=>{ const c = e.target.closest('[data-layer]'); if(c){ S.layers[c.dataset.layer] = c.checked; draw(); } });
+function setTool(t){ S.tool = t; tools(); side(); draw(); view.style.cursor = t === 'select' ? 'default' : 'crosshair'; }
+
+// ---------------------------------------------------------------- pravý panel
+const num = (id, v, min, max, step)=>`<input type="number" id="${id}" value="${v}" min="${min}" max="${max}" step="${step}">`;
+const sel = (id, obj, cur)=>`<select id="${id}">${Object.entries(obj).map(([k, v])=>`<option value="${k}"${k === cur ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+function side(){ $('side').innerHTML = (PLUS ? PLUS.top() : '') + (S.tab === 'map' ? sideMap() : sideMission() + (PLUS ? PLUS.sceneCard() : '')); wireSide(); PLUS?.wire(); $('fileName').textContent = S.tab === 'map' ? `public/maps/${MAP_FILE}.json` : `public/missions/${S.mission.id}.json`; }
+function toolCard(){
+  const t = S.tool;
+  if(TERRAIN.has(t)) return `<div class="card"><h3>Štětec · ${toolName()}</h3><div class="f">
+    <label>Velikost</label><input type="range" id="bR" min="2" max="60" step="1" value="${S.brush.r}"><label></label><span>${Math.round(S.brush.r)} m (Shift + kolečko)</span>
+    <label>Síla</label><input type="range" id="bK" min="0.05" max="1" step="0.05" value="${S.brush.k}"></div>
+    <p>${t === 'flatten' ? 'Srovná terén na výšku místa, kde jsi začal táhnout.' : t === 'smooth' ? 'Zahladí hrboly a ostré hrany.' : 'Táhni myší. Voda je všude, kde je terén pod nulou.'}</p></div>`;
+  if(t === 'clear') return `<div class="card"><h3>Vykácet porost</h3><div class="f"><label>Velikost</label><input type="range" id="cR" min="2" max="40" step="1" value="${S.clearR}"><label></label><span>${Math.round(S.clearR)} m</span></div><p>Odstraní stromy, keře a trávu (i jejich kolize). Mýtina pro základnu, přistávací plochu nebo palebné pole.</p></div>`;
+  if(ADD.has(t)) return `<div class="card"><h3>Přidat · ${ADD_NAME[t]}</h3><p>Klikni do mapy. Vlastnosti upravíš vpravo po výběru, <code>R</code> otáčí dveře chýše nebo pytle.</p></div>`;
+  if(t === 'delete') return `<div class="card"><h3>Smazat</h3><p>Klikni na chýši, balvan nebo přidaný objekt. Na posunutý bod: vrátí se na původní místo.</p></div>`;
+  return `<div class="card"><h3>Vybrat a posunout</h3><p>Táhni cíle A, B, C, vesnice, základnu a nástupní body (trojúhelníky). Klik na chýši nebo balvan je vybere ke smazání.</p></div>`;
+}
+function sideMap(){
+  const e = S.edits, nT = S.D.reduce((n, v)=>n + (Math.abs(v) >= 0.005 ? 1 : 0), 0), p = S.sel;
+  let selHtml = '<p>Nic není vybrané.</p>';
+  if(p?.kind === 'pos') selHtml = `<p><b style="color:var(--fg)">${esc(POS_NAME[p.k] || p.k)}</b></p><div class="f"><label>x</label>${num('pX', p.o.x.toFixed(1), -230, 230, 0.5)}<label>z</label>${num('pZ', p.o.z.toFixed(1), -230, 230, 0.5)}</div>
+    <div class="row">${e.pos[p.k] ? '<button type="button" class="btn sm" id="pReset">Vrátit na původní místo</button>' : '<span style="color:var(--dim)">původní poloha</span>'}</div>
+    ${p.k.startsWith('village') || p.k === 'firebase' ? '<p>Posun vesnice nebo základny přegeneruje okolí (chýše, srovnání terénu, stezky).</p>' : ''}`;
+  else if(p?.kind === 'add'){ const a = p.o;
+    selHtml = `<p><b style="color:var(--fg)">${ADD_NAME[a.type]}</b> · přidaná v editoru</p><div class="f"><label>x</label>${num('aX', a.x, -230, 230, 0.5)}<label>z</label>${num('aZ', a.z, -230, 230, 0.5)}
+    ${a.type === 'hut' ? `<label>Šířka</label>${num('aW', a.w || 6, 3, 14, 0.5)}<label>Hloubka</label>${num('aD', a.d || 5, 3, 14, 0.5)}<label>Dveře</label>${sel('aDoor', { '+z':'jih', '-z':'sever', '+x':'východ', '-x':'západ' }, a.door || '+z')}` : ''}
+    ${a.type === 'rock' ? `<label>Poloměr</label>${num('aR', a.r || 1.4, 0.5, 4, 0.1)}<label>Výška</label>${num('aH', a.h || 1.6, 0.5, 5, 0.1)}` : ''}
+    ${ADD_LEN.has(a.type) ? `<label>Délka</label>${num('aL', a.len || 4, 1, 12, 0.5)}` : ''}${ADD_ANG.has(a.type) ? `<label>Natočení °</label>${num('aA', Math.round((a.ang || 0)*180/Math.PI), 0, 359, 5)}` : ''}</div>${a.type === 'range' ? '<p>Střelba ve směru natočení: terče a cedule na 10, 25, 50, 100, 150 a 200 m.</p>' : ''}
+    <div class="row"><button type="button" class="btn sm" id="selDel">Smazat</button></div>`; }
+  else if(p?.kind === 'hut' || p?.kind === 'rock') selHtml = `<p><b style="color:var(--fg)">${p.kind === 'hut' ? 'Chýše' : 'Balvan'}</b> · z původní mapy</p><div class="row"><button type="button" class="btn sm" id="selDel">Odebrat z mapy</button></div>`;
+  return toolCard() + `<div class="card"><h3>Vybráno</h3>${selHtml}</div>
+  <div class="card"><h3>Úpravy mapy</h3><div class="legend">
+    <span>⇄</span><span>posunuté body: <b style="color:var(--fg)">${Object.keys(e.pos).length}</b></span>
+    <span>▲</span><span>změněný terén: <b style="color:var(--fg)">${nT}</b> bodů mřížky</span>
+    <span>⌫</span><span>vykácená místa: <b style="color:var(--fg)">${e.clear.length}</b></span>
+    <span>✕</span><span>odebrané chýše / balvany: <b style="color:var(--fg)">${e.remove.huts.length} / ${e.remove.rocks.length}</b></span>
+    <span>+</span><span>přidané objekty: <b style="color:var(--fg)">${e.add.length}</b></span></div>
+    <div class="row"><button type="button" class="btn sm" id="mRegen">Přegenerovat náhled</button><button type="button" class="btn sm" id="mReset">Původní mapa</button></div></div>
+  <div class="card"><h3>Jak se to dostane do hry</h3><p><b style="color:var(--fg)">Uložit</b> zapíše <code>public/maps/${MAP_FILE}.json</code>. Když server na téhle mapě právě běží, hned ji načte a hráčům se hra sama obnoví.</p><p>Hráči si mapu berou od serveru, soubor u sebe mít nemusí.</p></div>`;
+}
+function sideMission(){
+  const M = S.mission, p = S.sel, C = S.campaign;
+  const camp = C ? `<label>Kampaň</label><select id="mCamp"><option value="">— samostatná mise —</option>${C.acts.flatMap(a=>a.missions).map(m=>`<option value="${m.n}"${M.campaign === m.n ? ' selected' : ''}>${m.n}. ${esc(m.name)}</option>`).join('')}</select>` : '';
+  let selHtml = '<p>Nic není vybrané. Vyber nástroj vlevo a klikni do mapy.</p>';
+  if(p?.kind === 'player') selHtml = `<p><b style="color:var(--fg)">Start hráče</b></p><div class="f"><label>Strana</label>${sel('plTeam', { us:'US Army', vc:'Vietcong' }, M.player.team)}<label>Profese</label>${sel('plCls', Object.fromEntries(Object.values(CLASSES).map(c=>[c.id, c.name])), M.player.cls)}<label>Natočení</label><span><code>R</code> otočí o 45°</span></div>`;
+  else if(p?.kind === 'unit' || p?.kind === 'patrol'){ const u = p.o;
+    selHtml = `<p><b style="color:var(--fg)">Jednotka ${esc(u.id)}</b></p><div class="f"><label>Název</label><input type="text" id="uName" value="${esc(u.name)}" placeholder="třeba Hlídka u brodu">
+    <label>Strana</label>${sel('uTeam', { vc:'Vietcong', us:'US Army (spojenci)', civ:'Civilisté' }, u.team)}<label>Počet</label>${num('uCount', u.count || 1, 1, 20, 1)}
+    <label>Chování</label>${sel('uBeh', BEHAV, u.behavior)}${u.team !== 'civ' ? `<label>Profese</label>${sel('uCls', Object.fromEntries(Object.values(CLASSES).map(c=>[c.id, c.name])), u.cls)}` : ''}
+    <label>Objeví se</label>${sel('uSpawn', { start:'hned na začátku', trigger:'až ji zavolá spouštěč' }, u.spawn)}</div>
+    <p>Hlídková trasa: <b style="color:var(--fg)">${u.patrol?.length || 0}</b> bodů · nástroj <b>Hlídková trasa</b> (P) přidává body.</p>
+    <div class="row">${u.patrol?.length ? '<button type="button" class="btn sm" id="uPatClr">Smazat trasu</button>' : ''}<button type="button" class="btn sm" id="selDel">Smazat jednotku</button></div>`; }
+  else if(p?.kind === 'item'){ const it = p.o; selHtml = `<p><b style="color:var(--fg)">Předmět ${esc(it.id)}</b></p><div class="f"><label>Druh</label>${sel('iType', ITEMS, it.type)}</div><div class="row"><button type="button" class="btn sm" id="selDel">Smazat</button></div>`; }
+  else if(p?.kind === 'objective'){ const o = p.o;
+    selHtml = `<p><b style="color:var(--fg)">Cíl ${p.i + 1}</b></p><div class="f"><label>Text</label><input type="text" id="oText" value="${esc(o.text)}"><label>Druh</label>${sel('oType', OBJ_T, o.type)}
+    ${['reach', 'hold'].includes(o.type) ? `<label>Poloměr</label>${num('oR', o.r || 8, 2, 60, 1)}` : ''}
+    ${o.type === 'kill' ? `<label>Jednotka</label>${sel('oTarget', Object.fromEntries([['', '—'], ...M.units.filter(u=>u.team !== 'civ').map(u=>[u.id, `${u.id} ${u.name || ''}`])]), o.target || '')}` : ''}
+    ${['pickup', 'destroy'].includes(o.type) ? `<label>Předmět</label>${sel('oTarget', Object.fromEntries([['', '—'], ...M.items.map(i=>[i.id, `${i.id} ${ITEMS[i.type]}`])]), o.target || '')}` : ''}
+    ${['hold', 'survive'].includes(o.type) ? `<label>Sekund</label>${num('oTime', o.time || 60, 5, 1800, 5)}` : ''}
+    <label>Od začátku</label><input type="checkbox" id="oShown"${o.shown ? ' checked' : ''} style="justify-self:start;width:16px;height:16px"></div>
+    <p>Cíl, který není „od začátku“, ukáže až spouštěč.</p><div class="row"><button type="button" class="btn sm" id="selDel">Smazat cíl</button></div>`; }
+  else if(p?.kind === 'trigger'){ const t = p.o;
+    selHtml = `<p><b style="color:var(--fg)">Spouštěč ${esc(t.id)}</b></p><div class="f"><label>Název</label><input type="text" id="tName" value="${esc(t.name)}" placeholder="třeba U brodu"><label>Poloměr</label>${num('tR', t.r, 2, 120, 1)}
+    <label>Když vstoupí</label>${sel('tWho', { player:'hráč', us:'kdokoli z US', vc:'kdokoli z VC' }, t.who)}<label>Jen jednou</label><input type="checkbox" id="tOnce"${t.once ? ' checked' : ''} style="justify-self:start;width:16px;height:16px">
+    <label>Až po cíli</label>${sel('tAfter', Object.fromEntries([['', '— kdykoli —'], ...M.objectives.map((o, oi)=>[o.id, `${oi + 1}. ${o.text || OBJ_T[o.type]}`])]), t.after || '')}</div>
+    <p style="margin-top:10px"><b style="color:var(--fg)">Co se stane</b></p>
+    ${t.actions.map((a, ai)=>`<div class="act" data-ai="${ai}"><select data-f="do">${Object.entries(ACT_T).map(([k, v])=>`<option value="${k}"${k === a.do ? ' selected' : ''}>${v}</option>`).join('')}</select><button type="button" class="btn sm" data-f="rm">✕</button>
+      ${a.do === 'msg' ? `<input data-f="text" value="${esc(a.text)}" placeholder="text zprávy, třeba: Coleman: Ticho, něco slyším." style="grid-column:1/3">` : ''}
+      ${a.do === 'spawn' || a.do === 'kill' ? `<select data-f="unit" style="grid-column:1/3"><option value="">— jednotka —</option>${M.units.map(u=>`<option value="${u.id}"${u.id === a.unit ? ' selected' : ''}>${u.id} ${esc(u.name)} (${u.team})</option>`).join('')}</select>` : ''}
+      ${a.do === 'objective' ? `<select data-f="obj"><option value="">— cíl —</option>${M.objectives.map((o, oi)=>`<option value="${o.id}"${o.id === a.obj ? ' selected' : ''}>${oi + 1}. ${esc(o.text)}</option>`).join('')}</select><select data-f="state"><option value="show"${a.state !== 'done' ? ' selected' : ''}>ukázat</option><option value="done"${a.state === 'done' ? ' selected' : ''}>splněn</option></select>` : ''}
+      ${a.do === 'scene' ? `<select data-f="scene" style="grid-column:1/3"><option value="">— scéna (karta Scény dole) —</option>${(M.scenes || []).map(x=>`<option value="${x.id}"${x.id === a.scene ? ' selected' : ''}>${x.id} ${esc(x.name)}</option>`).join('')}</select>` : ''}
+      ${a.do === 'win' || a.do === 'lose' ? `<input data-f="text" value="${esc(a.text)}" placeholder="text na konci mise (nepovinné)" style="grid-column:1/3">` : ''}
+      <label style="grid-column:1/3;display:flex;gap:6px;align-items:center;font-family:var(--mono);font-size:10.5px;color:var(--muted)">ZA <input data-f="wait" type="number" min="0" max="600" step="0.5" value="${a.wait || 0}" style="width:70px"> S (0 = hned)</label>
+    </div>`).join('')}
+    <div class="row"><button type="button" class="btn sm" id="tAdd">+ Přidat akci</button><button type="button" class="btn sm" id="selDel">Smazat spouštěč</button></div>`; }
+  return `<div class="card"><h3>Mise</h3><div class="f"><label>Soubor</label><input type="text" id="mId" value="${esc(M.id)}"><label>Název</label><input type="text" id="mTitle" value="${esc(M.title)}">${camp}
+    <label>Denní doba</label>${sel('mTod', { dawn:'Ráno, mlha', day:'Den', dusk:'Soumrak', night:'Noc' }, M.tod)}<label>Počasí</label>${sel('mWeather', { clear:'Jasno', rain:'Monzun' }, M.weather)}
+    <label class="full">Úvod (briefing)</label><textarea class="full" id="mBrief" placeholder="Co hráč uslyší před misí">${esc(M.briefing)}</textarea></div></div>
+  <div class="card"><h3>Vybráno</h3>${selHtml}</div>
+  <div class="card"><h3>Cíle mise</h3>${M.objectives.length ? `<div class="list">${M.objectives.map((o, i)=>`<div class="li${p?.kind === 'objective' && p.i === i ? ' on' : ''}" data-obj="${i}"><span class="n">${i + 1}</span><b>${esc(o.text || OBJ_T[o.type])}</b><span><button type="button" class="btn sm" data-up="${i}" title="Výš">↑</button></span></div>`).join('')}</div>` : '<p>Zatím žádné. Nástroj <b>Cíl mise</b> (O).</p>'}</div>
+  <div class="card"><h3>Spouštěče</h3>${M.triggers.length ? `<div class="list">${M.triggers.map((t, i)=>`<div class="li${p?.kind === 'trigger' && p.i === i ? ' on' : ''}" data-trg="${i}"><span class="n">◌</span><b>${esc(t.name || 'Spouštěč ' + (i + 1))}</b><small>${t.actions.length} akcí</small></div>`).join('')}</div>` : '<p>Zatím žádné. Nástroj <b>Spouštěč</b> (T): zóna, a když do ní hráč vstoupí, stane se něco (zpráva, posily, cíl, konec mise).</p>'}</div>
+  <div class="card"><h3>Souhrn</h3><p>Jednotky: <b style="color:var(--fg)">${M.units.length}</b> (${M.units.reduce((n, u)=>n + (u.count || 1), 0)} vojáků a civilistů) · předměty: <b style="color:var(--fg)">${M.items.length}</b></p>
+    <p>Tlačítko <b>▶ Vyzkoušet</b> nahoře spustí misi rovnou z editoru. <b>Uložit</b> ji zapíše do složky hry.</p></div>`;
+}
+function wireSide(){
+  const on = (id, ev, f)=>{ const el = $(id); if(el) el.addEventListener(ev, f); };
+  const live = (id, f, regenAfter = false)=>on(id, 'change', e=>{ push(); f(e.target.type === 'checkbox' ? e.target.checked : e.target.value); changed(regenAfter); });
+  on('bR', 'input', e=>{ S.brush.r = +e.target.value; draw(); }); on('bR', 'change', side);
+  on('bK', 'input', e=>{ S.brush.k = +e.target.value; });
+  on('cR', 'input', e=>{ S.clearR = +e.target.value; draw(); }); on('cR', 'change', side);
+  on('selDel', 'click', del);
+  on('mRegen', 'click', regen);
+  on('mReset', 'click', ()=>{ if(!confirm('Zahodit všechny úpravy mapy a vrátit původní?')) return; push(); S.edits = emptyEdits(); S.D = new Float32Array(GRID_N*GRID_N); S.sel = null; changed(true); });
+  const p = S.sel;
+  if(p?.kind === 'pos'){ const mv = ()=>{ push(); S.edits.pos[p.k] = [+$('pX').value, +$('pZ').value]; changed(true); }; on('pX', 'change', mv); on('pZ', 'change', mv); on('pReset', 'click', del); }
+  if(p?.kind === 'add'){ const a = p.o;
+    live('aX', v=>a.x = +v); live('aZ', v=>a.z = +v); live('aW', v=>a.w = +v); live('aD', v=>a.d = +v); live('aDoor', v=>a.door = v);
+    live('aR', v=>a.r = +v); live('aH', v=>a.h = +v); live('aL', v=>a.len = +v); live('aA', v=>a.ang = +(+v*Math.PI/180).toFixed(3)); }
+  const M = S.mission;
+  live('mId', v=>M.id = String(v).toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 40) || 'mise');
+  live('mTitle', v=>M.title = v); live('mTod', v=>M.tod = v); live('mWeather', v=>M.weather = v); live('mBrief', v=>M.briefing = v);
+  live('mCamp', v=>{ M.campaign = v ? +v : null; const m = S.campaign?.acts.flatMap(a=>a.missions).find(x=>x.n === M.campaign);
+    if(m){ if(M.title === 'Nová mise' || !M.title) M.title = m.name; if(M.id === 'mise' || !M.id) M.id = 'mise' + String(m.n).padStart(2, '0'); if(!M.briefing) M.briefing = m.text; } });
+  live('plTeam', v=>M.player.team = v); live('plCls', v=>M.player.cls = v);
+  if(p?.kind === 'unit' || p?.kind === 'patrol'){ const u = p.o;
+    live('uName', v=>u.name = v); live('uTeam', v=>{ u.team = v; if(v === 'civ') u.behavior = 'civ'; else if(u.behavior === 'civ') u.behavior = 'guard'; }); live('uCount', v=>u.count = clamp(+v | 0, 1, 20));
+    live('uBeh', v=>u.behavior = v); live('uCls', v=>u.cls = v); live('uSpawn', v=>u.spawn = v); on('uPatClr', 'click', ()=>{ push(); u.patrol = []; changed(false); }); }
+  if(p?.kind === 'item') live('iType', v=>p.o.type = v);
+  if(p?.kind === 'objective'){ const o = p.o; live('oText', v=>o.text = v); live('oType', v=>{ o.type = v; if(!o.text || Object.values(OBJ_T).includes(o.text) || o.text === 'Dojdi na místo') o.text = OBJ_T[v]; });
+    live('oR', v=>o.r = +v); live('oTarget', v=>o.target = v || null); live('oTime', v=>o.time = +v); live('oShown', v=>o.shown = v); }
+  if(p?.kind === 'trigger'){ const t = p.o; live('tName', v=>t.name = v); live('tR', v=>t.r = +v); live('tWho', v=>t.who = v); live('tOnce', v=>t.once = v); live('tAfter', v=>t.after = v || null);
+    on('tAdd', 'click', ()=>{ push(); t.actions.push({ do:'msg', text:'' }); changed(false); });
+    for(const el of $('side').querySelectorAll('.act')){ const a = t.actions[+el.dataset.ai];
+      el.addEventListener('change', e=>{ const f = e.target.dataset.f; if(!f) return; push(); if(f === 'do'){ const w = a.wait; for(const k of Object.keys(a)) delete a[k]; a.do = e.target.value; if(w) a.wait = w; } else a[f] = e.target.type === 'number' ? Math.max(0, +e.target.value || 0) : e.target.value; changed(false); });
+      el.querySelector('[data-f=rm]').addEventListener('click', ()=>{ push(); t.actions.splice(+el.dataset.ai, 1); changed(false); }); } }
+  for(const el of $('side').querySelectorAll('[data-obj]')) el.addEventListener('click', e=>{ const i = +el.dataset.obj;
+    if(e.target.closest('[data-up]')){ if(i > 0){ push(); [M.objectives[i - 1], M.objectives[i]] = [M.objectives[i], M.objectives[i - 1]]; S.sel = { kind:'objective', i:i - 1, o:M.objectives[i - 1] }; changed(false); } return; }
+    S.sel = { kind:'objective', i, o:M.objectives[i] }; focusOn(M.objectives[i]); side(); draw(); });
+  for(const el of $('side').querySelectorAll('[data-trg]')) el.addEventListener('click', ()=>{ const i = +el.dataset.trg; S.sel = { kind:'trigger', i, o:M.triggers[i] }; focusOn(M.triggers[i]); side(); draw(); });
+  for(const el of $('side').querySelectorAll('input,textarea')) el.addEventListener('keydown', e=>e.stopPropagation());
+}
+function focusOn(o){ if(o && o.x != null){ S.view.cx = o.x; S.view.cz = o.z; if(S.v3) V3?.focus(o.x, o.z, o.r); } }
+
+// ---------------------------------------------------------------- 2D / 3D pohled
+// 3D: skutečný terén, porost, chýše a voda ze hry; kamera volně létá (pravé tlačítko + WASD), nástroje fungují stejně jako ve 2D
+const HOOKS = {
+  S, down:downAt, move:moveAt, up:upAt, pick:(x, z)=>pick(x, z),
+  brushWheel:dy=>{ const k = dy > 0 ? 0.88 : 1.14; if(S.tool === 'clear') S.clearR = clamp(S.clearR*k, 2, 40); else S.brush.r = clamp(S.brush.r*k, 2, 60); side(); draw(); },
+  isBrush:()=>S.tab === 'map' && (TERRAIN.has(S.tool) || S.tool === 'clear'), brushR:()=>S.tool === 'clear' ? S.clearR : S.brush.r,
+  hover:()=>hover, setHover:h=>{ hover = h; }, stroking:()=>!!stroke || !!drag, busy:busyNow,
+  posHandles:()=>posHandles(), consts:{ TEAM_COL, ITEMS, OBJ_T, ADD_NAME, POS_NAME, OBJ_RADIUS },
+};
+async function setView3(on){
+  on = !!on; ls.set('d67ed_3d', on);
+  $('b3d').textContent = on ? '2D mapa' : '3D pohled'; $('b3d').setAttribute('aria-pressed', String(on));
+  if(on && !V3){
+    $('busy').textContent = 'Stavím 3D svět…'; $('busy').classList.remove('hidden');
+    try {
+      v3Loading ||= import('./editor3d.js').then(m=>m.create3D(view, HOOKS));
+      V3 = await v3Loading;
+    } catch(err){ console.error(err); note('3D pohled se nepodařilo spustit: ' + err.message, 'err'); $('busy').classList.add('hidden'); $('busy').textContent = 'Generuji mapu…'; return setView3(false); }
+    $('busy').textContent = 'Generuji mapu…';
+  }
+  S.v3 = on; cv.classList.toggle('hidden', on); $('help3d').classList.toggle('hidden', !on); window.__ed3 = V3;
+  $('hint').textContent = on ? 'Levé tlačítko = nástroj · pravé + myš = rozhlížení · W A S D Q E = let · Ctrl+Z = zpět · Del = smazat' : 'Pravé tlačítko nebo mezerník = posun · kolečko = přiblížení · Ctrl+Z = zpět · Del = smazat';
+  if(V3){ V3.setActive(on); if(on && S.map) V3.setMap(S.map); }
+  $('busy').classList.add('hidden');
+  if(!on){ resize(); }
+  draw();
+}
+$('b3d').addEventListener('click', ()=>setView3(!S.v3));
+
+// ---------------------------------------------------------------- horní lišta
+for(const b of document.querySelectorAll('[data-tab]')) b.addEventListener('click', ()=>{
+  S.tab = b.dataset.tab; S.sel = null; S.tool = 'select';
+  for(const x of document.querySelectorAll('[data-tab]')) x.setAttribute('aria-pressed', String(x === b));
+  tools(); side(); draw(); testBtn(); PLUS?.onTab(); });
+$('bSave').addEventListener('click', save);
+// vyzkoušet misi: hra si ji vezme z rozpracované verze v prohlížeči (stačí server přes START.bat, ukládat není nutné)
+$('bTest').addEventListener('click', ()=>{
+  if(S.tab !== 'mission') return;
+  autosave();
+  if(!S.mission.objectives.length && !S.mission.triggers.some(t=>t.actions.some(a=>a.do === 'win')) && !confirm('Mise nemá žádný cíl ani spouštěč „Mise splněna“ – skončí jen tvou smrtí. Přesto spustit?')) return;
+  location.href = './?mission=draft&from=editor';
+});
+function testBtn(){ $('bTest').classList.toggle('hidden', S.tab !== 'mission'); }
+$('bDown').addEventListener('click', ()=>S.tab === 'map' ? download(MAP_FILE + '.json', editsOut()) : download(S.mission.id + '.json', S.mission));
+$('bLoad').addEventListener('click', ()=>$('fileIn').click());
+$('fileIn').addEventListener('change', async e=>{ const f = e.target.files[0]; e.target.value = ''; if(!f) return;
+  try { const o = JSON.parse(await f.text()); push();
+    if(o.kind === 'mission'){ S.mission = { ...newMission(), ...o }; S.tab = 'mission'; } else { setEdits(o); S.tab = 'map'; }
+    for(const x of document.querySelectorAll('[data-tab]')) x.setAttribute('aria-pressed', String(x.dataset.tab === S.tab));
+    S.sel = null; tools(); changed(true); note(`Načteno: ${f.name}`, 'ok'); } catch(err){ note('Soubor se nedá načíst: ' + err.message, 'err'); } });
+$('bNew').addEventListener('click', ()=>{
+  if(S.tab === 'map'){ if(!confirm('Začít znovu s původní mapou? (neuložené úpravy se ztratí)')) return; push(); S.edits = emptyEdits(); S.D = new Float32Array(GRID_N*GRID_N); S.sel = null; changed(true); return; }
+  push(); S.mission = newMission(); S.sel = null; changed(false); note('Nová mise. V panelu Mise ji můžeš přiřadit k misi z kampaně.');
+});
+$('bOpen').addEventListener('click', async ()=>{
+  if(S.tab === 'map'){ const e = await fetch(`./maps/${MAP_FILE}.json`, { cache:'no-store' }).then(r=>r.ok ? r.json() : null).catch(()=>null);
+    if(!e){ note(`Uložená mapa (public/maps/${MAP_FILE}.json) zatím neexistuje.`, 'err'); return; } push(); setEdits(e); S.sel = null; changed(true); note('Otevřena uložená mapa.', 'ok'); return; }
+  const r = await fetch('/dev/list?kind=mission', { cache:'no-store' }).then(r=>r.json()).catch(()=>null);
+  if(!r?.ok){ note('Seznam misí jde jen přes START.bat. Jinak použij Načíst soubor.', 'err'); return; }
+  if(!r.files.length){ note('Ve složce public/missions zatím žádná mise není.', 'err'); return; }
+  const name = prompt('Která mise? ' + r.files.join(', '), r.files[0]); if(!name) return;
+  const m = await fetch(`./missions/${encodeURIComponent(name)}.json`, { cache:'no-store' }).then(r=>r.ok ? r.json() : null).catch(()=>null);
+  if(!m){ note('Mise ' + name + ' nenalezena.', 'err'); return; }
+  push(); S.mission = { ...newMission(), ...m }; S.sel = null; changed(false); note('Otevřena mise ' + name, 'ok');
+});
+$('bBack').addEventListener('click', ()=>{ location.href = './'; });
+function setEdits(e){
+  S.edits = { ...emptyEdits(), ...e, remove:{ huts:[], rocks:[], ...(e.remove || {}) } }; S.D = new Float32Array(GRID_N*GRID_N);
+  for(const [i, j, dh] of (e.terrain?.d || [])) if(i >= 0 && j >= 0 && i < GRID_N && j < GRID_N) S.D[j*GRID_N + i] = dh;
+  delete S.edits.terrain;
+}
+
+PLUS = initPlus({ S, push, changed, setTool, side, note, draw, posHandles, nextId, ADD, ADD_NAME, POS_NAME, BEHAV, ITEMS, OBJ_T, ACT_T, CLASSES, GRID_N, GRID_STEP, MAP_HALF });
+// ---------------------------------------------------------------- start
+(async ()=>{
+  const params = new URLSearchParams(location.search);
+  if(params.get('tab') === 'mission'){ S.tab = 'mission'; for(const x of document.querySelectorAll('[data-tab]')) x.setAttribute('aria-pressed', String(x.dataset.tab === 'mission')); }
+  S.campaign = await fetch('./kampan/kampan.json').then(r=>r.json()).catch(()=>null);
+  const file = await fetch(`./maps/${MAP_FILE}.json`, { cache:'no-store' }).then(r=>r.ok ? r.json() : null).catch(()=>null);
+  const draft = ls.get('d67ed_dirty' + LSK, false) ? ls.get('d67ed_map' + LSK, null) : null;
+  setEdits(draft || file || {});
+  if(FLAT_MAP) document.title = MAP_FILE === 'dev' ? 'Editor · dev mapa' : 'Editor · město Phu Loc';
+  const dm = ls.get('d67ed_mission', null); if(dm) S.mission = { ...newMission(), ...dm };
+  // z menu Kampaň: „Postavit v editoru misí“ – otevře uloženou misi, nebo založí novou podle scénáře
+  const cn = +params.get('campaign');
+  if(cn && S.campaign){ const m = S.campaign.acts.flatMap(a=>a.missions).find(x=>x.n === cn), id = 'mise' + String(cn).padStart(2, '0');
+    if(m && S.mission.id !== id){ const saved = await fetch(`./missions/${id}.json`, { cache:'no-store' }).then(r=>r.ok ? r.json() : null).catch(()=>null);
+      S.mission = saved ? { ...newMission(), ...saved } : newMission({ id, title:m.name, campaign:cn, briefing:m.text }); } }
+  tools(); resize(); testBtn();
+  await regen();
+  S.view.s = Math.min(W, H)/(MAP_HALF*2)*0.95;
+  draw();
+  if(params.get('v') !== '2d' && ls.get('d67ed_3d', true)) await setView3(true);
+  if(draft) note('Pokračuješ v neuloženém konceptu mapy. Původní uloženou verzi vrátí tlačítko Otevřít.', 'ok');
+})();
+window.__ed = S;

@@ -1,0 +1,1151 @@
+// ===================================================================
+//  DELTA 67 — grafika „v2“: výšková mlha s rozptylem slunce, fyzikální
+//  obloha, voda s hloubkou, mlha nad řekou, stromy z listových karet,
+//  palmy s texturovanými listy a chýše s doškovou sedlovou střechou.
+// ===================================================================
+import * as THREE from 'three';
+import { T as TX, N as NX } from './tex.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GRID_N, GRID_STEP, MAP_HALF, WATER_Y, DIKE } from './map.js';
+
+// ---------------------------------------------------------------- atmosféra (úsvit, slunce na východě)
+export const SUN_DIR = new THREE.Vector3(0.86, 0.29, -0.3).normalize();
+export const SUN_COLOR = new THREE.Color('#ffc98a');
+export const FOG_COLOR = new THREE.Color('#bfae8c');
+export const FOG_DENSITY = 0.0062;
+export const HF = { H: 7.0, base: 0.45, amt: 1.7 };   // výšková mlha: hustší v údolí
+
+const f = n => n.toFixed(5);
+const FOG_SUN_GLSL = `vec3(${f(SUN_DIR.x)}, ${f(SUN_DIR.y)}, ${f(SUN_DIR.z)})`;
+const FOG_SUNCOL_GLSL = `vec3(${f(SUN_COLOR.r)}, ${f(SUN_COLOR.g)}, ${f(SUN_COLOR.b)})`;
+
+// sdílená GLSL funkce pro vlastní shadery (voda, mlha)
+export const FOG_FN = `
+vec3 d67Fog(vec3 col, vec3 wpos, vec3 fogCol, float dens){
+  float dist = length(wpos - cameraPosition);
+  float y0 = max(cameraPosition.y, -2.0), y1 = max(wpos.y, -2.0), dy = y1 - y0;
+  float avg = abs(dy) > 0.05 ? ${f(HF.H)} * (exp(-y0/${f(HF.H)}) - exp(-y1/${f(HF.H)})) / dy : exp(-y0/${f(HF.H)});
+  float k = 1.0 - exp(-dens * max(dist - 12.0, 0.0) * (${f(HF.base)} + ${f(HF.amt)} * avg));      // prvních 12 m bez mlhy: blízko čisté barvy
+  vec3 dir = normalize(wpos - cameraPosition);
+  float sunAmt = pow(max(dot(dir, ${FOG_SUN_GLSL}), 0.0), 8.0);
+  vec3 fc = mix(fogCol, ${FOG_SUNCOL_GLSL}, sunAmt * 0.35);
+  return mix(col, fc, clamp(k, 0.0, 1.0));
+}`;
+
+// přepis vestavěných fog chunků (platí pro všechny Lambert/Standard/Basic materiály)
+THREE.ShaderChunk.fog_pars_vertex = `#ifdef USE_FOG
+  varying float vFogDepth;
+  varying vec3 vFogWorldPos;
+#endif`;
+THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG
+  vFogDepth = - mvPosition.z;
+  vec4 d67wp = vec4( transformed, 1.0 );
+  #ifdef USE_INSTANCING
+    d67wp = instanceMatrix * d67wp;
+  #endif
+  vFogWorldPos = ( modelMatrix * d67wp ).xyz;
+#endif`;
+THREE.ShaderChunk.fog_pars_fragment = `#ifdef USE_FOG
+  uniform vec3 fogColor;
+  varying float vFogDepth;
+  varying vec3 vFogWorldPos;
+  #ifdef FOG_EXP2
+    uniform float fogDensity;
+  #else
+    uniform float fogNear;
+    uniform float fogFar;
+  #endif
+#endif`;
+THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    {
+      float y0 = max(cameraPosition.y, -2.0), y1 = max(vFogWorldPos.y, -2.0), dy = y1 - y0;
+      float avg = abs(dy) > 0.05 ? ${f(HF.H)} * (exp(-y0/${f(HF.H)}) - exp(-y1/${f(HF.H)})) / dy : exp(-y0/${f(HF.H)});
+      float fogFactor = 1.0 - exp( - fogDensity * max(vFogDepth - 12.0, 0.0) * (${f(HF.base)} + ${f(HF.amt)} * avg) );
+      vec3 fdir = normalize(vFogWorldPos - cameraPosition);
+      float fsun = pow(max(dot(fdir, ${FOG_SUN_GLSL}), 0.0), 8.0);
+      vec3 fcol = mix(fogColor, ${FOG_SUNCOL_GLSL}, fsun * 0.35);
+      gl_FragColor.rgb = mix( gl_FragColor.rgb, fcol, clamp(fogFactor, 0.0, 1.0) );
+    }
+  #else
+    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+  #endif
+#endif`;
+
+export const shared2 = { time: { value: 0 }, push: { value: new THREE.Vector3(0, 0, 0) } };      // push: x, z hráče a síla (0–1) – nízký porost se před ním rozhrne
+
+// ---------------------------------------------------------------- pomocné
+function rng(seed){ let s = seed>>>0 || 1; return ()=>{ s = (s*16807)%2147483647; return (s-1)/2147483646; }; }
+function gauss(r){ return (r()+r()+r()-1.5)*1.15; }
+function canvasTexture(w, h, draw, opts = {}){
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); draw(g, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if(opts.repeat){ t.wrapS = t.wrapT = THREE.RepeatWrapping; }
+  return t;
+}
+
+// ---------------------------------------------------------------- textury listí
+function leafPoly(g, cx, cy, L, W, ang){
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  g.beginPath();
+  const n = 12;
+  for(let i=0;i<=n;i++){ const t=i/n, x=(t-0.5)*L, y=W*0.5*Math.pow(Math.sin(Math.PI*t),0.8); const X=cx+x*ca-y*sa, Y=cy+x*sa+y*ca; i?g.lineTo(X,Y):g.moveTo(X,Y); }
+  for(let i=n;i>=0;i--){ const t=i/n, x=(t-0.5)*L, y=-W*0.5*Math.pow(Math.sin(Math.PI*t),0.8); g.lineTo(cx+x*ca-y*sa, cy+x*sa+y*ca); }
+  g.closePath();
+}
+function leafAtlas(seed, leaves, Lr, Wr, palette){
+  return canvasTexture(512, 512, (g,S)=>{
+    const r = rng(seed);
+    g.strokeStyle = '#3c2d1e'; g.lineWidth = 5; g.beginPath(); g.moveTo(S*0.5, S*0.99); g.lineTo(S*0.5, S*0.22); g.stroke();
+    for(let k=0;k<leaves;k++){
+      const t = r(), bx = S*0.5 + gauss(r)*S*0.02, by = S*(0.96 - t*0.72);
+      const ang = -Math.PI*(0.08 + r()*0.84);
+      const L = Lr[0] + r()*(Lr[1]-Lr[0]), W = Wr[0] + r()*(Wr[1]-Wr[0]);
+      let cx = bx + Math.cos(ang)*L*0.5, cy = by + Math.sin(ang)*L*0.5;
+      cx = Math.min(Math.max(cx, L*0.5+2), S-L*0.5-2); cy = Math.min(Math.max(cy, L*0.5+2), S-L*0.5-2);
+      const base = palette[Math.floor(r()*palette.length)], sh = 0.75 + r()*0.4;
+      const col = `rgb(${Math.min(255,base[0]*sh)|0},${Math.min(255,base[1]*sh)|0},${Math.min(255,base[2]*sh)|0})`;
+      g.strokeStyle = '#3a3f1e'; g.lineWidth = 2; g.beginPath(); g.moveTo(bx,by); g.lineTo(cx-Math.cos(ang)*L*0.5, cy-Math.sin(ang)*L*0.5); g.stroke();
+      leafPoly(g, cx, cy, L, W, ang); g.fillStyle = col; g.fill();
+      g.strokeStyle = `rgba(255,255,220,0.18)`; g.lineWidth = 1.2; g.beginPath();
+      g.moveTo(cx-Math.cos(ang)*L*0.46, cy-Math.sin(ang)*L*0.46); g.lineTo(cx+Math.cos(ang)*L*0.44, cy+Math.sin(ang)*L*0.44); g.stroke();
+    }
+  });
+}
+function frondAtlas(seed){
+  // u = napříč listem, v = podél (0 = u kmene, 1 = špička)
+  return canvasTexture(256, 1024, (g,W,H)=>{
+    const r = rng(seed);
+    for(let i=0;i<150;i++){
+      const t = i/150, y = H*(1-t);
+      const len = W*0.47*Math.sin(Math.PI*Math.min(1, t*1.08+0.04)) * (0.85 + r()*0.2);
+      for(const s of [-1,1]){
+        const sh = 0.8 + r()*0.35;
+        g.strokeStyle = `rgb(${(58*sh)|0},${(88*sh)|0},${(26*sh)|0})`;
+        g.lineWidth = 3 + r()*2;
+        g.beginPath(); g.moveTo(W/2, y); g.quadraticCurveTo(W/2 + s*len*0.6, y - 10, W/2 + s*len, y - 40 - r()*20); g.stroke();
+      }
+    }
+    g.strokeStyle = '#6a5a2a'; g.lineWidth = 6; g.beginPath(); g.moveTo(W/2, H); g.lineTo(W/2, 0); g.stroke();
+  });
+}
+function fernAtlas(seed){
+  return canvasTexture(256, 512, (g,W,H)=>{
+    const r = rng(seed);
+    g.strokeStyle = '#4a5a22'; g.lineWidth = 4; g.beginPath(); g.moveTo(W/2,H); g.quadraticCurveTo(W*0.55, H*0.5, W*0.48, 6); g.stroke();
+    for(let i=0;i<46;i++){
+      const t=i/46, y=H*(1-t)-4, len = W*0.45*Math.sin(Math.PI*Math.min(1,t*1.05+0.05));
+      for(const s of [-1,1]){
+        const sh = 0.8+r()*0.35; g.fillStyle = `rgb(${(48*sh)|0},${(84*sh)|0},${(24*sh)|0})`;
+        leafPoly(g, W/2 + s*len*0.5, y - 6, len, 13, s>0 ? -0.35 : Math.PI+0.35);
+        g.fill();
+      }
+    }
+  });
+}
+function barkTex(){
+  return canvasTexture(256, 512, (g,W,H)=>{
+    const r = rng(41); g.fillStyle = '#4a3a2a'; g.fillRect(0,0,W,H);
+    for(let k=0;k<900;k++){ const x=r()*W, y=r()*H, l=20+r()*80; g.strokeStyle=`rgba(${(30+r()*60)|0},${(24+r()*45)|0},${(16+r()*30)|0},0.55)`; g.lineWidth=1+r()*3; g.beginPath(); g.moveTo(x,y); g.lineTo(x+gauss(r)*3,y+l); g.stroke(); }
+  }, {repeat:true});
+}
+function palmBarkTex(){
+  return canvasTexture(256, 256, (g,W,H)=>{
+    const r = rng(43); g.fillStyle = '#6b5a42'; g.fillRect(0,0,W,H);
+    for(let y=0;y<H;y+=16){ g.fillStyle=`rgba(40,30,20,${0.35+r()*0.25})`; g.fillRect(0,y,W,3+r()*3); g.fillStyle=`rgba(150,130,100,0.15)`; g.fillRect(0,y+5,W,2); }
+    for(let k=0;k<400;k++){ g.fillStyle=`rgba(${(70+r()*50)|0},${(60+r()*40)|0},${(40+r()*30)|0},0.4)`; g.fillRect(r()*W,r()*H,2+r()*6,1+r()*2); }
+  }, {repeat:true});
+}
+export function bambooTex(){
+  return canvasTexture(512, 512, (g,S)=>{
+    const r = rng(11); g.fillStyle='#6e5634'; g.fillRect(0,0,S,S);
+    const cell = 32;
+    for(let y=0;y<S;y+=cell) for(let x=0;x<S;x+=cell){
+      const hor = ((x/cell + y/cell) % 2) === 0, bb = 0.82 + r()*0.24;
+      for(let k=0;k<4;k++){
+        const kk = (0.85 + r()*0.15)*bb;
+        g.fillStyle = `rgb(${(168*kk)|0},${(134*kk)|0},${(82*kk)|0})`;
+        if(hor) g.fillRect(x+1, y+k*8+1, cell-2, 6); else g.fillRect(x+k*8+1, y+1, 6, cell-2);
+      }
+    }
+    const grd = g.createLinearGradient(0,0,0,S); grd.addColorStop(0,'rgba(0,0,0,0)'); grd.addColorStop(1,'rgba(40,28,12,0.35)'); g.fillStyle=grd; g.fillRect(0,0,S,S);
+  }, {repeat:true});
+}
+export function thatchTex(){
+  return canvasTexture(512, 512, (g,S)=>{
+    const r = rng(13); g.fillStyle='#4a3a20'; g.fillRect(0,0,S,S);
+    for(let k=0;k<6000;k++){
+      const x=r()*S, y=r()*S, L=20+r()*55;
+      g.strokeStyle=`rgb(${(95+r()*75)|0},${(72+r()*55)|0},${(34+r()*36)|0})`; g.lineWidth=1+r()*1.8;
+      g.beginPath(); g.moveTo(x,y); g.lineTo(x+gauss(r)*2.5, y+L); g.stroke();
+    }
+    for(let y=0;y<S;y+=48){ g.fillStyle='rgba(30,20,8,0.45)'; g.fillRect(0,y,S,4); }
+  }, {repeat:true});
+}
+
+// ---------------------------------------------------------------- materiál listí (alpha test + vítr + prosvítání)
+// v51: zmenšení do ztracena podle vzdálenosti (drobný porost se v dálce nekreslí – u hranice se plynule zmenší, ať „neskáče“)
+// uFade = (začátek, konec) v metrech od kamery; NO_FADE = nikdy. Hodnoty nastavuje ořez vegetace (createVegCull) podle kvality.
+const NO_FADE = { value:new THREE.Vector2(1e8, 2e8) };
+export const VEG_FADE = { near:{ value:new THREE.Vector2(70, 90) }, mid:{ value:new THREE.Vector2(125, 155) } };
+const FADE_GLSL = `
+      #ifdef USE_INSTANCING
+      { vec3 d67io = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
+        float d67fk = clamp((uFade.y - distance(d67io.xz, cameraPosition.xz)) / max(uFade.y - uFade.x, 0.001), 0.0, 1.0);
+        transformed *= d67fk; }
+      #endif`;
+// obyčejný materiál (kámen, kůra) s fade – pro drobné věci, které sdílí materiál s velkými
+function withFade(mat, fade){
+  const m = mat.clone(); const ob = mat.onBeforeCompile;
+  m.onBeforeCompile = (sh, r)=>{ if(ob && ob !== THREE.Material.prototype.onBeforeCompile) ob(sh, r); sh.uniforms.uFade = fade;
+    sh.vertexShader = 'uniform vec2 uFade;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>' + FADE_GLSL); };
+  m.customProgramCacheKey = ()=>'d67fade|' + (ob ? ob.toString() : '');
+  return m;
+}
+function foliageMat(map, { sway = 0.02, base = 2.0, backlight = 0.55, alphaTest = 0.42, side = THREE.DoubleSide, fade = NO_FADE } = {}){
+  const m = new THREE.MeshLambertMaterial({ map, alphaTest, side });
+  // three.js sdílí program podle textu onBeforeCompile – bez vlastního klíče by všechny listy měly vítr podle prvního zkompilovaného
+  m.customProgramCacheKey = ()=>`fol|${sway}|${base}|${backlight}`;
+  m.userData.fol = { sway, base, backlight };      // pro export (náhled v Godotu)
+  m.onBeforeCompile = (sh)=>{
+    sh.uniforms.uTime = shared2.time; sh.uniforms.uFade = fade; sh.uniforms.uPush = shared2.push;
+    /* v62 (hlášení): nízký porost (tráva, kapradí, taro, rýže, banánovník) se rozhrne před hráčem, který jím prochází */
+    const pushGlsl = base < 1.5 ? `
+      #ifdef USE_INSTANCING
+      { vec3 d67w = (modelMatrix * instanceMatrix * vec4(position, 1.0)).xyz; vec2 d67d = d67w.xz - uPush.xy; float d67l = length(d67d);
+        float d67k = smoothstep(1.2, 0.25, d67l) * min(hgt, 1.3) * (0.35 + 0.65*uPush.z);
+        if(d67k > 0.0005){ vec2 d67o = d67d / max(d67l, 0.05) * d67k * (0.34 + 0.09*uPush.z*sin(uTime*13.0 + ph + position.y*3.0));
+          mat3 d67m = mat3(instanceMatrix); transformed += (vec3(d67o.x, -d67k*0.2, d67o.y) * d67m) / max(dot(d67m[0], d67m[0]), 0.0001); } }
+      #endif` : '';
+    sh.vertexShader = 'uniform float uTime;\nuniform vec2 uFade;\nuniform vec3 uPush;\n' + sh.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      #ifdef USE_INSTANCING
+        float ph = instanceMatrix[3].x*0.21 + instanceMatrix[3].z*0.17;
+      #else
+        float ph = 0.0;
+      #endif
+      float hgt = max(position.y - ${base.toFixed(2)}, 0.0);
+      float sw = sin(uTime*1.4 + ph) * 0.6 + sin(uTime*2.7 + ph*1.7 + position.x) * 0.3;
+      transformed.x += sw * hgt * ${sway.toFixed(4)};
+      transformed.z += cos(uTime*1.1 + ph + position.z) * hgt * ${(sway*0.7).toFixed(4)};
+      ${pushGlsl}
+      ${FADE_GLSL}
+    `);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `
+      #include <lights_fragment_end>
+      #if NUM_DIR_LIGHTS > 0
+        float bl = pow(max(dot(-geometryViewDir, directionalLights[0].direction), 0.0), 3.0);
+        reflectedLight.directDiffuse += diffuseColor.rgb * directionalLights[0].color * bl * ${backlight.toFixed(2)};
+      #endif
+    `);
+  };
+  return m;
+}
+
+// ---------------------------------------------------------------- geometrie
+function toNonIndexed(g){ return g.index ? g.toNonIndexed() : g; }
+function cylinderBetween(a, b, r0, r1, seg = 7){
+  const dir = new THREE.Vector3().subVectors(b, a), len = dir.length();
+  const g = new THREE.CylinderGeometry(r1, r0, len, seg, 1, true);
+  g.translate(0, len/2, 0);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0), dir.normalize()));
+  g.translate(a.x, a.y, a.z);
+  const uv = g.attributes.uv; for(let i=0;i<uv.count;i++) uv.setY(i, uv.getY(i)*len/2);
+  return toNonIndexed(g);
+}
+function cardGeo(cards){   // cards: [{p, side, up, size, n}]
+  const pos=[], nor=[], uv=[];
+  for(const c of cards){
+    const s = c.size/2;
+    const p0 = c.p.clone().addScaledVector(c.side,-s).addScaledVector(c.up,-s);
+    const p1 = c.p.clone().addScaledVector(c.side, s).addScaledVector(c.up,-s);
+    const p2 = c.p.clone().addScaledVector(c.side, s).addScaledVector(c.up, s);
+    const p3 = c.p.clone().addScaledVector(c.side,-s).addScaledVector(c.up, s);
+    for(const [p,u,v] of [[p0,0,0],[p1,1,0],[p2,1,1],[p0,0,0],[p2,1,1],[p3,0,1]]){ pos.push(p.x,p.y,p.z); nor.push(c.n.x,c.n.y,c.n.z); uv.push(u,v); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor,3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv,2));
+  return g;
+}
+function canopyCards(r, centers, canopyC, perCluster, sizeR, spread, keep = 1, grow = 1){      // keep/grow: LOD – jen každá keep-tá karta, zvětšená
+  const cards = [], tmp = new THREE.Vector3();
+  for(const cc of centers){
+    for(let i=0;i<perCluster;i++){
+      const p = cc.clone().add(new THREE.Vector3(gauss(r)*spread, gauss(r)*spread*0.55, gauss(r)*spread));
+      const out = tmp.subVectors(p, canopyC); out.y *= 0.6; const o = out.lengthSq() > 0.01 ? out.clone().normalize() : new THREE.Vector3(1,0,0);
+      const n = o.clone().add(new THREE.Vector3(gauss(r)*0.7, 0.4 + r()*0.8, gauss(r)*0.7)).normalize();
+      let up = new THREE.Vector3(0,1,0).addScaledVector(n, -n.y); if(up.lengthSq() < 0.01) up.set(1,0,0); up.normalize();
+      const side = new THREE.Vector3().crossVectors(up, n).normalize();
+      const shadeN = p.clone().sub(canopyC).add(new THREE.Vector3(0, 1.2, 0)).normalize();
+      const size = sizeR[0] + r()*(sizeR[1]-sizeR[0]);
+      if(i % keep === 0) cards.push({ p, side, up, size:size*grow, n: shadeN });
+    }
+  }
+  return cardGeo(cards);
+}
+function broadTreeGeo(seed, giant = false, lod = 0){      // lod 1 = zjednodušený do dálky (stejný tvar, míň trojúhelníků)
+  const r = rng(seed);
+  const H = giant ? 21 + r()*4 : 7 + r()*4, crown = giant ? 7.5 : 4.2 + r()*1.2;
+  const bark = [];
+  const top = new THREE.Vector3(gauss(r)*0.4, H*0.72, gauss(r)*0.4);
+  bark.push(cylinderBetween(new THREE.Vector3(0,-0.4,0), top, giant ? 0.85 : 0.38, giant ? 0.45 : 0.22, lod ? 5 : 9));
+  if(giant) for(let k=0;k<4;k++){ const a=k/4*Math.PI*2+r(); bark.push(cylinderBetween(new THREE.Vector3(Math.cos(a)*1.8,-0.3,Math.sin(a)*1.8), new THREE.Vector3(Math.cos(a)*0.3,2.6,Math.sin(a)*0.3), 0.2, 0.32, lod ? 3 : 5)); }
+  const centers = [];
+  const nb = giant ? 7 : 5;
+  for(let b=0;b<nb;b++){
+    const a = b/nb*Math.PI*2 + gauss(r)*0.4;
+    const from = top.clone().add(new THREE.Vector3(0, -r()*H*0.15, 0));
+    const end = top.clone().add(new THREE.Vector3(Math.cos(a)*crown*0.75, 0.8 + r()*crown*0.35, Math.sin(a)*crown*0.75));
+    bark.push(cylinderBetween(from, end, giant ? 0.28 : 0.14, 0.05, lod ? 3 : 6));
+    centers.push(end, end.clone().lerp(from, 0.45).add(new THREE.Vector3(0, 0.6, 0)));
+  }
+  centers.push(top.clone().add(new THREE.Vector3(0, crown*0.45, 0)));
+  const canopyC = top.clone().add(new THREE.Vector3(0, crown*0.25, 0));
+  const leaves = canopyCards(r, centers, canopyC, giant ? 26 : 16, giant ? [2.4, 3.6] : [1.5, 2.4], giant ? 2.6 : 1.5, lod ? 3 : 1, lod ? 1.55 : 1);
+  const barkG = mergeGeometries(bark);
+  return mergeGeometries([barkG, leaves], true);
+}
+function palmGeo2(seed, lod = 0){      // lod 1 = do dálky: hrubší kmen a listy, bez kokosů (náhodná čísla se berou stejně → stejný tvar)
+  const r = rng(seed);
+  const H = 8.5 + r()*3, lean = 0.6 + r()*1.6, wob = gauss(r)*0.25;
+  // kmen – zakřivený, rozšířená pata
+  const seg = lod ? 5 : 10, rings = lod ? 7 : 24, pos=[], uv=[], idx=[];
+  const C = t => new THREE.Vector3(lean*t*t, H*t, wob*Math.sin(t*Math.PI));
+  for(let i=0;i<=rings;i++){
+    const t=i/rings, c = C(t), rad = (0.19-0.055*t) + 0.16*Math.exp(-t*16) + 0.012*Math.sin(t*90);
+    for(let s=0;s<=seg;s++){ const a=s/seg*Math.PI*2; pos.push(c.x+Math.cos(a)*rad, c.y-0.3, c.z+Math.sin(a)*rad); uv.push(s/seg, t*H/1.6); }
+  }
+  for(let i=0;i<rings;i++) for(let s=0;s<seg;s++){ const a=i*(seg+1)+s, b=a+1, c=a+seg+1, d=c+1; idx.push(a,c,b, b,c,d); }
+  let trunk = new THREE.BufferGeometry(); trunk.setAttribute('position', new THREE.Float32BufferAttribute(pos,3)); trunk.setAttribute('uv', new THREE.Float32BufferAttribute(uv,2)); trunk.setIndex(idx); trunk.computeVertexNormals(); trunk = trunk.toNonIndexed();
+  const crown = C(1).add(new THREE.Vector3(0,-0.3,0));
+  // hlava koruny (báze listů) + kokosy
+  const extra = [];
+  const head = new THREE.SphereGeometry(0.3, lod ? 5 : 10, lod ? 4 : 7); head.scale(1, 1.3, 1); head.translate(crown.x, crown.y - 0.05, crown.z); extra.push(head.toNonIndexed());
+  for(let k=0;k<6;k++){ if(lod){ r(); r(); r(); continue; } const a = k/6*Math.PI*2 + r(); const nut = new THREE.SphereGeometry(0.12 + r()*0.03, 8, 6); nut.scale(1,1.1,1); nut.translate(crown.x + Math.cos(a)*0.3, crown.y - 0.32 - r()*0.12, crown.z + Math.sin(a)*0.3); extra.push(nut.toNonIndexed()); }
+  for(const g of extra){ const u = g.attributes.uv; for(let i=0;i<u.count;i++) u.setXY(i, u.getX(i)*0.5, u.getY(i)*0.4); }
+  trunk = mergeGeometries([trunk, ...extra]);
+  // listy – tři patra (mladé vzhůru, střední, staré svěšené)
+  const P=[], Nn=[], U=[];
+  const nf = 16;
+  for(let k=0;k<nf;k++){
+    const tier = k % 3;
+    const ang = k/nf*Math.PI*2*2.0 + gauss(r)*0.2;           // dvojitá spirála
+    const dir = new THREE.Vector3(Math.cos(ang), 0, Math.sin(ang)), side = new THREE.Vector3(-dir.z, 0, dir.x);
+    const L = (tier===0 ? 3.0 : 3.8) + r()*1.3;
+    const up = tier===0 ? 1.2 + r()*0.4 : tier===1 ? 0.45 + r()*0.4 : -0.1 + r()*0.3;
+    const droop = tier===0 ? 1.0 + r()*0.5 : tier===1 ? 2.0 + r()*0.6 : 2.8 + r()*0.8;
+    const steps = lod ? 4 : 11, Wd = 1.35 + r()*0.35;
+    const rows = [];
+    for(let s=0;s<=steps;s++){
+      const t = s/steps;
+      const c = crown.clone().addScaledVector(dir, L*t*(1 - 0.18*t*(tier===2?1:0)));
+      c.y += up*L*0.42*t - droop*t*t;
+      const w = Wd*0.5*Math.min(1, 0.25 + t*3.0);             // u báze užší
+      const fold = 0.38*w*(1 - t*0.3);                         // V profil – lístky visí dolů
+      const tw = Math.sin(t*2.5)*0.12;                         // zkroucení
+      const sd = side.clone().applyAxisAngle(dir, tw);
+      rows.push([c.clone().addScaledVector(sd,-w).add(new THREE.Vector3(0,-fold,0)), c.clone(), c.clone().addScaledVector(sd,w).add(new THREE.Vector3(0,-fold,0)), t]);
+    }
+    for(let s=0;s<steps;s++){
+      const [l0,c0,r0,t0] = rows[s], [l1,c1,r1,t1] = rows[s+1];
+      const quads = [[l0,c0,c1,l1,0,0.5],[c0,r0,r1,c1,0.5,1]];
+      for(const [a,b,c,d,u0,u1] of quads){
+        const n = new THREE.Vector3().crossVectors(new THREE.Vector3().subVectors(b,a), new THREE.Vector3().subVectors(d,a)).normalize();
+        if(n.y < 0) n.negate();
+        for(const [p,u,v] of [[a,u0,t0],[b,u1,t0],[c,u1,t1],[a,u0,t0],[c,u1,t1],[d,u0,t1]]){ P.push(p.x,p.y,p.z); Nn.push(n.x*0.6, 0.8, n.z*0.6); U.push(u,v); }
+      }
+    }
+  }
+  const fronds = new THREE.BufferGeometry();
+  fronds.setAttribute('position', new THREE.Float32BufferAttribute(P,3));
+  fronds.setAttribute('normal', new THREE.Float32BufferAttribute(Nn,3));
+  fronds.setAttribute('uv', new THREE.Float32BufferAttribute(U,2));
+  return mergeGeometries([trunk, fronds], true);
+}
+function fernGeo(seed){
+  const r = rng(seed), cards = [];
+  const P=[], N=[], U=[];
+  for(let k=0;k<9;k++){
+    const a = k/9*Math.PI*2 + gauss(r)*0.2, tilt = 0.55 + r()*0.4, L = 0.9 + r()*0.5, W = 0.45;
+    const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), side = new THREE.Vector3(-dir.z,0,dir.x);
+    const steps = 4, rows = [];
+    for(let s=0;s<=steps;s++){ const t=s/steps; const c = dir.clone().multiplyScalar(L*t*Math.cos(tilt)); c.y = 0.05 + L*t*Math.sin(tilt) - 0.5*L*t*t; rows.push([c.clone().addScaledVector(side,-W/2), c.clone().addScaledVector(side,W/2), t]); }
+    for(let s=0;s<steps;s++){ const [a0,b0,t0]=rows[s], [a1,b1,t1]=rows[s+1];
+      for(const [p,u,v] of [[a0,0,t0],[b0,1,t0],[b1,1,t1],[a0,0,t0],[b1,1,t1],[a1,0,t1]]){ P.push(p.x,p.y,p.z); N.push(0,1,0); U.push(u,v); } }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P,3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N,3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U,2));
+  return g;
+}
+
+// ---------------------------------------------------------------- banánovník, tráva a rýže (v3)
+function leafStrip(P, N, U, base, dir, L, W, up, droop, steps = 8, fold = 0.22, twist = 0){
+  // ohnutý list z pásu čtyřúhelníků; u = napříč, v = podél
+  const side = new THREE.Vector3(-dir.z, 0, dir.x).applyAxisAngle(dir, twist), rows = [];
+  for(let s=0;s<=steps;s++){
+    const t = s/steps, c = base.clone().addScaledVector(dir, L*t*(1 - 0.15*t)); c.y += up*L*t - droop*L*t*t;
+    const w = W*0.5, f = fold*w;
+    rows.push([c.clone().addScaledVector(side,-w).add(new THREE.Vector3(0,f,0)), c.clone(), c.clone().addScaledVector(side,w).add(new THREE.Vector3(0,f,0)), t]);
+  }
+  for(let s=0;s<steps;s++){
+    const [l0,c0,r0,t0] = rows[s], [l1,c1,r1,t1] = rows[s+1];
+    for(const [a,b,c,d,u0,u1] of [[l0,c0,c1,l1,0,0.5],[c0,r0,r1,c1,0.5,1]]){
+      const n = new THREE.Vector3().crossVectors(new THREE.Vector3().subVectors(b,a), new THREE.Vector3().subVectors(d,a)).normalize(); if(n.y < 0) n.negate();
+      for(const [p,u,v] of [[a,u0,t0],[b,u1,t0],[c,u1,t1],[a,u0,t0],[c,u1,t1],[d,u0,t1]]){ P.push(p.x,p.y,p.z); N.push(n.x*0.5, 0.85, n.z*0.5); U.push(u,v); }
+    }
+  }
+}
+function bananaGeo2(seed){
+  const r = rng(seed), H = 1.9 + r()*0.9;
+  // nepravý kmen: mírně kuželovitý, lehce nakloněný
+  const lean = new THREE.Vector3(gauss(r)*0.12, H, gauss(r)*0.12);
+  let trunk = cylinderBetween(new THREE.Vector3(0,-0.2,0), lean, 0.17, 0.1, 9);
+  const P=[], N=[], U=[], n = 8 + Math.floor(r()*3);
+  for(let k=0;k<n;k++){
+    const a = k/n*Math.PI*2*1.618 + gauss(r)*0.2, young = k < 2;
+    const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+    const L = (young ? 1.5 : 2.1) + r()*0.7;
+    leafStrip(P, N, U, lean.clone().add(new THREE.Vector3(0, -0.15 - r()*0.25, 0)), dir, L, 0.5 + r()*0.16, young ? 1.5 : 0.75 + r()*0.4, young ? 0.55 : 0.95 + r()*0.45, 9, 0.25, gauss(r)*0.25);
+  }
+  const leaves = new THREE.BufferGeometry();
+  leaves.setAttribute('position', new THREE.Float32BufferAttribute(P,3)); leaves.setAttribute('normal', new THREE.Float32BufferAttribute(N,3)); leaves.setAttribute('uv', new THREE.Float32BufferAttribute(U,2));
+  return mergeGeometries([trunk, leaves], true);
+}
+function tuftGeo(seed, cards = 3, w = 0.95, h = 0.8){
+  // trs trávy: několik zkřížených karet, normály vzhůru (měkké stínování)
+  const r = rng(seed), P=[], N=[], U=[];
+  for(let k=0;k<cards;k++){
+    const a = k/cards*Math.PI + gauss(r)*0.25, ox = gauss(r)*0.12, oz = gauss(r)*0.12, hh = h*(0.85 + r()*0.3), lean = gauss(r)*0.12;
+    const dx = Math.cos(a)*w/2, dz = Math.sin(a)*w/2, lx = -Math.sin(a)*lean, lz = Math.cos(a)*lean;
+    const p0=[ox-dx,0,oz-dz], p1=[ox+dx,0,oz+dz], p2=[ox+dx+lx,hh,oz+dz+lz], p3=[ox-dx+lx,hh,oz-dz+lz];
+    for(const [p,u,v] of [[p0,0,0],[p1,1,0],[p2,1,1],[p0,0,0],[p2,1,1],[p3,0,1]]){ P.push(...p); N.push(0,1,0); U.push(u,v); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P,3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N,3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U,2));
+  return g;
+}
+function buildGroundCover(map, q, group){
+  const m4 = new THREE.Matrix4(), qu = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), s = new THREE.Vector3(), tint = new THREE.Color();
+  const hash = (x,z)=>((Math.sin(x*12.9898+z*78.233)*43758.5453)%1+1)%1;
+  // banánovníky
+  /* v62 (hlášení „nelíbí se mi kmen“): nepravý kmen banánovníku – zelené listové pochvy s podélnými žilkami, tmavé skvrny a suché hnědé pochvy odlupující se hlavně dole (dřív jednolitá zelená) */
+  const trunkTex = (()=>{ const c = document.createElement('canvas'); c.width = 256; c.height = 512; const g = c.getContext('2d'), r = rng(4242);
+    const gr = g.createLinearGradient(0, 512, 0, 0); gr.addColorStop(0, '#6e6a3a'); gr.addColorStop(0.35, '#86924c'); gr.addColorStop(1, '#9aa65a'); g.fillStyle = gr; g.fillRect(0, 0, 256, 512);
+    for(let i = 0; i < 4; i++){ const x0 = i*64 + r()*20; g.fillStyle = 'rgba(40,50,15,.35)'; g.fillRect(x0, 0, 2, 512); g.fillStyle = 'rgba(230,240,180,.12)'; g.fillRect(x0 + 3, 0, 5, 512); }      // okraje pochev
+    for(let i = 0; i < 260; i++){ const x = r()*256; g.fillStyle = `rgba(${r() < 0.5 ? '50,60,20' : '200,210,150'},${(0.05 + r()*0.1).toFixed(2)})`; g.fillRect(x, 0, 1, 512); }      // jemné podélné žilky
+    for(let i = 0; i < 26; i++){ const x = r()*256, y = r()*512, w = 4 + r()*14, h = 8 + r()*40; g.fillStyle = `rgba(${60 + r()*40|0},${35 + r()*20|0},${30 + r()*15|0},${(0.25 + r()*0.35).toFixed(2)})`; g.beginPath(); g.ellipse(x, y, w/2, h/2, 0, 0, 6.283); g.fill(); }      // tmavé skvrny
+    for(let i = 0; i < 9; i++){ const x = r()*256, w = 18 + r()*40, top = 512 - (90 + r()*260); const sg = g.createLinearGradient(0, top, 0, 512); sg.addColorStop(0, 'rgba(120,92,55,0)'); sg.addColorStop(0.15, 'rgba(120,92,55,.85)'); sg.addColorStop(1, 'rgba(92,70,40,.95)'); g.fillStyle = sg;
+      g.beginPath(); g.moveTo(x, 512); g.lineTo(x + w*0.1, top + 20); g.lineTo(x + w*0.5, top); g.lineTo(x + w*0.9, top + 25); g.lineTo(x + w, 512); g.fill();      // suchá pochva
+      g.fillStyle = 'rgba(60,42,22,.5)'; for(let k = 0; k < 6; k++) g.fillRect(x + r()*w, top + 30 + r()*(480 - top), 1, 30 + r()*60); }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.set(2, 1); t.anisotropy = 4; return t; })();
+  const mTrunk = new THREE.MeshLambertMaterial({ map:trunkTex });
+  const mBanana = foliageMat(TX('banana.webp', {clamp:true}), { sway:0.03, base:1.2, alphaTest:0.4, backlight:0.4 });
+  const bg = [bananaGeo2(901), bananaGeo2(914)], bl = map.trees.banana;
+  bg.forEach((geo, gi)=>{
+    const items = bl.filter((_,i)=>i % bg.length === gi); if(!items.length) return;
+    const im = new THREE.InstancedMesh(geo, [mTrunk, mBanana], items.length);
+    items.forEach((t,i)=>{ m4.compose(v.set(t.x, map.height(t.x,t.z)-0.1, t.z), qu.setFromEuler(e.set(0,t.r,0)), s.setScalar(t.s*1.05)); im.setMatrixAt(i,m4); const k = 0.85+hash(t.x,t.z)*0.3; tint.setRGB(k,k,k*0.92); im.setColorAt(i,tint); });
+    im.castShadow = q.shadows; im.receiveShadow = true; im.frustumCulled = false; im.userData.vt = 'banana'; group.add(im);
+  });
+  // tráva: trsy z karet (hustota podle kvality)
+  const mGrass = foliageMat(TX('grasstuft.webp', {clamp:true}), { sway:0.09, base:0.05, alphaTest:0.45, backlight:0.22, fade:VEG_FADE.near });
+  let gl = map.trees.grass; if(q.veg < 1) gl = gl.filter((_,i)=>(i*0.61803 % 1) < q.veg);
+  const tg = [tuftGeo(801), tuftGeo(815, 4, 1.1, 0.95)];
+  tg.forEach((geo, gi)=>{
+    const items = gl.filter((_,i)=>i % tg.length === gi); if(!items.length) return;
+    const im = new THREE.InstancedMesh(geo, mGrass, items.length);
+    items.forEach((t,i)=>{ const sc = t.s*(0.9+hash(t.z,t.x)*0.5); m4.compose(v.set(t.x, map.height(t.x,t.z)-0.04, t.z), qu.setFromEuler(e.set(0,t.r,0)), s.set(sc*1.15, sc, sc*1.15)); im.setMatrixAt(i,m4);
+      const k = 0.56+hash(t.x,t.z)*0.26, dry = hash(t.x*0.3,t.z*0.3) > 0.7 ? 1.1 : 1; tint.setRGB(k*0.90*dry, k*0.95, k*0.62); im.setColorAt(i,tint); });      // v23: tlumená olivová místo světle zelené
+    im.receiveShadow = true; im.frustumCulled = false; im.userData.vt = 'grass'; group.add(im);
+  });
+  // rýže v políčkách
+  const mRice = foliageMat(TX('rice.webp', {clamp:true}), { sway:0.07, base:0.05, alphaTest:0.45, backlight:0.3, fade:VEG_FADE.near });
+  const rice = [], step = q.veg < 1 ? 1.5 : 1.05;
+  for(const p of map.paddies){
+    const cw=(p.x2-p.x1)/p.cols, cd=(p.z2-p.z1)/p.rows;
+    for(let x=p.x1+1.45; x<p.x2-1.4; x+=step) for(let z=p.z1+1.45; z<p.z2-1.4; z+=step){
+      const px = x+Math.sin(x*7+z)*0.2, pz = z+Math.cos(z*5+x)*0.2;
+      if(map.surface(px, pz).y > p.level + 0.02 || map.surface(px + 0.35, pz).y > p.level + 0.02 || map.surface(px - 0.35, pz).y > p.level + 0.02 || map.surface(px, pz + 0.35).y > p.level + 0.02 || map.surface(px, pz - 0.35).y > p.level + 0.02) continue;      // v62 ne na hrázku (vlní se)
+      rice.push([px, p.level-0.03, pz]);
+    }
+  }
+  const rg = tuftGeo(830, 3, 0.9, 0.62), rm = new THREE.InstancedMesh(rg, mRice, rice.length);
+  rice.forEach(([x,y,z],i)=>{ const sc = 0.85+hash(x,z)*0.35; m4.compose(v.set(x,y,z), qu.setFromEuler(e.set(0,hash(z,x)*6.28,0)), s.set(sc,sc,sc)); rm.setMatrixAt(i,m4); const k=0.66+hash(x*2,z*2)*0.24; tint.setRGB(k*0.96,k*0.94,k*0.72); rm.setColorAt(i,tint); });
+  rm.receiveShadow = true; rm.frustumCulled = false; rm.userData.vt = 'rice'; group.add(rm);
+}
+
+// ---------------------------------------------------------------- podrost, liány, skály a klády (v15)
+function bufGeo(P, N, U){
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P,3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N,3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U,2));
+  return g;
+}
+function taroGeo(seed){
+  // širokolistá rostlina podrostu: srdčité listy na řapících
+  const r = rng(seed), P=[], N=[], U=[], n = 5 + Math.floor(r()*4);
+  for(let k=0;k<n;k++){
+    const a = k*2.4 + gauss(r)*0.3, dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), L = 0.95 + r()*0.75;
+    leafStrip(P, N, U, new THREE.Vector3(dir.x*0.05, 0, dir.z*0.05), dir, L, L*0.62, 1.15 + r()*0.5, 0.75 + r()*0.45, 4, 0.14, gauss(r)*0.3);
+  }
+  return bufGeo(P, N, U);
+}
+function saplingGeo(seed){
+  const r = rng(seed), H = 2.0 + r()*1.4, top = new THREE.Vector3(gauss(r)*0.25, H, gauss(r)*0.25);
+  const trunk = cylinderBetween(new THREE.Vector3(0,-0.2,0), top, 0.05, 0.022, 5);
+  const centers = [top.clone().add(new THREE.Vector3(0, 0.1, 0)), top.clone().add(new THREE.Vector3(gauss(r)*0.5, -0.5, gauss(r)*0.5))];
+  return mergeGeometries([trunk, canopyCards(r, centers, top, 4, [0.9, 1.4], 0.45)], true);
+}
+function bambooGeo3(seed){
+  // trs bambusu: tenká prohnutá stébla rozbíhající se do stran, nahoře převislé svazky listí
+  const r = rng(seed), culms = [], cards = [], n = 9 + Math.floor(r()*4);
+  for(let i=0;i<n;i++){
+    const a = i*2.4 + gauss(r)*0.3, r0 = 0.15 + r()*0.45, H = 6.5 + r()*4.5, out = 0.9 + r()*1.6, dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+    const pts = [0, 0.4, 0.75, 1].map(t=>new THREE.Vector3(dir.x*(r0 + out*t*t), H*t - (t > 0.75 ? (t-0.75)*H*0.25 : 0), dir.z*(r0 + out*t*t)));
+    pts[0].y = -0.3;
+    for(let k=0;k<3;k++) culms.push(cylinderBetween(pts[k], pts[k+1], 0.05 - k*0.012, 0.038 - k*0.012, 5));
+    const side = new THREE.Vector3(-dir.z, 0, dir.x);
+    for(let k=0;k<5;k++){
+      const t = 0.45 + k*0.13 + r()*0.05, p = pts[1].clone().lerp(pts[3], Math.min(1, (t-0.4)/0.6)).add(new THREE.Vector3(gauss(r)*0.35, gauss(r)*0.3, gauss(r)*0.35));
+      const up = new THREE.Vector3(dir.x*0.5, 0.75, dir.z*0.5).add(new THREE.Vector3(gauss(r)*0.25, 0, gauss(r)*0.25)).normalize();
+      const sd = side.clone().applyAxisAngle(up, gauss(r)*0.9).normalize();
+      cards.push({ p, side: sd, up, size: 1.5 + r()*1.1, n: new THREE.Vector3(dir.x*0.4, 0.9, dir.z*0.4).normalize() });
+    }
+  }
+  return mergeGeometries([mergeGeometries(culms), cardGeo(cards)], true);
+}
+function lianaGeo(seed){
+  // visící liána: jednotková délka dolů (y 0 .. -1), tři zkřížené pásy s mírným prohnutím
+  const r = rng(seed), P=[], N=[], U=[], w = 0.5;
+  for(let k=0;k<3;k++){
+    const a = k/3*Math.PI + r()*0.4, dx = Math.cos(a)*w, dz = Math.sin(a)*w, bx = gauss(r)*0.25, bz = gauss(r)*0.25, st = 4;
+    for(let i=0;i<st;i++){
+      const t0 = i/st, t1 = (i+1)/st, o0 = Math.sin(t0*Math.PI), o1 = Math.sin(t1*Math.PI);
+      const a0=[bx*o0-dx,-t0,bz*o0-dz], b0=[bx*o0+dx,-t0,bz*o0+dz], a1=[bx*o1-dx,-t1,bz*o1-dz], b1=[bx*o1+dx,-t1,bz*o1+dz];
+      for(const [p,u,v] of [[a0,0,t0],[b0,1,t0],[b1,1,t1],[a0,0,t0],[b1,1,t1],[a1,0,t1]]){ P.push(...p); N.push(0,1,0); U.push(u,v); }
+    }
+  }
+  return bufGeo(P, N, U);
+}
+function rockGeo(seed, detail = 2){
+  // balvan: zaoblený kvádr s nerovným povrchem, spodek zapuštěný v zemi; mech nahoře přes barvy vrcholů
+  const r = rng(seed), g0 = new THREE.IcosahedronGeometry(1, detail), p = g0.attributes.position;
+  const ex = 0.6 + r()*0.25, ey = 0.66 + r()*0.2, bumps = Array.from({ length:9 }, ()=>[new THREE.Vector3(gauss(r), gauss(r)*0.7, gauss(r)).normalize(), 0.1 + r()*0.17, 1.5 + r()*2]);
+  const lean = [gauss(r)*0.12, gauss(r)*0.12], col = [], v = new THREE.Vector3(), sp = (a, e)=>Math.sign(a)*Math.pow(Math.abs(a), e);
+  for(let i=0;i<p.count;i++){
+    v.fromBufferAttribute(p, i).normalize(); const d = v.clone();
+    let k = 1; for(const [bd, amp, sharp] of bumps) k += amp*Math.pow(Math.max(0, d.dot(bd)), sharp) - amp*0.35;
+    v.set(sp(d.x, ex), sp(d.y, ey), sp(d.z, ex)).multiplyScalar(k);
+    const y01 = (v.y + 1)/2; v.x += lean[0]*y01; v.z += lean[1]*y01;
+    v.x *= 1 - 0.14*y01; v.z *= 1 - 0.14*y01;                       // nahoře o něco užší
+    v.y = -0.3 + 1.3*Math.min(1, Math.max(0, y01*1.02));
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  g0.computeVertexNormals();
+  const n = g0.attributes.normal, uv = g0.attributes.uv;
+  for(let i=0;i<p.count;i+=3){
+    const nx = Math.abs(n.getX(i)+n.getX(i+1)+n.getX(i+2)), ny = Math.abs(n.getY(i)+n.getY(i+1)+n.getY(i+2)), nz = Math.abs(n.getZ(i)+n.getZ(i+1)+n.getZ(i+2));
+    for(let k=i;k<i+3;k++){
+      const x = p.getX(k), y = p.getY(k), z = p.getZ(k);
+      if(ny > nx && ny > nz) uv.setXY(k, x*0.6, z*0.6); else if(nx > nz) uv.setXY(k, z*0.6, y*0.6); else uv.setXY(k, x*0.6, y*0.6);
+      const moss = Math.min(1, Math.max(0, n.getY(k)*1.6 - 0.35 + Math.sin(x*5.1+z*3.7)*0.25)) * Math.min(1, Math.max(0, y*1.4));
+      const dark = 0.62 + 0.38*Math.min(1, Math.max(0, y + 0.35));       // u země tmavší a vlhčí
+      col.push((1.25*(1-moss) + 0.6*moss)*dark, (1.22*(1-moss) + 0.85*moss)*dark, (1.15*(1-moss) + 0.42*moss)*dark);
+    }
+  }
+  g0.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  // měkké stínování: normály zprůměrované přes shodné polohy
+  const acc = new Map(), key = i=>Math.round(p.getX(i)*500)+','+Math.round(p.getY(i)*500)+','+Math.round(p.getZ(i)*500);
+  for(let i=0;i<p.count;i++){ const k = key(i), e = acc.get(k) || [0,0,0]; e[0]+=n.getX(i); e[1]+=n.getY(i); e[2]+=n.getZ(i); acc.set(k, e); }
+  for(let i=0;i<p.count;i++){ const e = acc.get(key(i)), l = Math.hypot(e[0],e[1],e[2])||1; n.setXYZ(i, e[0]/l, e[1]/l, e[2]/l); }
+  return g0;
+}
+function buildCover(map, q, group){
+  const m4 = new THREE.Matrix4(), qu = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), s = new THREE.Vector3(), tint = new THREE.Color();
+  const hash = (x,z)=>((Math.sin(x*12.9898+z*78.233)*43758.5453)%1+1)%1;
+  // skály a kameny
+  const mRock = new THREE.MeshLambertMaterial({ map:TX('rock_c.jpg'), normalMap:NX('rock_n.jpg'), normalScale:new THREE.Vector2(1.3,1.3), vertexColors:true, emissive:'#24221d' });
+  const geos = [rockGeo(1301), rockGeo(1317), rockGeo(1331), rockGeo(1349)], sgeos = [rockGeo(1301, 1), rockGeo(1317, 1), rockGeo(1331, 1), rockGeo(1349, 1)];
+  const mRockS = withFade(mRock, VEG_FADE.mid);
+  const keepS = (_,i)=>q.veg >= 1 || (i*0.61803 % 1) < q.veg;
+  geos.forEach((geo, gi)=>{
+    const big = map.rocks.filter(o=>o.v === gi), small = map.stones.filter(o=>o.v === gi).filter(keepS);
+    const im = new THREE.InstancedMesh(geo, mRock, big.length), ims = new THREE.InstancedMesh(sgeos[gi], mRockS, small.length); let i = 0; im.userData.vt = 'rock'; ims.userData.vt = 'stone';
+    for(const o of big){ m4.compose(v.set(o.x, o.y - 0.05, o.z), qu.setFromEuler(e.set(0, o.rot, 0)), s.set(o.r*1.12*o.sx, o.h*1.06, o.r*1.12*o.sz)); im.setMatrixAt(i, m4); const k = 0.82 + hash(o.x,o.z)*0.3; tint.setRGB(k, k*0.98, k*0.94); im.setColorAt(i++, tint); }
+    i = 0; for(const o of small){ m4.compose(v.set(o.x, map.height(o.x,o.z) - o.s*0.1, o.z), qu.setFromEuler(e.set(0, o.rot, 0)), s.set(o.s*1.3, o.s, o.s*1.1)); ims.setMatrixAt(i, m4); const k = 0.8 + hash(o.x,o.z)*0.3; tint.setRGB(k, k*0.98, k*0.94); ims.setColorAt(i++, tint); }
+    im.castShadow = q.shadows; im.receiveShadow = true; im.frustumCulled = false; group.add(im);
+    if(small.length){ ims.receiveShadow = true; ims.frustumCulled = false; group.add(ims); }
+  });
+  // padlé kmeny
+  if(map.logs.length){
+    const lg = new THREE.CylinderGeometry(1, 0.86, 1, 10).rotateZ(Math.PI/2);
+    { const uv = lg.attributes.uv; for(let i=0;i<uv.count;i++) uv.setXY(i, uv.getX(i)*2, uv.getY(i)*3); }
+    const mLog = new THREE.MeshLambertMaterial({ map:TX('bark_c.jpg'), normalMap:NX('bark_n.jpg'), normalScale:new THREE.Vector2(1.5,1.5), color:'#b9b39c' });
+    const im = new THREE.InstancedMesh(lg, mLog, map.logs.length);
+    map.logs.forEach((o,i)=>{ e.set(o.rot, o.ax === 'z' ? -Math.PI/2 : 0, o.tilt, 'YZX'); m4.compose(v.set(o.x, o.y + o.r*0.82, o.z), qu.setFromEuler(e), s.set(o.len, o.r, o.r)); im.setMatrixAt(i, m4); const k = 0.75 + hash(o.x,o.z)*0.35; tint.setRGB(k*0.95, k, k*0.85); im.setColorAt(i, tint); });
+    e.order = 'XYZ';
+    im.castShadow = q.shadows; im.receiveShadow = true; im.frustumCulled = false; im.userData.vt = 'log'; group.add(im);
+  }
+  // liány na velkých stromech
+  const vt = TX('vine.webp', {clamp:true}); vt.wrapT = THREE.RepeatWrapping; vt.repeat.set(1, 3);
+  const mVine = foliageMat(vt, { sway:0, base:0, alphaTest:0.4, backlight:0.5 });
+  const li = [];
+  for(const t of map.trees.giant){ const n = 2 + Math.floor(hash(t.x,t.z)*3); for(let k=0;k<n;k++){ const a = hash(t.x+k,t.z)*6.28, d = 1.6 + hash(t.x,t.z+k)*4.4; li.push([t.x+Math.cos(a)*d, t.z+Math.sin(a)*d, (14 + hash(t.z+k,t.x)*3)*t.s, 7 + hash(t.x*2+k,t.z)*6]); } }
+  map.trees.broad.forEach((t,i)=>{ if(hash(t.z,t.x) > 0.36 || map.jungle(t.x,t.z) < 0.6) return; const a = hash(t.x,t.z)*6.28, d = 1.2 + hash(t.x+3,t.z)*2.2; li.push([t.x+Math.cos(a)*d, t.z+Math.sin(a)*d, (5.4 + hash(t.z,t.x+1)*1.6)*t.s, 2.6 + hash(t.x,t.z+5)*2.6]); });
+  let lis = li; if(q.veg < 1) lis = li.filter((_,i)=>(i*0.61803 % 1) < q.veg);
+  const vg = [lianaGeo(1401), lianaGeo(1423)];
+  vg.forEach((geo, gi)=>{
+    const items = lis.filter((_,i)=>i % vg.length === gi); if(!items.length) return;
+    const im = new THREE.InstancedMesh(geo, mVine, items.length);
+    items.forEach(([x,z,top,len],i)=>{ const gy = map.height(x,z), L = Math.min(len, top - 1.2); m4.compose(v.set(x, gy + top, z), qu.setFromEuler(e.set(0, hash(x,z)*6.28, 0)), s.set(0.8 + hash(z,x)*0.6, Math.max(1.5, L), 0.8 + hash(z,x)*0.6)); im.setMatrixAt(i, m4); const k = 0.75 + hash(x,z)*0.35; tint.setRGB(k,k,k*0.9); im.setColorAt(i, tint); });
+    im.receiveShadow = true; im.frustumCulled = false; im.userData.vt = 'liana'; group.add(im);
+  });
+}
+
+// rozdělí velké instancované sítě do čtverců mapy, aby se nekreslilo to, co není v záběru (ani ve stínové mapě)
+function chunkInstanced(group, cell = 96){
+  const m4 = new THREE.Matrix4(), col = new THREE.Color();
+  for(const im of [...group.children]){
+    if(!im.isInstancedMesh || im.count < 150) continue;
+    const buckets = new Map();
+    for(let i=0;i<im.count;i++){ im.getMatrixAt(i, m4); const k = Math.floor(m4.elements[12]/cell)+','+Math.floor(m4.elements[14]/cell); let b = buckets.get(k); if(!b){ b = []; buckets.set(k, b); } b.push(i); }
+    for(const idx of buckets.values()){
+      const c = new THREE.InstancedMesh(im.geometry, im.material, idx.length);
+      idx.forEach((i,j)=>{ im.getMatrixAt(i, m4); c.setMatrixAt(j, m4); if(im.instanceColor){ im.getColorAt(i, col); c.setColorAt(j, col); } });
+      c.castShadow = im.castShadow; c.receiveShadow = im.receiveShadow; c.computeBoundingSphere(); c.frustumCulled = true; group.add(c);
+    }
+    group.remove(im); im.dispose();
+  }
+}
+// ---------------------------------------------------------------- v51: ořez vegetace (místo ~900 kousků po čtvercích)
+// Každý druh rostliny je JEDNO InstancedMesh. Instance jsou seřazené podle čtverců mapy (CELL m). Každý snímek se zjistí, které čtverce
+// jsou v záběru (a ve stínové mapě slunce); když se množina změní, zkopírují se jejich instance na začátek bufferu a nastaví se počet.
+// Výběr se dělá s rezervou (širší záběr, delší dosah), takže se buffer přepisuje jen občas (při otočení o desítky stupňů / přejití čtverce).
+// Stín: čtverce pro stínovou mapu jsou v bufferu první – před kreslením stínu se počet zkrátí jen na ně (onBeforeShadow).
+// Drobný porost (tráva, kapradí, kamínky…) má navíc dosah podle kvality: VEG_FADE.near / .mid (shader ho u hranice zmenší do ztracena).
+const VT_CLASS = { grass:'near', rice:'near', egrass:'mid', bush:'mid', taro:'mid', stone:'mid', sapling:'mid' };
+export function createVegCull(group, q){
+  const CELL = 24, X0 = -MAP_HALF - 72, NC = Math.ceil((MAP_HALF*2 + 144)/CELL), NCELL = NC*NC;
+  // dosah drobného porostu podle kvality (1 = vysoká); čte se každý snímek, takže posuvník v Nastavení platí hned
+  const setFade = k=>{ VEG_FADE.near.value.set(55*k, 75*k); VEG_FADE.mid.value.set(110*k, 140*k); };
+  const LOD_D = q.lodDist || 1e9;      // stromy dál než tohle se kreslí zjednodušené (jen střední/nízká kvalita – na vysoké přepínání modelů bliká)
+  const cellOf = (x, z)=>{ const cx = Math.max(0, Math.min(NC - 1, Math.floor((x - X0)/CELL))), cz = Math.max(0, Math.min(NC - 1, Math.floor((z - X0)/CELL))); return cz*NC + cx; };
+  // obálky čtverců (společné pro všechny druhy): výška a přesah korun
+  const bMin = new Float32Array(NCELL*3).fill(1e9), bMax = new Float32Array(NCELL*3).fill(-1e9);
+  const meshes = [], m4 = new THREE.Matrix4(), sc = new THREE.Vector3();
+  for(const im of [...group.children]){
+    if(!im.isInstancedMesh || !im.count) continue;
+    const n = im.count, src = im.instanceMatrix.array, srcC = im.instanceColor ? im.instanceColor.array : null;
+    if(!im.geometry.boundingSphere) im.geometry.computeBoundingSphere();
+    const bs = im.geometry.boundingSphere;
+    const cid = new Int32Array(n), order = new Int32Array(n);
+    for(let i = 0; i < n; i++){
+      const o = i*16, x = src[o + 12], y = src[o + 13], z = src[o + 14], c = cellOf(x, z); cid[i] = c; order[i] = i;
+      m4.fromArray(src, o); sc.setFromMatrixScale(m4); const s = Math.max(sc.x, sc.y, sc.z), r = bs.radius*s + 0.5;
+      const cx = x + bs.center.x*s, cy = y + bs.center.y*s, cz = z + bs.center.z*s;
+      bMin[c*3] = Math.min(bMin[c*3], cx - r); bMin[c*3 + 1] = Math.min(bMin[c*3 + 1], cy - r); bMin[c*3 + 2] = Math.min(bMin[c*3 + 2], cz - r);
+      bMax[c*3] = Math.max(bMax[c*3], cx + r); bMax[c*3 + 1] = Math.max(bMax[c*3 + 1], cy + r); bMax[c*3 + 2] = Math.max(bMax[c*3 + 2], cz + r);
+    }
+    order.sort((a, b)=>cid[a] - cid[b]);
+    const M = new Float32Array(n*16), C = srcC ? new Float32Array(n*3) : null, start = new Int32Array(NCELL).fill(-1), cnt = new Int32Array(NCELL);
+    order.forEach((i, j)=>{ M.set(src.subarray(i*16, i*16 + 16), j*16); if(C) C.set(srcC.subarray(i*3, i*3 + 3), j*3); const c = cid[i]; if(start[c] < 0) start[c] = j; cnt[c]++; });
+    im.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(n*16), 16).setUsage(THREE.DynamicDrawUsage);
+    im.instanceMatrix.array.set(M);
+    if(C){ im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n*3), 3).setUsage(THREE.DynamicDrawUsage); im.instanceColor.array.set(C); }
+    im.frustumCulled = false;
+    const cls = VT_CLASS[im.userData.vt], fade = cls ? VEG_FADE[cls].value : null;
+    const e = { im, M, C, start, cnt, n, fade, main:n, sh:n, lo:!!im.userData.lodOf, hasLo:false, hiCast:false };
+    if(im.castShadow){ im.onBeforeShadow = ()=>{ im.count = e.sh; }; im.onAfterShadow = ()=>{ im.count = e.main; }; }
+    meshes.push(e);
+  }
+  for(const e of meshes) if(e.lo){ const hi = meshes.find(h=>h.im === e.im.userData.lodOf); if(hi){ hi.hasLo = true; e.hiCast = hi.im.castShadow; } }
+  const boxes = []; for(let c = 0; c < NCELL; c++) boxes.push(bMin[c*3] < 1e8 ? new THREE.Box3(new THREE.Vector3(bMin[c*3], bMin[c*3 + 1], bMin[c*3 + 2]), new THREE.Vector3(bMax[c*3], bMax[c*3 + 1], bMax[c*3 + 2])) : null);
+  const used = []; boxes.forEach((b, c)=>{ if(b) used.push(c); });
+  const big = boxes.map(b=>b && b.clone().expandByScalar(CELL*0.75));
+  // stav výběru: 1 = v záběru (s rezervou), 2 = ve stínu (s rezervou); selD = vzdálenost čtverce při výběru
+  const sel = new Uint8Array(NCELL), selD = new Float32Array(NCELL);
+  const fr = new THREE.Frustum(), frW = new THREE.Frustum(), pm = new THREE.Matrix4(), wide = new THREE.PerspectiveCamera();
+  const MARGIN = CELL;
+  const dist = (c, p)=>{ const b = boxes[c]; const dx = Math.max(b.min.x - p.x, 0, p.x - b.max.x), dz = Math.max(b.min.z - p.z, 0, p.z - b.max.z); return Math.hypot(dx, dz); };
+  const ends = ()=>[VEG_FADE.near.value.y, VEG_FADE.mid.value.y];
+  const st = { rebuilds:0, last:0 };
+  function rebuild(cam, light, shadowOn){
+    // širší záběr: o ~30 % větší zorný úhel
+    wide.copy(cam, false); wide.fov = Math.min(170, cam.fov*1.3 + 8); wide.aspect = cam.aspect; wide.updateProjectionMatrix();
+    pm.multiplyMatrices(wide.projectionMatrix, cam.matrixWorldInverse); frW.setFromProjectionMatrix(pm);
+    const shF = shadowOn ? light.shadow.getFrustum() : null, p = cam.position;
+    for(const c of used){
+      let f = 0; if(frW.intersectsBox(big[c])) f |= 1; if(shF && shF.intersectsBox(big[c])) f |= 2;
+      sel[c] = f; selD[c] = dist(c, p);
+    }
+    for(const e of meshes){
+      const lim = e.fade ? e.fade.y + MARGIN : Infinity, A = e.im.instanceMatrix.array, AC = e.im.instanceColor?.array; let j = 0;
+      const put = c=>{ const s = e.start[c], k = e.cnt[c]; if(s < 0 || !k) return; A.set(e.M.subarray(s*16, (s + k)*16), j*16); if(AC) AC.set(e.C.subarray(s*3, (s + k)*3), j*3); j += k; };
+      if(e.im.castShadow && shadowOn){ for(const c of used) if((sel[c] & 2) && selD[c] < lim) put(c); }
+      e.sh = j;
+      const LH = LOD_D + MARGIN*0.5;      // hranice podrobné / zjednodušené verze při výběru
+      for(const c of used){
+        if(!(sel[c] & 1) || selD[c] >= lim) continue;
+        if(e.lo){ if(selD[c] >= LH && !(e.hiCast && shadowOn && (sel[c] & 2))) put(c); continue; }
+        if(e.im.castShadow && shadowOn && (sel[c] & 2)) continue;      // už je v bufferu (stínová část)
+        if(e.hasLo && selD[c] >= LH) continue;      // v dálce kreslí zjednodušená verze
+        put(c);
+      }
+      e.main = j; e.im.count = j; e.im.visible = j > 0;
+      e.im.instanceMatrix.clearUpdateRanges(); e.im.instanceMatrix.addUpdateRange(0, j*16); e.im.instanceMatrix.needsUpdate = true;
+      if(AC){ e.im.instanceColor.clearUpdateRanges(); e.im.instanceColor.addUpdateRange(0, j*3); e.im.instanceColor.needsUpdate = true; }
+    }
+    st.rebuilds++;
+  }
+  // volat každý snímek před kreslením
+  function update(cam, light){
+    if(!group.visible) return;
+    cam.updateMatrixWorld(); const shadowOn = !!(light && light.castShadow);
+    if(shadowOn){ light.updateMatrixWorld(); light.target.updateMatrixWorld(); light.shadow.updateMatrices(light); }
+    pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); fr.setFromProjectionMatrix(pm);
+    const shF = shadowOn ? light.shadow.getFrustum() : null, p = cam.position, E = ends();
+    let need = shadowOn !== st.shadowOn;
+    const k = q.vegDist ?? 1; if(k !== st.k){ st.k = k; setFade(k); need = true; }
+    if(!need) for(const c of used){
+      const b = boxes[c];
+      if(shF && !(sel[c] & 2) && shF.intersectsBox(b)){ need = true; break; }
+      if(!fr.intersectsBox(b)) continue;
+      if(!(sel[c] & 1)){ need = true; break; }
+      const d = dist(c, p); for(const e of E) if(d < e && selD[c] >= e + MARGIN){ need = true; break; }
+      if(d < LOD_D && selD[c] >= LOD_D + MARGIN*0.5) need = true;      // přiblížil ses – stromy v tomhle čtverci mají být podrobné
+      if(d > LOD_D + MARGIN*2 && selD[c] < LOD_D + MARGIN*0.5) need = true;      // vzdálil ses – stačí zjednodušené
+      if(need) break;
+    }
+    if(need){ st.shadowOn = shadowOn; rebuild(cam, light, shadowOn); }
+  }
+  return { update, stats:()=>({ rebuilds:st.rebuilds, meshes:meshes.length, drawn:meshes.reduce((s, e)=>s + e.main, 0), shadow:meshes.reduce((s, e)=>s + e.sh, 0), total:meshes.reduce((s, e)=>s + e.n, 0) }) };
+}
+// ---------------------------------------------------------------- vegetace v2
+export function buildVegetation2(map, q, oldVeg, opts = {}){
+  const group = new THREE.Group();
+  const tex = {
+    leafA: TX('leafA.webp', {clamp:true}), leafB: TX('leafB.webp', {clamp:true}),
+    frond: TX('frond.webp', {clamp:true}), fern: TX('fern.webp', {clamp:true}),
+  };
+  const mBark = new THREE.MeshLambertMaterial({ map:TX('bark_c.jpg'), normalMap:NX('bark_n.jpg'), normalScale:new THREE.Vector2(1.5,1.5) });
+  const mPalmBark = new THREE.MeshLambertMaterial({ map:TX('palmbark_c.jpg'), normalMap:NX('palmbark_n.jpg'), normalScale:new THREE.Vector2(1.5,1.5) });
+  const mLeafA = foliageMat(tex.leafA, { sway:0.010, base:3 });
+  const mLeafB = foliageMat(tex.leafB, { sway:0.012, base:3 });
+  const mLeafAf = foliageMat(tex.leafA, { sway:0.010, base:3, fade:VEG_FADE.mid }), mLeafBf = foliageMat(tex.leafB, { sway:0.012, base:3, fade:VEG_FADE.mid });      // listí mladých stromků (v dálce mizí)
+  const mFrond = foliageMat(tex.frond, { sway:0.022, base:6, alphaTest:0.35, backlight:0.7 });
+  const mFern = foliageMat(tex.fern, { sway:0.06, base:0.1, alphaTest:0.4, fade:VEG_FADE.mid });
+  const variants = (fn, n, seed0)=>Array.from({length:n}, (_,i)=>fn(seed0+i*13));
+  const defs = [
+    ['broad', variants(s=>broadTreeGeo(s,false), 3, 101), [mBark, null], true, opts.cull && q.lodDist && variants(s=>broadTreeGeo(s,false,1), 3, 101)],
+    ['giant', variants(s=>broadTreeGeo(s,true), 2, 301), [mBark, mLeafB], true, opts.cull && q.lodDist && variants(s=>broadTreeGeo(s,true,1), 2, 301)],
+    ['palm',  variants(s=>palmGeo2(s), 3, 501), [mPalmBark, mFrond], true, opts.cull && q.lodDist && variants(s=>palmGeo2(s,1), 3, 501)],
+    ['bush',  variants(s=>fernGeo(s), 2, 701), [mFern], false],
+    ['bamboo', variants(s=>bambooGeo3(s), 3, 1501), [new THREE.MeshLambertMaterial({ map:bambooTex(), color:'#b9c27a' }), mLeafB], true],
+    ['taro',  variants(s=>taroGeo(s), 3, 1101), [foliageMat(TX('taro.webp', {clamp:true}), { sway:0.045, base:0.2, alphaTest:0.4, backlight:0.35, fade:VEG_FADE.mid })], false],
+    ['egrass', [tuftGeo(1201, 5, 1.4, 1.3), tuftGeo(1215, 6, 1.7, 1.55)], [foliageMat(TX('egrass.webp', {clamp:true}), { sway:0.05, base:0.1, alphaTest:0.45, backlight:0.2, fade:VEG_FADE.mid })], false],
+  ];
+  defs.push(['sapling', variants(s=>saplingGeo(s), 3, 1151), [withFade(mBark, VEG_FADE.mid), 'leafFade'], false]);          // mladé stromky
+  const dens = q.veg;
+  const m4 = new THREE.Matrix4(), qu = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), s = new THREE.Vector3(), tint = new THREE.Color();
+  // koruny stromů pro vzdálené stíny (canopy maska): střed a poloměr listí každé instance
+  const canopy = [], crownOf = geo=>{
+    const gr = geo.groups?.[1], p = geo.attributes.position; if(!gr) return null;
+    const ix = geo.index ? geo.index.array : null, b = new THREE.Box3(), q = new THREE.Vector3();
+    for(let i=gr.start;i<gr.start + gr.count;i++){ q.fromBufferAttribute(p, ix ? ix[i] : i); b.expandByPoint(q); }
+    if(b.isEmpty()) return null; const c = b.getCenter(new THREE.Vector3()), sz = b.getSize(new THREE.Vector3());
+    return { c, r:Math.max(sz.x, sz.z)*0.42, h:sz.y };
+  };
+  for(const [type, geos, mats, shadow, loGeos] of defs){
+    let list = map.trees[type];
+    // v62: stromy s kolizí (kmen zastaví hráče i střelu) se kreslí vždy všechny – dřív na nižší kvalitě část zmizela a zůstala po ní neviditelná překážka
+    if(dens < 1 && !['giant', 'broad', 'palm', 'bamboo'].includes(type)) list = list.filter((_,i)=> (i*0.61803 % 1) < dens);
+    const buckets = geos.map(()=>[]);
+    list.forEach((t,i)=>buckets[i % geos.length].push(t));
+    geos.forEach((geo, gi)=>{
+      const items = buckets[gi]; if(!items.length) return;
+      const matArr = mats.map((m,mi)=> m === 'leafFade' ? (gi%2 ? mLeafBf : mLeafAf) : m || (gi%2 ? mLeafB : mLeafA));
+      const im = new THREE.InstancedMesh(geo, matArr.length===1 ? matArr[0] : matArr, items.length);
+      const crown = ['broad', 'giant', 'palm', 'bamboo'].includes(type) ? crownOf(geo) : null;
+      items.forEach((t,i)=>{
+        const y = map.height(t.x,t.z) - 0.2;
+        e.set(type==='palm' ? 0 : Math.sin(t.r*3)*0.03, t.r, 0); qu.setFromEuler(e);
+        const sc = type==='bush' ? t.s*1.1 : type==='sapling' ? t.s*2.9 : t.s;
+        m4.compose(v.set(t.x,y,t.z), qu, s.set(sc,sc,sc)); im.setMatrixAt(i, m4);
+        if(crown) TRUNKS.set(trunkKey(t.x, t.z), { geo, inv:null, m:m4.clone() });      // v62: pro díry po kulkách přesně na kmeni
+        if(crown){ const c = crown.c.clone().applyMatrix4(m4); canopy.push([c.x, c.y, c.z, crown.r*sc, crown.h*sc, type === 'palm' ? 1 : 0]); }
+        const k = 0.8 + (((Math.sin(t.x*12.9898+t.z*78.233)*43758.5453)%1+1)%1)*0.4;
+        if(type === 'egrass'){ const g = k*0.66; tint.setRGB(g*0.92, g*0.95, g*0.64); } else tint.setRGB(k*1.02, k, k*0.9);
+        im.setColorAt(i, tint);
+      });
+      im.castShadow = shadow && q.shadows; im.receiveShadow = true; im.frustumCulled = false; im.userData.vt = type;
+      group.add(im);
+      if(loGeos){      // zjednodušená verze do dálky – stejné instance, kreslí se místo podrobné za hranicí LOD (createVegCull)
+        const lo = new THREE.InstancedMesh(loGeos[gi], im.material, items.length);
+        lo.instanceMatrix.array.set(im.instanceMatrix.array); if(im.instanceColor){ lo.setColorAt(0, tint); lo.instanceColor.array.set(im.instanceColor.array); }
+        lo.castShadow = false; lo.receiveShadow = true; lo.frustumCulled = false; lo.userData.vt = type; lo.userData.lodOf = im; group.add(lo);
+      }
+    });
+  }
+  // zachovat z původní vegetace trávu, banánovníky, bambus a rýži
+  if(oldVeg){
+    // původní pořadí: palm, broad, giant, bamboo, banana, bush, grass, rice → ponecháme bambus, banánovníky, trávu a rýži
+    buildGroundCover(map, q, group);
+  }
+  buildCover(map, q, group);
+  if(opts.cull) group.userData.cull = createVegCull(group, q); else chunkInstanced(group);
+  group.userData.canopy = canopy;
+  return group;
+}
+/** Maska stínů korun stromů pro celou mapu (2048² po 0,23 m): koruna vrhá protáhlý stín ve směru slunce (slunce je nízko,
+ *  stín je 3× delší), uvnitř s mezerami mezi listy – skvrny světla. 1 = slunce, méně = stín. */
+// v62: kde přesně střela zasáhla kmen. Kolize stromu je válec širší než kmen (a palmy se naklánějí), proto se paprsek pustí proti skutečným
+// trojúhelníkům kmene (skupina 0 geometrie) té jedné instance. Vrací { pos, n } ve světě, 'miss' (střela šla vedle kmene) nebo null (strom neznám).
+const TRUNKS = new Map(), trunkKey = (x, z)=>Math.round(x*50) + ':' + Math.round(z*50), TRUNK_TRI = new WeakMap();
+const _tO = new THREE.Vector3(), _tD = new THREE.Vector3(), _tA = new THREE.Vector3(), _tB = new THREE.Vector3(), _tC = new THREE.Vector3(), _tE1 = new THREE.Vector3(), _tE2 = new THREE.Vector3(), _tP = new THREE.Vector3(), _tQ = new THREE.Vector3(), _tS = new THREE.Vector3();
+function trunkTris(geo){ let a = TRUNK_TRI.get(geo); if(a) return a;
+  const p = geo.attributes.position, ix = geo.index ? geo.index.array : null, g = geo.groups?.[0] || { start:0, count:ix ? ix.length : p.count }; a = new Float32Array(g.count*3);
+  for(let i = 0; i < g.count; i++){ const v = ix ? ix[g.start + i] : g.start + i; a[i*3] = p.getX(v); a[i*3+1] = p.getY(v); a[i*3+2] = p.getZ(v); }
+  TRUNK_TRI.set(geo, a); return a; }
+export function trunkHit(ref, pos, dir){
+  const rec = TRUNKS.get(trunkKey(ref.x, ref.z)); if(!rec) return null;
+  if(!rec.inv) rec.inv = rec.m.clone().invert();
+  const back = 1.2; _tO.copy(pos).addScaledVector(dir, -back).applyMatrix4(rec.inv); _tD.copy(dir).transformDirection(rec.inv);      // paprsek v souřadnicích stromu (měřítko je stejné ve všech osách)
+  const a = trunkTris(rec.geo); let best = Infinity, bn = null;
+  for(let i = 0; i < a.length; i += 9){ _tA.set(a[i], a[i+1], a[i+2]); _tB.set(a[i+3], a[i+4], a[i+5]); _tC.set(a[i+6], a[i+7], a[i+8]);
+    _tE1.subVectors(_tB, _tA); _tE2.subVectors(_tC, _tA); _tP.crossVectors(_tD, _tE2); const det = _tE1.dot(_tP); if(Math.abs(det) < 1e-9) continue;
+    const f = 1/det; _tS.subVectors(_tO, _tA); const u = f*_tS.dot(_tP); if(u < 0 || u > 1) continue;
+    _tQ.crossVectors(_tS, _tE1); const v = f*_tD.dot(_tQ); if(v < 0 || u + v > 1) continue;
+    const t = f*_tE2.dot(_tQ); if(t > 1e-4 && t < best){ best = t; bn = (bn || new THREE.Vector3()).crossVectors(_tE1, _tE2); } }
+  if(!bn) return 'miss';
+  const hit = _tO.clone().addScaledVector(_tD, best).applyMatrix4(rec.m); if(hit.distanceTo(pos) > back + 4) return 'miss';
+  const n = bn.transformDirection(rec.m); if(n.dot(dir) > 0) n.negate();
+  return { pos:hit, n };
+}
+export function buildCanopyMask(canopy, half = MAP_HALF){
+  const N = 2048, M = new Float32Array(N*N).fill(1), px = 2*half/N, sd = SUN_DIR, el = Math.asin(sd.y), ax = -sd.x, az = -sd.z, al = Math.hypot(ax, az), ux = ax/al, uz = az/al;
+  const hash = (i, j)=>{ const s = Math.sin(i*127.1 + j*311.7)*43758.5453; return s - Math.floor(s); };
+  const vnoise = (x, z)=>{ const i = Math.floor(x), j = Math.floor(z), fx = x - i, fz = z - j, sx = fx*fx*(3-2*fx), sz = fz*fz*(3-2*fz);
+    const a = hash(i, j), b = hash(i+1, j), c = hash(i, j+1), d = hash(i+1, j+1); return a + (b-a)*sx + (c-a)*sz + (a-b-c+d)*sx*sz; };
+  for(const [cx, cy, cz, r, h, palm] of canopy){
+    const off = cy / Math.tan(el), sx0 = cx + ux*off, sz0 = cz + uz*off, along = r / Math.sin(el) * 0.55 + r*0.45, across = r;
+    const ext = Math.max(along, across) + 1, i0 = Math.max(0, Math.floor((sx0 - ext + half)/px)), i1 = Math.min(N-1, Math.ceil((sx0 + ext + half)/px)), j0 = Math.max(0, Math.floor((sz0 - ext + half)/px)), j1 = Math.min(N-1, Math.ceil((sz0 + ext + half)/px));
+    const dens = palm ? 0.42 : 0.6;
+    for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){
+      const wx = i*px - half - sx0, wz = j*px - half - sz0, pa = (wx*ux + wz*uz)/along, pc = (-wx*uz + wz*ux)/across, d = Math.hypot(pa, pc);
+      if(d >= 1) continue;
+      const edge = 1 - Math.min(1, Math.max(0, (d - 0.65)/0.35)), leaf = vnoise((i*px)/0.7, (j*px)/0.7)*0.65 + vnoise((i*px)/2.3 + 9, (j*px)/2.3)*0.35;
+      const gap = leaf > 0.62 ? (leaf - 0.62)*2.2 : 0;                // skvrny světla mezi listy
+      M[j*N + i] *= 1 - dens*edge*(1 - Math.min(1, gap*1.6));
+    }
+  }
+  const out = new Uint8Array(N*N); for(let k=0;k<N*N;k++) out[k] = Math.round(Math.max(0.18, M[k])*255);
+  const t = new THREE.DataTexture(out, N, N, THREE.RedFormat, THREE.UnsignedByteType); t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
+  return t;
+}
+
+// ---------------------------------------------------------------- obloha
+export function buildSky2(){
+  const sky = new Sky();
+  sky.scale.setScalar(4000);
+  const u = sky.material.uniforms;
+  u.turbidity.value = 6.5; u.rayleigh.value = 1.5; u.mieCoefficient.value = 0.006; u.mieDirectionalG.value = 0.82;
+  // jas oblohy (Preetham je v HDR příliš světlý vůči scéně)
+  sky.material.fragmentShader = sky.material.fragmentShader.replace('gl_FragColor = vec4( retColor, 1.0 );',
+    'gl_FragColor = vec4( mix(retColor * uSkyK, uSkyFogC, uSkyFog), 1.0 );').replace('void main() {', 'uniform float uSkyK, uSkyFog; uniform vec3 uSkyFogC;\nvoid main() {');
+  sky.material.uniforms.uSkyK = SKY_K; sky.material.uniforms.uSkyFog = SKY_FOG; sky.material.uniforms.uSkyFogC = { value:FOG_COLOR };      // opar/zataženo: obloha splývá s mlhou
+  u.sunPosition.value.copy(SUN_DIR).multiplyScalar(1000);
+  sky.frustumCulled = false; sky.renderOrder = -1;
+  return sky;
+}
+
+// ---------------------------------------------------------------- výšková mapa jako textura
+let heightTex = null;
+// editor map: po přegenerování mapy nebo tahu štětcem ukáže výšková textura (voda, mlha) nové výšky
+export function refreshHeightTexture(map){ if(!heightTex) return; heightTex.image.data = map.H; heightTex.needsUpdate = true; }
+export function getHeightTexture(map){
+  if(heightTex) return heightTex;
+  heightTex = new THREE.DataTexture(map.H, GRID_N, GRID_N, THREE.RedFormat, THREE.FloatType);
+  heightTex.magFilter = THREE.LinearFilter; heightTex.minFilter = THREE.LinearFilter;
+  heightTex.needsUpdate = true;
+  return heightTex;
+}
+const HM_UV = `vec2 hmUV(vec3 w){ return vec2(((w.x + ${f(MAP_HALF)})/${f(GRID_STEP)} + 0.5)/${f(GRID_N)}, ((w.z + ${f(MAP_HALF)})/${f(GRID_STEP)} + 0.5)/${f(GRID_N)}); }`;
+
+// ---------------------------------------------------------------- voda v2
+export function waterMaterial2(map, level, { deep='#1d2416', shallow='#4a4428', fogColor, fogDensity, refl = 1 } = {}){
+  return new THREE.ShaderMaterial({
+    transparent:true, depthWrite:false,
+    uniforms:{ uTime:shared2.time, uHeight:{value:getHeightTexture(map)}, uLevel:{value:level},
+      uDeep:{value:new THREE.Color(deep)}, uShallow:{value:new THREE.Color(shallow)},
+      uSky:{value:new THREE.Color('#7f9db0')}, uHor:{value:FOG_COLOR.clone()}, uSunCol:{value:SUN_COLOR.clone()},
+      uFogCol:{value:fogColor || FOG_COLOR}, uFogD:{value:fogDensity ?? FOG_DENSITY}, uRefl:{value:refl} },
+    vertexShader:`varying vec3 vW; void main(){ vec4 w = modelMatrix*vec4(position,1.0); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`,
+    fragmentShader:`
+      uniform float uTime, uLevel, uFogD, uRefl; uniform sampler2D uHeight; uniform vec3 uDeep, uShallow, uSky, uHor, uSunCol, uFogCol; varying vec3 vW;
+      ${HM_UV}
+      ${FOG_FN}
+      float h(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+      float n(vec2 p){ vec2 i=floor(p), f=fract(p); vec2 u=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),u.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),u.x),u.y); }
+      float wv(vec2 p){ return n(p*0.45 + vec2(0.0, uTime*0.22))*0.55 + n(p*1.3 - vec2(uTime*0.15, uTime*0.35))*0.3 + n(p*3.7 + uTime*0.6)*0.15; }
+      void main(){
+        float ground = texture2D(uHeight, hmUV(vW)).r;
+        float depth = max(uLevel - ground, 0.0);
+        vec2 p = vW.xz; float e = 0.12;
+        float c0 = wv(p), cx = wv(p+vec2(e,0.)), cz = wv(p+vec2(0.,e));
+        vec3 N = normalize(vec3((c0-cx)*1.6, 1.0, (c0-cz)*1.6));
+        vec3 V = normalize(cameraPosition - vW);
+        float fres = (0.04 + 0.62*pow(1.0-max(dot(N,V),0.0), 5.0)) * uRefl;
+        vec3 R = reflect(-V, N);
+        vec3 sky = mix(uHor, uSky, clamp(R.y*1.4,0.,1.));
+        float sunR = pow(max(dot(normalize(R), ${FOG_SUN_GLSL}), 0.0), 9.0);
+        sky = mix(sky, uSunCol*1.6, sunR*0.6);
+        vec3 body = mix(uShallow, uDeep, smoothstep(0.0, 1.6, depth));
+        vec3 col = mix(body, sky, fres);
+        float spec = pow(max(dot(R, ${FOG_SUN_GLSL}), 0.0), 220.0);
+        col += uSunCol * spec * 4.0 * uRefl;
+        // pěna/vlhký okraj u břehu
+        float shore = 1.0 - smoothstep(0.0, 0.22, depth);
+        col = mix(col, vec3(0.42,0.38,0.28), shore*0.35*(0.6+0.4*n(p*3.0+uTime*0.3)));
+        float alpha = mix(0.0, 0.94, smoothstep(0.0, 0.35, depth));
+        alpha = max(alpha, fres*smoothstep(0.0,0.05,depth));
+        col = d67Fog(col, vW, uFogCol, uFogD);
+        gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  });
+}
+/** v59 hrázky rýžového pole (hlína): obvodová uvnitř hrany pole a dělicí mezi políčky. Průřez sedí s map.js (paddyRise), takže se po nich chodí plynule. */
+export function paddyDikes(p){
+  const pos = [], col = [], uvs = [], idx = [], cw = (p.x2 - p.x1)/p.cols, cd = (p.z2 - p.z1)/p.rows;
+  /* v62: průřez se škáluje podle DIKE (map.js) – výška, vlnění dělicích hrázek, šířka obvodové; hlína má texturu bahna */
+  const strip = (ax, c, a0, a1, prof, rim)=>{ const n = Math.max(2, Math.round((a1 - a0)/0.7)), base = pos.length/3, m = prof.length;
+    for(let i = 0; i <= n; i++){ const a = a0 + (a1 - a0)*i/n; for(const [o0, h0] of prof){
+        const ws = rim ? DIKE.rimW(a, c) : 1, oo = rim ? o0*ws : o0 + DIKE.off(c, a), wx = ax === 'x' ? a : c + oo, wz = ax === 'x' ? c + oo : a;
+        const h = h0 > 0 ? h0/0.38*(rim ? DIKE.rimH(wx, wz) : DIKE.top(c, a)) : h0, wob = h > 0.1 ? Math.sin(a*1.9 + o0*5)*0.015 : 0, y = p.level + h + wob;
+        pos.push(wx, y, wz); uvs.push(a/1.8, (oo + h)/1.8); const k = 0.82 + 0.16*Math.sin(a*3.1 + o0*7) + h*0.4; col.push(0.8*k, 0.7*k, 0.58*k); } }
+    const up = (ax === 'x') === (prof[1][0] > prof[0][0]);      // pořadí vrcholů tak, aby líc trojúhelníků mířil nahoru
+    for(let i = 0; i < n; i++) for(let j = 0; j < m - 1; j++){ const A = base + i*m + j, B = A + 1, C2 = A + m, D = C2 + 1; if(up) idx.push(A, B, C2, B, D, C2); else idx.push(A, C2, B, B, C2, D); } };
+  const mid = [[-0.8, -0.1], [-0.3, 0.38], [0.3, 0.38], [0.8, -0.1]], rim = s=>[[0, -0.03], [0.45*s, 0.38], [0.75*s, 0.38], [1.25*s, -0.1]];
+  strip('x', p.z1, p.x1, p.x2, rim(1), 1); strip('x', p.z2, p.x1, p.x2, rim(-1), 1); strip('z', p.x1, p.z1, p.z2, rim(1), 1); strip('z', p.x2, p.z1, p.z2, rim(-1), 1);
+  for(let k = 1; k < p.cols; k++) strip('z', p.x1 + k*cw, p.z1 + 0.25, p.z2 - 0.25, mid);      // v62 až k obvodové hrázce (dřív končily 0,6 m před ní)
+  for(let k = 1; k < p.rows; k++) strip('x', p.z1 + k*cd, p.x1 + 0.25, p.x2 - 0.25, mid);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); g.setIndex(idx); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map:TX('mud_c.jpg'), normalMap:NX('mud_n.jpg'), vertexColors:true, roughness:1, metalness:0, side:THREE.DoubleSide })); m.receiveShadow = true; m.name = 'paddyDikes'; return m;
+}
+export function buildWater2(map){
+  const g = new THREE.Group();
+  const river = new THREE.Mesh(new THREE.PlaneGeometry(MAP_HALF*2+40, MAP_HALF*2+40, 1, 1).rotateX(-Math.PI/2), waterMaterial2(map, WATER_Y));
+  river.position.y = WATER_Y; river.renderOrder = 2; g.add(river);
+  for(const p of map.paddies){
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(p.x2-p.x1-1.2, p.z2-p.z1-1.2).rotateX(-Math.PI/2), waterMaterial2(map, p.water, { deep:'#2b2e19', shallow:'#4a4627', refl:0.5 }));      // v59: okraj hladiny je schovaný v obvodové hrázce; v63 (hlášení): 0,6 m od kraje – u širší hrázky (až 1,45×) byl vnější svah do 0,41 m pod hladinou a voda prosvítala proužkem venku
+    m.position.set((p.x1+p.x2)/2, p.water, (p.z1+p.z2)/2); m.renderOrder = 2; g.add(m);
+  }
+  g.userData.materials = g.children.map(c=>c.material);
+  for(const p of map.paddies) g.add(paddyDikes(p));
+  return g;
+}
+
+// ---------------------------------------------------------------- mlha nad řekou a poli
+export const MIST_K = { value:1 };          // hustota přízemní mlhy (ráno víc, v dešti míň)
+export const SKY_K = { value:0.42 };        // jas oblohy (soumrak, déšť tmavší)
+export const SKY_FOG = { value:0 };         // kolik obloha splývá s mlhou (ranní opar, zataženo)
+export function buildMist(map, layers = 4){
+  const g = new THREE.Group();
+  const mat = (y, seed)=> new THREE.ShaderMaterial({
+    transparent:true, depthWrite:false, side:THREE.DoubleSide,
+    uniforms:{ uTime:shared2.time, uHeight:{value:getHeightTexture(map)}, uY:{value:y}, uSeed:{value:seed}, uFogCol:{value:FOG_COLOR}, uFogD:{value:FOG_DENSITY}, uK:MIST_K },
+    vertexShader:`varying vec3 vW; void main(){ vec4 w = modelMatrix*vec4(position,1.0); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`,
+    fragmentShader:`
+      uniform float uTime, uY, uSeed, uFogD, uK; uniform sampler2D uHeight; uniform vec3 uFogCol; varying vec3 vW;
+      ${HM_UV}
+      ${FOG_FN}
+      float h(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+      float n(vec2 p){ vec2 i=floor(p), f=fract(p); vec2 u=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),u.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),u.x),u.y); }
+      float fbm(vec2 p){ float s=0., a=0.5; for(int i=0;i<4;i++){ s+=a*n(p); p=p*2.03+uSeed; a*=0.5; } return s; }
+      void main(){
+        float ground = texture2D(uHeight, hmUV(vW)).r;
+        float low = 1.0 - smoothstep(1.2, 2.6, ground);          // mlha jen v nížinách
+        float above = smoothstep(0.0, 0.6, uY - ground);          // ne pod terénem
+        float m = fbm(vW.xz*0.035 + vec2(uTime*0.012, uTime*0.006) + uSeed);
+        m = smoothstep(0.42, 0.78, m);
+        float camD = length(cameraPosition - vW);
+        float nearFade = smoothstep(8.0, 34.0, camD);
+        float a = min(0.2, m * low * above * nearFade * 0.12 * uK);      // víc vrstev přes sebe dřív dalo skoro bílou stěnu      // uK: hustota podle počasí (ranní mlha)
+        if(a < 0.003) discard;
+        vec3 dir = normalize(vW - cameraPosition);
+        float sun = pow(max(dot(dir, ${FOG_SUN_GLSL}), 0.0), 6.0);
+        vec3 col = mix(vec3(0.82,0.78,0.70), ${FOG_SUNCOL_GLSL}*1.2, sun*0.7);
+        col = d67Fog(col, vW, uFogCol, uFogD);
+        gl_FragColor = vec4(col, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  });
+  const ys = [0.45, 1.1, 1.9, 2.9].slice(0, layers);
+  ys.forEach((y,i)=>{ const m = new THREE.Mesh(new THREE.PlaneGeometry(MAP_HALF*2, MAP_HALF*2).rotateX(-Math.PI/2), mat(y, i*3.7+1.3)); m.position.y = y; m.renderOrder = 3; m.frustumCulled = false; g.add(m); });
+  return g;
+}
+
+// ---------------------------------------------------------------- chýše v2 (sedlová doškova střecha, rohové sloupky)
+const HUT_MATS = {};
+function hutMats(){
+  if(HUT_MATS.wall) return HUT_MATS;
+  HUT_MATS.wall = new THREE.MeshLambertMaterial({ map:TX('bamboo_c.jpg'), normalMap:NX('bamboo_n.jpg') });
+  HUT_MATS.thatch = new THREE.MeshLambertMaterial({ map:TX('thatch_c.jpg'), normalMap:NX('thatch_n.jpg'), normalScale:new THREE.Vector2(1.3,1.3), side:THREE.DoubleSide });
+  HUT_MATS.wood = new THREE.MeshLambertMaterial({ map:TX('bark_c.jpg', {repeat:1}), normalMap:NX('bark_n.jpg'), color:'#a08870' });
+  HUT_MATS.pole = new THREE.MeshLambertMaterial({ map:bambooTex(), color:'#c9b88a' });
+  HUT_MATS.frame = new THREE.MeshLambertMaterial({ map:TX('planks_c.jpg'), normalMap:NX('planks_n.jpg'), color:'#8f7a5c' });
+  HUT_MATS.earth = new THREE.MeshLambertMaterial({ map:TX('dirt_c.jpg'), normalMap:NX('dirt_n.jpg'), color:'#b9a488' });
+  HUT_MATS.cloth = new THREE.MeshLambertMaterial({ map:TX('canvas_c.jpg'), color:'#7f8fa8', side:THREE.DoubleSide });
+  HUT_MATS.mat = new THREE.MeshLambertMaterial({ map:TX('thatch_c.jpg'), color:'#e9dcae' });
+  HUT_MATS.clay = new THREE.MeshLambertMaterial({ color:'#8a5a3c' });
+  HUT_MATS.dark = new THREE.MeshBasicMaterial({ color:'#0d0b08' });
+  HUT_MATS.gable = new THREE.MeshLambertMaterial({ map:HUT_MATS.wall.map, side:THREE.DoubleSide });
+  return HUT_MATS;
+}
+function uvScale(geo, sx, sy){ const uv = geo.attributes.uv; for(let i=0;i<uv.count;i++){ uv.setXY(i, uv.getX(i)*sx, uv.getY(i)*sy); } return geo; }
+
+// střecha a štíty z modelu chýše (Meshy): vše nad korunou zdí a přesahy okapu; zdi zůstávají vlastní, aby se dalo vejít dovnitř
+const ROOFS = [
+  { file:'p_hutA.glb', wallTop:0.44, low:0.34, inX:0.75, inZ:0.84 },
+  { file:'p_hutB.glb', wallTop:0.44, low:0.34, inX:0.75, inZ:0.84 },
+];
+const roofCache = {};
+function loadRoof(i){
+  const def = ROOFS[i % ROOFS.length];
+  if(!roofCache[def.file]) roofCache[def.file] = new GLTFLoader().loadAsync('models/' + def.file).then(res=>{
+    let mesh = null; res.scene.updateMatrixWorld(true); res.scene.traverse(o=>{ if(o.isMesh && !mesh) mesh = o; });
+    const geo = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld); geo.computeBoundingBox();
+    const bb = geo.boundingBox, size = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+    const alongX = size.x > size.z, yTop = bb.min.y + size.y*def.wallTop, yLow = bb.min.y + size.y*def.low;
+    const hx = size.x/2*(alongX ? def.inZ : def.inX), hz = size.z/2*(alongX ? def.inX : def.inZ);
+    const pos = geo.attributes.position, idx = geo.index.array, keep = [];
+    for(let t=0;t<idx.length;t+=3){
+      let y = 0, out = false;
+      for(let k=0;k<3;k++){ const i2 = idx[t+k]; y += pos.getY(i2)/3; if(Math.abs(pos.getX(i2) - c.x) > hx || Math.abs(pos.getZ(i2) - c.z) > hz) out = true; }
+      if(y > yTop || (out && y > yLow)) keep.push(idx[t], idx[t+1], idx[t+2]);
+    }
+    const g2 = new THREE.BufferGeometry(); for(const k in geo.attributes) g2.setAttribute(k, geo.attributes[k]); g2.setIndex(keep);
+    const m = mesh.material.clone(); m.side = THREE.DoubleSide; m.metalnessMap = null; m.metalness = 0; m.roughness = 1; m.envMapIntensity = 0.3; m.color.multiplyScalar(1.15); if(m.map) m.map.anisotropy = 8;
+    return { geo:g2, mat:m, c, yTop, alongX, wallX:hx/1.04, wallZ:hz/1.04 };
+  }).catch(e=>{ console.warn('Model střechy se nenačetl, zůstává jednoduchá', e); return null; });
+  return roofCache[def.file];
+}
+let hutSeq = 0;
+export function buildHut2(h, groundY, opts = {}){
+  const M = hutMats();
+  const g = new THREE.Group();
+  const cx=(h.x1+h.x2)/2, cz=(h.z1+h.z2)/2, w=h.x2-h.x1, d=h.z2-h.z1;
+  const floorY = opts.floorY ?? groundY - 0.2;
+  const WH = 2.3, T = 0.16, gap = 0.7, DH = 1.95;
+  const add = (geo, mat, x, y, z, shadow=true)=>{ const m = new THREE.Mesh(geo, mat); m.position.set(x,y,z); m.castShadow = shadow; m.receiveShadow = true; g.add(m); return m; };
+  const wallX = (x, z1, z2, y0 = 0, hh = WH)=>{ const L=z2-z1; if(L<0.05) return; add(uvScale(new THREE.BoxGeometry(T, hh, L), L/1.6, hh/1.6), M.wall, x, floorY+y0+hh/2, (z1+z2)/2); };
+  const wallZ = (z, x1, x2, y0 = 0, hh = WH)=>{ const L=x2-x1; if(L<0.05) return; add(uvScale(new THREE.BoxGeometry(L, hh, T), L/1.6, hh/1.6), M.wall, (x1+x2)/2, floorY+y0+hh/2, z); };
+  const door = h.door || '+z';
+  // v58: stěny po stranách; ve dveřní stěně otvor dveří, na delších stěnách chýše na zemi skutečné okno (otvor 0,9 × 0,9 m – okenice kreslí doors.js)
+  const WIN = (a0, a1)=>(a0 + a1)/2 + (a1 - a0)*0.18;
+  for(const S of ['-x', '+x', '-z', '+z']){ const isX = S[1] === 'x', fixed = S === '-x' ? h.x1+T/2 : S === '+x' ? h.x2-T/2 : S === '-z' ? h.z1+T/2 : h.z2-T/2, a0 = isX ? h.z1 : h.x1, a1 = isX ? h.z2 : h.x2, mid = (a0 + a1)/2;
+    const Wl = isX ? (p, q, y0, hh)=>wallX(fixed, p, q, y0, hh) : (p, q, y0, hh)=>wallZ(fixed, p, q, y0, hh);
+    if(S === door){ Wl(a0, mid-gap); Wl(mid+gap, a1); Wl(mid-gap, mid+gap, DH+0.2, WH-DH-0.2); }
+    else if(a1 - a0 > 4.2 && !opts.floorY){ const wx = WIN(a0, a1); Wl(a0, wx-0.45); Wl(wx+0.45, a1); Wl(wx-0.45, wx+0.45, 0, 1.05); Wl(wx-0.45, wx+0.45, 1.95, WH-1.95); }
+    else Wl(a0, a1); }
+  // bambusová kostra: rohové a mezilehlé sloupky, vodorovné latě, hliněný sokl
+  const pole = (x1,y1,z1,x2,y2,z2,r)=>{ const a = new THREE.Vector3(x1,y1,z1), b = new THREE.Vector3(x2,y2,z2), L = a.distanceTo(b); const m = add(uvScale(new THREE.CylinderGeometry(r, r*1.08, L, 6), 1, L/1.5), M.pole, (x1+x2)/2, (y1+y2)/2, (z1+z2)/2); m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), b.sub(a).normalize()); if(r < 0.05) m.castShadow = false; return m; };
+  for(const [x,z] of [[h.x1,h.z1],[h.x2,h.z1],[h.x1,h.z2],[h.x2,h.z2]]) pole(x, floorY, z, x, floorY+WH+0.35, z, 0.085);
+  const o = 0.03;
+  for(const [side, ax, fixed, a0, a1] of [['-x','z',h.x1-o,h.z1,h.z2],['+x','z',h.x2+o,h.z1,h.z2],['-z','x',h.z1-o,h.x1,h.x2],['+z','x',h.z2+o,h.x1,h.x2]]){
+    const L = a1 - a0, n = Math.max(2, Math.round(L/1.5)), mid = (a0+a1)/2, isDoor = side === door;
+    const hasWin = !isDoor && L > 4.2 && !opts.floorY, winX = WIN(a0, a1);
+    for(let k=1;k<n;k++){ const t = a0 + L*k/n; if(isDoor && Math.abs(t - mid) < gap + 0.25) continue; if(hasWin && Math.abs(t - winX) < 0.55) continue; if(ax==='z') pole(fixed, floorY, t, fixed, floorY+WH, t, 0.04); else pole(t, floorY, fixed, t, floorY+WH, fixed, 0.04); }
+    for(const [yy, skip] of [[WH-0.12, false], [1.05, isDoor], [0.32, isDoor]]){
+      const segs = skip ? [[a0, mid-gap-0.05], [mid+gap+0.05, a1]] : [[a0, a1]];
+      if(hasWin && yy === 1.05){ for(const u of [winX - 0.47, winX + 0.47]){ if(ax==='z') pole(fixed, floorY+1.0, u, fixed, floorY+2.0, u, 0.03); else pole(u, floorY+1.0, fixed, u, floorY+2.0, fixed, 0.03); }      // rám okna
+        if(ax==='z') pole(fixed, floorY+1.97, winX-0.47, fixed, floorY+1.97, winX+0.47, 0.028); else pole(winX-0.47, floorY+1.97, fixed, winX+0.47, floorY+1.97, fixed, 0.028); }
+      for(const [s0, s1] of segs){ if(ax==='z') pole(fixed, floorY+yy, s0, fixed, floorY+yy, s1, 0.028); else pole(s0, floorY+yy, fixed, s1, floorY+yy, fixed, 0.028); }
+    }
+    // sokl z udusané hlíny
+    const segs = isDoor ? [[a0, mid-gap], [mid+gap, a1]] : [[a0, a1]];
+    for(const [s0, s1] of segs){ const sl = s1 - s0, geo = uvScale(new THREE.BoxGeometry(ax==='z' ? 0.34 : sl+0.3, 0.42, ax==='z' ? sl+0.3 : 0.34), sl/2, 0.3); add(geo, M.earth, ax==='z' ? fixed : (s0+s1)/2, floorY+0.2, ax==='z' ? (s0+s1)/2 : fixed, false); }
+    if(isDoor){      // zárubeň, překlad a napůl odhrnutý závěs
+      const jamb = (t)=>{ if(ax==='z') add(new THREE.BoxGeometry(0.2, DH+0.25, 0.09), M.frame, fixed-o, floorY+(DH+0.25)/2, t); else add(new THREE.BoxGeometry(0.09, DH+0.25, 0.2), M.frame, t, floorY+(DH+0.25)/2, fixed-o); };
+      jamb(mid-gap); jamb(mid+gap);
+      if(ax==='z') add(new THREE.BoxGeometry(0.22, 0.1, gap*2+0.3), M.frame, fixed-o, floorY+DH+0.25, mid); else add(new THREE.BoxGeometry(gap*2+0.3, 0.1, 0.22), M.frame, mid, floorY+DH+0.25, fixed-o);
+      const cur = new THREE.Mesh(uvScale(new THREE.PlaneGeometry(gap*0.95, DH-0.15, 4, 1), 1, 2), M.cloth); cur.castShadow = true;
+      { const pp = cur.geometry.attributes.position; for(let i=0;i<pp.count;i++) pp.setZ(i, Math.sin(pp.getX(i)*9)*0.035); cur.geometry.computeVertexNormals(); }
+      if(ax==='z'){ cur.rotation.y = Math.PI/2; cur.position.set(fixed-o, floorY+0.2+(DH-0.15)/2, mid-gap*0.5); } else cur.position.set(mid-gap*0.5, floorY+0.2+(DH-0.15)/2, fixed-o);
+      if(opts.floorY) g.add(cur);      // v57: chýše na zemi mají skutečné dveře (doors.js), závěs zůstává jen chýším na kůlech
+    } else if(L > 4.2 && !opts.floorY){   // okenice na jedné z delších stěn: tmavý výklenek a vyklopená bambusová okenice
+      const wx = mid + L*0.18, sgn = side[0]==='-' ? -1 : 1;
+      const rec = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.6), M.dark), sh = new THREE.Mesh(uvScale(new THREE.BoxGeometry(0.8, 0.65, 0.03), 0.5, 0.4), M.wall); sh.castShadow = true;
+      if(ax==='z'){ rec.rotation.y = sgn*Math.PI/2; rec.position.set(fixed+sgn*0.015, floorY+1.45, wx); sh.rotation.set(0, sgn*Math.PI/2, 0); sh.rotateX(-0.9); sh.position.set(fixed+sgn*0.3, floorY+1.62, wx); }
+      else { rec.rotation.y = sgn > 0 ? 0 : Math.PI; rec.position.set(wx, floorY+1.45, fixed+sgn*0.015); sh.rotation.y = sgn > 0 ? 0 : Math.PI; sh.rotateX(-0.9); sh.position.set(wx, floorY+1.62, fixed+sgn*0.3); }
+      /* v58: stříška a tmavý výklenek pryč – okno je skutečný otvor s okenicemi (doors.js) */
+    }
+  }
+  // vnitřek: udusaná podlaha, rohož na spaní, hliněné džbány
+  if(!opts.floorY){
+    const fl = new THREE.Mesh(uvScale(new THREE.PlaneGeometry(w-0.2, d-0.2).rotateX(-Math.PI/2), w/2.5, d/2.5), M.earth); fl.position.set(cx, groundY+0.035, cz); fl.receiveShadow = true; g.add(fl);
+    const hs = (a)=>((Math.sin(cx*12.9898+cz*78.233+a)*43758.5453)%1+1)%1, sx = hs(1) < 0.5 ? -1 : 1, sz = hs(2) < 0.5 ? -1 : 1;
+    const mat = new THREE.Mesh(uvScale(new THREE.BoxGeometry(0.85, 0.03, 1.85), 0.6, 1.2), M.mat); mat.position.set(cx + sx*(w/2-0.75), groundY+0.06, cz + sz*(d/2-1.25)); mat.receiveShadow = true; g.add(mat);
+    const jarG = new THREE.LatheGeometry([[0.001,0],[0.11,0],[0.2,0.14],[0.21,0.3],[0.13,0.44],[0.1,0.5],[0.12,0.53]].map(p=>new THREE.Vector2(p[0],p[1])), 10);
+    for(const [jx, jz, k] of [[-sx*(w/2-0.5), -sz*(d/2-0.5), 1], [-sx*(w/2-0.95), -sz*(d/2-0.45), 0.75]]) add(jarG, M.clay, cx+jx, groundY+0.03, cz+jz).scale.setScalar(k);
+  }
+  // sedlová střecha – hřeben podél delší strany (jednoduchá záloha, než se načte model střechy)
+  const roofG = new THREE.Group(); g.add(roofG);
+  const addR = (geo, mat, x, y, z)=>{ const m = new THREE.Mesh(geo, mat); m.position.set(x,y,z); m.castShadow = true; m.receiveShadow = true; roofG.add(m); return m; };
+  const alongX = w >= d, L = (alongX ? w : d) + 1.4, half = (alongX ? d : w)/2 + 0.75, rise = 1.9;
+  const slope = Math.atan2(rise, half), slab = Math.hypot(half, rise);
+  for(const s of [-1, 1]){
+    const geo = uvScale(new THREE.BoxGeometry(alongX ? L : slab, 0.25, alongX ? slab : L), 2.2, 2.2);
+    const m = addR(geo, M.thatch, cx + (alongX ? 0 : s*half/2), floorY + WH + rise/2 - 0.05, cz + (alongX ? s*half/2 : 0));
+    if(alongX) m.rotation.x = s*slope; else m.rotation.z = -s*slope;
+  }
+  addR(new THREE.BoxGeometry(alongX ? L : 0.35, 0.3, alongX ? 0.35 : L), M.thatch, cx, floorY+WH+rise+0.02, cz);
+  // štíty
+  const gable = new THREE.BufferGeometry();
+  const hw = (alongX ? d : w)/2;
+  const tri = alongX
+    ? (sx)=>[sx,floorY+WH,cz-hw, sx,floorY+WH,cz+hw, sx,floorY+WH+rise,cz]
+    : (sz)=>[cx-hw,floorY+WH,sz, cx+hw,floorY+WH,sz, cx,floorY+WH+rise,sz];
+  const gp = alongX ? [...tri(h.x1+T/2), ...tri(h.x2-T/2)] : [...tri(h.z1+T/2), ...tri(h.z2-T/2)];
+  gable.setAttribute('position', new THREE.Float32BufferAttribute(gp,3));
+  gable.setAttribute('uv', new THREE.Float32BufferAttribute([0,0,2,0,1,1.2, 0,0,2,0,1,1.2],2));
+  gable.computeVertexNormals();
+  const gm = new THREE.Mesh(gable, M.gable); gm.castShadow = true; roofG.add(gm);
+  if(!opts.floorY){
+    const seq = hutSeq++;
+    loadRoof(seq).then(R=>{
+      if(!R) return;
+      // model: hřeben podél jeho delší osy; koruna zdí modelu se napasuje na zdi chýše
+      const turn = R.alongX !== alongX, mw = turn ? R.wallZ*2 : R.wallX*2, md = turn ? R.wallX*2 : R.wallZ*2;
+      const m = new THREE.Mesh(R.geo, R.mat); m.castShadow = true; m.receiveShadow = true; m.position.set(-R.c.x, -R.yTop, -R.c.z);
+      const rot = new THREE.Group(); rot.rotation.y = (turn ? Math.PI/2 : 0) + (seq % 2 ? Math.PI : 0); rot.add(m);
+      const sc = new THREE.Group(); const kx = (w + 0.12)/mw, kz = (d + 0.12)/md; sc.scale.set(kx, (kx + kz)/2*1.02, kz); sc.add(rot);
+      sc.position.set(cx, floorY + WH - 0.03, cz);
+      roofG.clear(); roofG.add(sc);
+    });
+  }
+  return g;
+}
+
+export function buildStiltHut(p){
+  const M = hutMats();
+  const h = { x1:p.x-p.w/2, x2:p.x+p.w/2, z1:p.z-p.d/2, z2:p.z+p.d/2, door:p.door };
+  const g = buildHut2(h, p.floor, { floorY: p.floor });
+  // podlaha a kůly
+  const fl = new THREE.Mesh(uvScale(new THREE.BoxGeometry(p.w+0.8, 0.14, p.d+0.8), 3, 3), M.wood); fl.position.set(p.x, p.floor-0.07, p.z); fl.castShadow = fl.receiveShadow = true; g.add(fl);
+  for(const [dx,dz] of [[-1,-1],[1,-1],[-1,1],[1,1],[0,-1],[0,1]]){
+    const x = p.x + dx*(p.w/2), z = p.z + dz*(p.d/2), len = p.floor + 2.8;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.12,len,6), M.wood); post.position.set(x, p.floor - len/2, z); post.castShadow = true; g.add(post);
+  }
+  // žebřík k vodě
+  for(let k=0;k<7;k++){ const r = new THREE.Mesh(new THREE.BoxGeometry(0.6,0.05,0.05), M.wood); r.position.set(p.x, p.floor-0.3-k*0.32, p.z + (p.door==='-z' ? -1 : 1)*(p.d/2+0.5)); g.add(r); }
+  return g;
+}

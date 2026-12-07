@@ -1,0 +1,138 @@
+// ===================================================================
+//  DELTA 67 — AI pomocník pro editor map a misí (běží jen na serveru)
+//  Klíč k Claude API je v souboru ai-nastaveni.json ve složce hry vedle server.js. Hráčům ani editoru se NIKDY neposílá:
+//  editor pošle text (a případně obrázek) sem na server, server se zeptá Claude a vrátí jen návrh úprav.
+//  Kdo smí: počítač se serverem vždy; ostatní jen se správným heslem a do denního limitu.
+//  Zkouška bez klíče: AI_MOCK=1 node server.js (vrací předem dané úpravy, nic nestojí).
+// ===================================================================
+import fs from 'fs';
+import path from 'path';
+
+const TEMPLATE = {
+  '//': 'Sem vloz svuj klic k Claude API (zacina sk-ant-). Soubor nikomu neposilej a nedavej na GitHub.',
+  klic: '', model: 'claude-sonnet-5-5', heslo: '', denniLimit: 30, maxOdpoved: 6000,
+  '//server': 'Kamarad bez vlastniho klice: sem adresu hostitele s AI (napr. http://26.12.34.56:8067) a do heslo jeho heslo. Klic pak nechej prazdny.',
+  server: '',
+};
+
+const SYSTEM = `Jsi pomocník v editoru hry Delta 67 (střílečka z vietnamské války, mapa "Ba Lang" 480 × 480 m).
+Uživatel česky popíše, co chce na mapě nebo v misi změnit. Může přiložit obrázek (náčrt, mapku shora, fotku) – ber ho jako předlohu rozložení.
+Odpovídáš VŽDY nástrojem "navrh": krátká česká zpráva (co jsi udělal, na co si dát pozor) + seznam operací "ops". Editor operace ukáže a uživatel je potvrdí nebo zahodí.
+
+SOUŘADNICE: x = západ (−240) → východ (+240), z = sever (−240) → jih (+240), jednotky metry. Výška terénu v metrech, hladina vody je 0 (co je níž, je pod vodou).
+Ve zprávě STAV dostaneš důležitá místa (cíle, vesnice, základna, nástupy, řeka, mosty), už přidané objekty a celou rozpracovanou misi. Drž se jich: nestav věci do řeky, pokud to uživatel nechce, a jednotky dávej na souš.
+U obrázku: horní okraj = sever, levý = západ, pokud uživatel neřekne jinak; obrázek pokrývá celou mapu, pokud neřekne jinak.
+
+OPERACE PRO MAPU (režim "map"):
+{"op":"add","type":"hut","x":0,"z":0,"w":6,"d":5,"door":"+z"}   chýše (w,d 3–10; door "+x","-x","+z","-z")
+{"op":"add","type":"rock","x":0,"z":0,"r":1.4,"h":1.6}          balvan
+{"op":"add","type":"sandwall","x":0,"z":0,"len":4,"ang":0}       pytle s pískem (ang v radiánech)
+{"op":"add","type":"crate"|"drum"|"haystack"|"well","x":0,"z":0}
+{"op":"terrain","mode":"raise"|"lower","x":0,"z":0,"r":20,"amount":3}        kopec / prohlubeň (amount v metrech ve středu, okraj plynule do nuly)
+{"op":"terrain","mode":"flatten","x":0,"z":0,"r":20,"height":4}             srovnání na výšku
+{"op":"terrain","mode":"smooth","x":0,"z":0,"r":20}
+{"op":"terrain_line","mode":"raise"|"lower"|"flatten","pts":[[x,z],[x,z]],"r":8,"amount":2,"height":3}   hřeben, příkop, cesta, koryto podél lomené čáry
+{"op":"clear","x":0,"z":0,"r":10}                                 vykácet porost (stromy, keře, tráva)
+{"op":"move","key":"obj:A","x":0,"z":0}                           posun bodu (klíče jsou ve STAVU: obj:A…F, village:w, village:e, firebase, spawn:us, spawn:usFwd, spawn:usEast, spawn:vc)
+{"op":"delete_added","x":0,"z":0,"r":6}                           smaže přidané objekty v okruhu
+Nejde: nové druhy objektů, nové stromy, nová řeka jinde než úpravou terénu pod nulu, jiná velikost mapy. Když to uživatel chce, řekni to ve zprávě a nabídni nejbližší možné.
+
+OPERACE PRO MISI (režim "mission"):
+{"op":"mission","title":"…","briefing":"…","tod":"dawn"|"day"|"dusk"|"night","weather":"clear"|"rain"}
+{"op":"player","x":0,"z":0,"yaw":0,"team":"us"|"vc","cls":"rifle"|"gren"|"mg"|"medic"|"scout"|"marks"|"sniper"|"eng"|"radio"}
+{"op":"unit","id":"u5","name":"Hlídka u mostu","team":"vc"|"us"|"civ","x":0,"z":0,"count":3,"behavior":"guard"|"patrol"|"ambush"|"attack"|"follow"|"civ","cls":"rifle","spawn":"start"|"trigger","patrol":[[x,z],[x,z]]}
+{"op":"unit_set","id":"u1", …měněná pole…}                         úprava existující jednotky (id ze STAVU)
+{"op":"item","id":"i3","type":"ammo"|"medkit"|"radio"|"docs"|"explosive"|"rice","x":0,"z":0}
+{"op":"objective","id":"o2","type":"reach"|"kill"|"hold"|"pickup"|"destroy"|"survive","text":"…","x":0,"z":0,"r":8,"time":60,"target":"u1 nebo i1","shown":true}
+{"op":"trigger","id":"t2","name":"…","x":0,"z":0,"r":12,"who":"player"|"us"|"vc","once":true,"after":"o1","actions":[{"do":"msg","text":"…"},{"do":"spawn","unit":"u5","wait":3},{"do":"objective","obj":"o2","state":"show"|"done"},{"do":"kill","unit":"u2"},{"do":"scene","scene":"s1"},{"do":"win","text":"…"},{"do":"lose","text":"…"}]}
+{"op":"scene","id":"s1","name":"Úvod","when":"start"|"end"|"trigger","shots":[{"at":{"kind":"player"|"unit"|"objective"|"point","id":"u1","x":0,"z":0},"dist":10,"height":3,"angle":45,"move":"static"|"orbit"|"push","dur":4,"who":"Seržant","text":"titulek / věta dabingu"}]}
+{"op":"delete","id":"u3"}                                          smaže jednotku, předmět, cíl, spouštěč nebo scénu podle id
+Pravidla mise: nová id nesmí kolidovat s existujícími (u1, u2… / i… / o… / t… / s…). Chování "patrol" potřebuje trasu aspoň ze 2 bodů. Jednotka se "spawn":"trigger" se objeví až akcí {"do":"spawn"}.
+Cíle se plní v pořadí; první má "shown":true. Mise má mít konec: buď cíle (po splnění všech je výhra), nebo spouštěč s akcí "win".
+Když uživatel už jednotky rozmístil a jen popíše, co mají dělat, používej "unit_set" a neměň jim polohu.
+
+Buď střídmý: raději 5–40 dobře mířených operací než stovky. Když je zadání nejasné, udělej rozumný návrh a ve zprávě napiš, co sis domyslel.`;
+
+const TOOL = { name: 'navrh', description: 'Návrh úprav mapy nebo mise pro editor Delta 67.',
+  input_schema: { type: 'object', properties: { zprava: { type: 'string', description: 'Krátká česká zpráva pro uživatele.' }, ops: { type: 'array', items: { type: 'object', properties: { op: { type: 'string' } }, required: ['op'] } } }, required: ['zprava', 'ops'] } };
+
+export function createAi({ dir, isLocal, log = console.log }){
+  const FILE = path.join(dir, 'ai-nastaveni.json');
+  try { if(!fs.existsSync(FILE)) fs.writeFileSync(FILE, JSON.stringify(TEMPLATE, null, 2) + '\n'); } catch {}
+  const cfg = ()=>{ try { return { ...TEMPLATE, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch { return { ...TEMPLATE }; } };
+  const used = new Map();      // adresa|den → počet požadavků
+  const day = ()=>new Date().toISOString().slice(0, 10);
+  const MOCK = process.env.AI_MOCK === '1';
+  const send = (res, code, o)=>{ res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
+
+  function mock(mode){
+    return mode === 'mission'
+      ? { zprava: 'ZKOUŠKA (bez AI): přidal jsem hlídku Vietcongu, cíl a úvodní scénu.', ops: [
+          { op: 'unit', id: 'u90', name: 'Zkušební hlídka', team: 'vc', x: 60, z: 10, count: 3, behavior: 'patrol', cls: 'rifle', spawn: 'start', patrol: [[60, 10], [90, 20]] },
+          { op: 'objective', id: 'o90', type: 'kill', text: 'Zneškodni hlídku', target: 'u90', shown: true },
+          { op: 'scene', id: 's90', name: 'Úvod', when: 'start', shots: [{ at: { kind: 'player' }, dist: 8, height: 2.5, angle: 30, move: 'orbit', dur: 4, who: 'Velitel', text: 'Hlídka je u mostu. Jděte na to.' }] }] }
+      : { zprava: 'ZKOUŠKA (bez AI): přidal jsem pahorek, chýši a pytle s pískem.', ops: [
+          { op: 'terrain', mode: 'raise', x: -40, z: 80, r: 18, amount: 3 }, { op: 'add', type: 'hut', x: -40, z: 100, w: 6, d: 5, door: '+z' },
+          { op: 'add', type: 'sandwall', x: -34, z: 108, len: 5, ang: 0.3 }, { op: 'clear', x: -40, z: 100, r: 10 }] };
+  }
+
+  async function ask(c, body){
+    const content = [];
+    const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(body.image || ''));
+    if(m) content.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+    content.push({ type: 'text', text: `REŽIM: ${body.mode === 'mission' ? 'mission' : 'map'}\n\nSTAV:\n${String(body.state || '').slice(0, 120000)}\n\nZADÁNÍ UŽIVATELE:\n${String(body.text || '').slice(0, 4000)}` });
+    const msgs = [];
+    for(const h of (Array.isArray(body.history) ? body.history : []).slice(-6)) if(h && (h.role === 'user' || h.role === 'assistant') && h.text) msgs.push({ role: h.role, content: String(h.text).slice(0, 2000) });
+    msgs.push({ role: 'user', content });
+    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': c.klic, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: c.model, max_tokens: Math.max(500, Math.min(16000, c.maxOdpoved | 0)), system: SYSTEM, tools: [TOOL], tool_choice: { type: 'tool', name: 'navrh' }, messages: msgs }) });
+    const j = await r.json().catch(()=>null);
+    if(!r.ok) throw new Error(r.status === 401 ? 'Klíč k AI neplatí (zkontroluj ai-nastaveni.json).' : r.status === 429 ? 'AI je teď přetížená nebo došel limit – zkus to za chvíli.' : r.status === 400 && /credit|billing/i.test(j?.error?.message || '') ? 'Na účtu k AI došel kredit.' : `AI vrátila chybu ${r.status}: ${String(j?.error?.message || '').slice(0, 200)}`);
+    const t = (j?.content || []).find(b=>b.type === 'tool_use');
+    if(!t || !t.input) throw new Error('AI neposlala návrh ve správném tvaru. Zkus zadání napsat znovu.');
+    return { zprava: String(t.input.zprava || ''), ops: Array.isArray(t.input.ops) ? t.input.ops.slice(0, 400) : [], usage: j.usage || null };
+  }
+
+  // kamarád bez klíče: jeho server požadavky z editoru jen přepošle na server hostitele (s heslem z vlastního ai-nastaveni.json)
+  async function relay(req, res, c, u){
+    const base = String(c.server).replace(/\/+$/, ''), ctl = new AbortController(), tm = setTimeout(()=>ctl.abort(), 120000);
+    try {
+      if(u.pathname === '/ai/status'){ const j = await fetch(base + '/ai/status', { signal:ctl.signal }).then(r=>r.json());
+        return send(res, 200, { ...j, local:true, needPass:false, relay:base, model:(j.model || '') + ' přes ' + base, ready:!!j.ready && !!c.heslo, ...(c.heslo ? {} : { error:'Chybí heslo hostitele v ai-nastaveni.json' }) }); }
+      let body = ''; for await (const d of req){ body += d; if(body.length > 7e6) return send(res, 413, { ok:false, error:'Moc velký požadavek.' }); }
+      const b = JSON.parse(body || '{}'); b.pass = c.heslo;
+      const j = await fetch(base + '/ai', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(b), signal:ctl.signal }).then(r=>r.json());
+      return send(res, 200, j);
+    } catch(e){ return send(res, 200, { ok:false, ready:false, error:`Server hostitele s AI (${base}) neodpovídá: ${e.name === 'AbortError' ? 'vypršel čas' : e.message}. Běží u něj server a jste ve stejné síti (Radmin VPN)?` }); }
+    finally { clearTimeout(tm); }
+  }
+
+  function handle(req, res){
+    const c = cfg(), local = isLocal(req.socket.remoteAddress), ready = MOCK || !!c.klic;
+    if(!c.klic && !MOCK && c.server && local) return relay(req, res, c, new URL(req.url, 'http://x'));
+    const key = (req.socket.remoteAddress || '?') + '|' + day(), n = used.get(key) || 0, limit = local ? c.denniLimit * 5 : c.denniLimit;
+    const u = new URL(req.url, 'http://x');
+    if(u.pathname === '/ai/status') return send(res, 200, { ok: true, ready, mock: MOCK, local, needPass: !local, passSet: !!c.heslo, model: MOCK ? 'zkouška' : c.model, left: Math.max(0, limit - n) });
+    if(u.pathname !== '/ai' || req.method !== 'POST') return send(res, 404, { ok: false, error: 'Neznámá adresa.' });
+    let body = '', big = false;
+    req.on('data', d=>{ body += d; if(body.length > 7e6){ big = true; req.destroy(); } });
+    req.on('end', async ()=>{
+      if(big) return;
+      let b; try { b = JSON.parse(body); } catch { return send(res, 400, { ok: false, error: 'Špatný požadavek.' }); }
+      if(!ready) return send(res, 200, { ok: false, error: 'AI není zapnutá: hostitel musí do souboru ai-nastaveni.json (vedle server.js) vložit klíč k Claude API a restartovat server.' });
+      if(!local){
+        if(!c.heslo) return send(res, 200, { ok: false, error: 'Hostitel nenastavil heslo pro AI (ai-nastaveni.json → heslo). Bez něj smí AI používat jen on.' });
+        if(String(b.pass || '') !== String(c.heslo)) return send(res, 200, { ok: false, error: 'Špatné heslo pro AI.', pass: true });
+      }
+      if(n >= limit) return send(res, 200, { ok: false, error: `Dnešní limit ${limit} požadavků je vyčerpaný. Zítra znovu, nebo ať hostitel zvedne denniLimit.` });
+      used.set(key, n + 1);
+      try {
+        const out = MOCK ? mock(b.mode) : await ask(c, b);
+        log(`[ai] ${local ? 'hostitel' : req.socket.remoteAddress} · ${b.mode} · ${out.ops.length} operací${out.usage ? ` · ${out.usage.input_tokens}+${out.usage.output_tokens} tokenů` : ''}`);
+        send(res, 200, { ok: true, message: out.zprava, ops: out.ops, left: Math.max(0, limit - n - 1), usage: out.usage || null });
+      } catch(e){ used.set(key, n); send(res, 200, { ok: false, error: String(e.message || e).slice(0, 400) }); }
+    });
+  }
+  return { handle };
+}

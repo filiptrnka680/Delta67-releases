@@ -1,0 +1,262 @@
+// ===================================================================
+//  DELTA 67 — desktopová aplikace (Electron)
+//  Jedna ikona místo START.bat a DELTA67.bat. Aplikace sama žádný herní server nezakládá:
+//   - soubory hry posílá jen tomuto oknu (malý místní server na 127.0.0.1, port 8068+),
+//   - herní server (server.js) spustí teprve tlačítko „Založit hru“ v menu Multiplayer, jako samostatný proces,
+//   - ke kamarádovi se hráč připojí adresou nebo vyhledáním v síti.
+//  Hraje se vždy přes ?host=adresa:port, takže modely jdou z vlastního disku a po síti jen hra.
+//  Vyzkoušení:  npm run app        Výroba exe:  VYROBIT-EXE.bat (nebo npm run dist)
+// ===================================================================
+const { app, BrowserWindow, ipcMain, shell, Menu, dialog } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const dgram = require('node:dgram');
+const { fork } = require('node:child_process');
+
+const ROOT = path.join(__dirname, '..');
+const PUBLIC = path.join(ROOT, 'public');
+const GAME_PORT = 8067;
+let win = null, filesPort = 0, srv = null;      // srv = běžící herní server { proc, port, log[], opts }
+
+// ---------------------------------------------------------------- záznam (log) pro případ pádu
+// Exe: %APPDATA%\Delta 67\logs (přenosná verze se rozbaluje pokaždé jinam, proto ne vedle exe). Spuštění přes „npm run app“: složka logs ve hře.
+// aplikace-*.log = okno hry (pády okna, grafického procesu, chyby ze hry), server-*.log = herní server po „Založit hru“. F10 otevře složku.
+let LOGDIR = '', LOGFILE = '';
+const p2 = n=>String(n).padStart(2, '0');
+function alog(tag, text){
+  if(!LOGFILE) return; const t = new Date();
+  try { fs.appendFileSync(LOGFILE, `${p2(t.getHours())}:${p2(t.getMinutes())}:${p2(t.getSeconds())}.${String(t.getMilliseconds()).padStart(3, '0')} ${tag} ${String(text).replace(/\r?\n/g, '\n               ')}\n`); } catch {}
+}
+function initLog(){
+  for(const c of [app.isPackaged ? path.join(app.getPath('userData'), 'logs') : path.join(ROOT, 'logs'), path.join(app.getPath('userData'), 'logs'), path.join(os.tmpdir(), 'delta67-logs')]){
+    try { fs.mkdirSync(c, { recursive:true }); fs.accessSync(c, fs.constants.W_OK); LOGDIR = c; break; } catch {} }
+  if(!LOGDIR) return;
+  const d = new Date();
+  LOGFILE = path.join(LOGDIR, `aplikace-${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}.log`);
+  try { const old = fs.readdirSync(LOGDIR).filter(n=>n.startsWith('aplikace-') && n.endsWith('.log')).sort(); for(const n of old.slice(0, Math.max(0, old.length - 19))) fs.unlinkSync(path.join(LOGDIR, n)); } catch {}
+  alog(' ', `=== DELTA 67 aplikace ${app.getVersion()} · ${d.toLocaleString('cs-CZ')} · Electron ${process.versions.electron} · Chrome ${process.versions.chrome} · ${os.type()} ${os.release()} ${os.arch()} · ${os.cpus().length}× ${(os.cpus()[0] || {}).model || '?'} · RAM ${Math.round(os.totalmem()/1e9)} GB ===`);
+  app.getGPUInfo('basic').then(g=>alog(' ', 'grafika: ' + JSON.stringify((g.gpuDevice || []).map(x=>({ vendorId:x.vendorId, deviceId:x.deviceId, active:x.active, driver:x.driverVersion }))))).catch(()=>{});
+}
+process.on('uncaughtException', e=>alog('!', '[CHYBA] aplikace: ' + (e && e.stack || e)));
+process.on('unhandledRejection', e=>alog('!', '[CHYBA] aplikace (odmítnutí): ' + (e && e.stack || e)));
+// pád okna hry (došlá paměť, pád grafiky…): zapsat a nabídnout nové načtení
+let goneAt = 0;
+app.on('render-process-gone', (e, wc, d)=>{
+  alog('!', `[PÁD] okno hry skončilo: ${d.reason}, kód ${d.exitCode}`);
+  if(d.reason === 'clean-exit' || !win || win.isDestroyed()) return;
+  const now = Date.now(), again = now - goneAt < 30000; goneAt = now;
+  dialog.showMessageBox(win, { type:'error', title:'Delta 67', message:'Hra spadla' + (d.reason === 'oom' ? ' – došla paměť.' : d.reason === 'crashed' ? '.' : ` (${d.reason}).`),
+    detail:'Záznam o pádu je ve složce:\n' + LOGDIR + (again ? '\n\nSpadla podruhé krátce po sobě. Zkus v Nastavení nižší grafiku.' : ''), buttons:['Načíst hru znovu', 'Otevřít složku se záznamy', 'Konec'], defaultId:0, cancelId:2 })
+    .then(r=>{ if(r.response === 2){ app.quit(); return; } if(r.response === 1) shell.openPath(LOGDIR); if(win && !win.isDestroyed()) win.reload(); }).catch(()=>{});
+});
+app.on('child-process-gone', (e, d)=>alog('!', `[PÁD] pomocný proces ${d.type}${d.name ? ' (' + d.name + ')' : ''} skončil: ${d.reason}, kód ${d.exitCode}${d.type === 'GPU' ? ' – pád grafického procesu (ovladač grafické karty)' : ''}`));
+
+// jen jedno okno hry: druhé spuštění ikony přepne na už otevřenou hru
+if(!app.requestSingleInstanceLock()){ app.quit(); return; }
+app.on('second-instance', ()=>{ if(win){ if(win.isMinimized()) win.restore(); win.focus(); } });
+// zvuk džungle a menu hned po spuštění, bez nutnosti kliknout
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// v51: výkon na noteboocích. Notebooky se dvěma kartami (Intel + NVIDIA/AMD) často spustí hru na slabé integrované –
+// požádáme o výkonnou kartu; a nevypínat grafické zrychlení kvůli „černé listině“ starších ovladačů (jinak hra běží procesorem).
+app.commandLine.appendSwitch('force_high_performance_gpu');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+// Windows si volbu karty pamatuje pro cestu k exe (Nastavení → Systém → Obrazovka → Grafika). Nainstalovaná hra má stálou cestu,
+// takže ji tam jednou zapíšeme jako „Vysoký výkon“ – platí od dalšího spuštění. Když už si to hráč nastavil sám, nesaháme na to.
+function preferGpu(){
+  if(process.platform !== 'win32' || !app.isPackaged) return;
+  const { execFile } = require('node:child_process'), KEY = 'HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences', exe = process.execPath;
+  execFile('reg', ['query', KEY, '/v', exe], { windowsHide:true }, err=>{
+    if(!err) return;      // hodnota už existuje (naše nebo hráčova)
+    execFile('reg', ['add', KEY, '/v', exe, '/t', 'REG_SZ', '/d', 'GpuPreference=2;', '/f'], { windowsHide:true }, e=>alog(e ? '!' : ' ', e ? '[GRAFIKA] nepodařilo se nastavit výkonnou kartu: ' + e.message : '[GRAFIKA] Windows: hra nastavena na výkonnou grafickou kartu (platí od dalšího spuštění)'));
+  });
+}
+
+// ---------------------------------------------------------------- soubory hry jen pro tohle okno
+const MIME = { '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.css':'text/css', '.png':'image/png', '.webp':'image/webp', '.json':'application/json', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.glb':'model/gltf-binary', '.wav':'audio/wav', '.ogg':'audio/ogg', '.mp3':'audio/mpeg' };
+function startFiles(){
+  return new Promise(resolve=>{
+    const server = http.createServer((req, res)=>{
+      let p = decodeURIComponent(req.url.split('?')[0]);
+      if(p === '/info'){ res.writeHead(200, { 'Content-Type':'application/json' }); res.end(JSON.stringify({ static:true, app:true })); return; }
+      if(p === '/clog'){      // chyby z okna hry (public/errlog.js) → aplikace-*.log
+        let body = ''; req.on('data', c=>{ body += c; if(body.length > 60000) req.destroy(); });
+        req.on('end', ()=>{ try { const o = JSON.parse(body); for(const x of (Array.isArray(o.list) ? o.list : []).slice(0, 20)) alog(x.lvl === 'chyba' || x.lvl === 'pad' ? '!' : ' ', `[hra ${String(o.name || '?').slice(0, 24)}] ${String(x.lvl || '').slice(0, 12)}: ${String(x.msg || '').slice(0, 3000)}`); } catch {} res.writeHead(204); res.end(); });
+        return;
+      }
+      if(p === '/') p = '/index.html';
+      const file = path.normalize(path.join(PUBLIC, p));
+      if(!file.startsWith(PUBLIC)){ res.writeHead(403); res.end(); return; }
+      fs.stat(file, (err, st)=>{
+        if(err || !st.isFile()){ res.writeHead(404); res.end('404'); return; }
+        res.writeHead(200, { 'Content-Type':MIME[path.extname(file)] || 'application/octet-stream', 'Content-Length':st.size, 'Cache-Control':'no-cache' });
+        fs.createReadStream(file).on('error', ()=>res.destroy()).pipe(res);
+      });
+    });
+    // pevný port, aby si prohlížeč pamatoval nastavení (8068, když je obsazený, tak další)
+    let port = 8068;
+    server.on('error', ()=>{ if(++port > 8090){ resolve(0); return; } server.listen(port, '127.0.0.1'); });
+    server.listen(port, '127.0.0.1', ()=>resolve(port));
+  });
+}
+
+// odpověď /info ze serveru hry (vlastního nebo cizího), nebo null
+function getInfo(host, port = GAME_PORT, timeout = 1500){
+  return new Promise(res=>{
+    const rq = http.get({ host, port, path:'/info', timeout }, r=>{ let b = ''; r.on('data', d=>b += d); r.on('end', ()=>{ try { res(JSON.parse(b)); } catch { res(null); } }); });
+    rq.on('timeout', ()=>{ rq.destroy(); res(null); }); rq.on('error', ()=>res(null));
+  });
+}
+
+// ---------------------------------------------------------------- herní server (Založit hru)
+const clean = (v, list, def)=>list.includes(v) ? v : def;
+async function hostGame(o = {}){
+  if(srv && srv.proc.exitCode === null) return { ok:true, port:srv.port, already:true };
+  const existing = await getInfo('127.0.0.1', GAME_PORT, 600);
+  if(existing && !existing.static) return { ok:true, port:GAME_PORT, foreign:true };      // na tomhle PC už server běží (START.bat)
+  const env = { ...process.env, PORT:String(GAME_PORT),
+    SERVERNAME:String(o.name || '').replace(/[<>"]/g, '').slice(0, 32),
+    BOTS:String(Math.max(0, Math.min(8, Math.round(+o.bots || 0)))),
+    BOTDIFF:clean(o.diff, ['easy', 'normal', 'hard'], 'normal'),
+    ROUNDMIN:String([10, 15, 20, 25, 30, 45, 60].includes(+o.rmin) ? +o.rmin : 25),
+    TOD:clean(o.tod, ['dawn', 'day', 'dusk'], 'day'),
+    WEATHER:clean(o.weather, ['clear', 'rain'], 'clear'),
+    HITCHECK:o.hitcheck === false ? '0' : '1',
+    MAP:String(o.map || ''), MODE:String(o.mode || ''), D67_LOGDIR:LOGDIR };
+  delete env.STATIC; delete env.SIM; delete env.D67_EMBED;
+  const log = [], add = d=>{ for(const l of String(d).split(/\r?\n/)) if(l.trim()){ log.push(l); if(log.length > 300) log.shift(); } };
+  const proc = fork(path.join(ROOT, 'server.js'), [], { cwd:ROOT, env, stdio:['ignore', 'pipe', 'pipe', 'ipc'] });
+  proc.stdout.on('data', add); proc.stderr.on('data', add);
+  alog(' ', `herní server se spouští (boti ${env.BOTS}, obtížnost ${env.BOTDIFF}, ${env.TOD}, ${env.WEATHER})`);
+  proc.on('exit', (code, sig)=>alog(code ? '!' : ' ', `herní server skončil, kód ${code}${sig ? ', signál ' + sig : ''}${code ? '\n' + log.slice(-15).join('\n') : ''}`));
+  proc.on('error', e=>alog('!', '[CHYBA] herní server nejde spustit: ' + e.message));
+  srv = { proc, port:GAME_PORT, log, opts:o };
+  for(let i = 0; i < 60; i++){
+    if(proc.exitCode !== null) return { ok:false, error:'Server se nespustil.', log:log.slice(-12) };
+    if(await getInfo('127.0.0.1', GAME_PORT, 400)) return { ok:true, port:GAME_PORT };
+    await new Promise(r=>setTimeout(r, 200));
+  }
+  return { ok:false, error:'Server nenaběhl včas.', log:log.slice(-12) };
+}
+function stopGame(){ if(srv && srv.proc.exitCode === null) try { srv.proc.kill(); } catch {} srv = null; return true; }
+
+// ---------------------------------------------------------------- vyhledání her v síti
+// UDP dotaz „D67?" na všechny sítě (Radmin VPN, domácí síť), servery odpoví
+function findGames(ms = 2200){
+  return new Promise(resolve=>{
+    const found = new Map(), socks = [], q = Buffer.from('D67?');
+    const rank = ip => ip.startsWith('26.') ? 0 : ip.startsWith('127.') ? 2 : 1;      // Radmin má přednost
+    for(const list of Object.values(os.networkInterfaces())) for(const a of list || []){
+      if(a.family !== 'IPv4' || a.address.startsWith('169.254.')) continue;
+      const s = dgram.createSocket({ type:'udp4' });
+      s.on('error', ()=>{ try { s.close(); } catch {} });
+      s.on('message', (msg, r)=>{
+        let o; try { o = JSON.parse(String(msg)); } catch { return; }
+        if(!o || o.d67 !== 1) return;
+        const key = o.pc + ':' + o.port, cur = found.get(key);
+        if(!cur || rank(r.address) < rank(cur.ip)) found.set(key, { ip:r.address, port:o.port, pc:o.pc, name:o.name || '', host:o.host, players:o.players, lobby:o.lobby, ver:o.ver, self:a.internal || r.address === a.address });
+      });
+      s.bind(0, a.address, ()=>{
+        try { s.setBroadcast(true); } catch {}
+        const ip = a.address.split('.').map(Number), m = (a.netmask || '255.255.255.0').split('.').map(Number);
+        const bc = a.internal ? a.address : ip.map((b, i)=>b | (255 - m[i])).join('.');
+        const send = ()=>{ for(const t of a.internal ? [bc] : [bc, '255.255.255.255']) s.send(q, GAME_PORT, t, ()=>{}); };
+        send(); setTimeout(send, 700); setTimeout(send, 1400);      // třikrát, kdyby se dotaz ztratil
+      });
+      socks.push(s);
+    }
+    setTimeout(()=>{ for(const s of socks) try { s.close(); } catch {}
+      resolve([...found.values()].sort((a, b)=>rank(a.ip) - rank(b.ip))); }, ms);
+  });
+}
+
+// ---------------------------------------------------------------- aktualizace hry z hostitele (v53)
+// V Multiplayeru u serveru s jinou verzí je tlačítko „Aktualizovat“: hra si z toho serveru stáhne změněné soubory (jen vydání podepsané
+// klíčem vydavatele – stejná kontrola jako při spuštění exe) a sama se spustí znovu. Hostitel k tomu nic neposílá, stačí mu běžící hra.
+let updBusy = false;
+async function updateFrom(addr){
+  const fromGithub = addr === 'github';
+  if(!fromGithub) addr = String(addr || '').trim().replace(/^https?:\/\//i, '').replace(/[\/\s].*$/, '').slice(0, 100);
+  if(!addr) return { ok:false, error:'Chybí adresa serveru.' };
+  if(updBusy) return { ok:false, error:'Aktualizace už běží.' };
+  if(!app.isPackaged && process.env.D67_AKTUALIZACE !== '1') return { ok:false, error:'Hra spuštěná ze zdrojáků se takhle neaktualizuje (použij STAHNOUT-ZMENY.bat).' };
+  if(srv && srv.proc.exitCode === null) return { ok:false, error:'Běží tvůj vlastní server. Nejdřív ho vypni (Multiplayer → Vypnout server).' };
+  let V, PUB = ''; try { V = require('./vydani.cjs'); PUB = V.readPub(path.join(process.resourcesPath || '', 'app', 'app')) || V.readPub(__dirname); } catch(e){ return { ok:false, error:'Chybí část hry pro aktualizace: ' + e.message }; }
+  if(!PUB) return { ok:false, error:'Ve hře chybí veřejný klíč vydavatele – aktualizaci nejde ověřit.' };
+  if(fromGithub){ addr = V.githubAddr ? V.githubAddr(pubDirs()) : ''; if(!addr) return { ok:false, error:'Hra nemá nastavenou adresu vydání na GitHubu.' }; }
+  updBusy = true; let last = 0;
+  try {
+    const exeDir = path.dirname(process.execPath), portable = path.resolve(ROOT) === path.resolve(exeDir, 'hra');
+    const r = await V.update({ addr, root:ROOT, pubPem:PUB, stage:path.join(portable ? exeDir : app.getPath('userData'), 'stazeno'), timeout:5000,
+      onStatus:st=>{ const now = Date.now(); if(now - last < 120) return; last = now; if(win && !win.isDestroyed()) win.webContents.send('d67:updprog', { i:st.i, n:st.n, done:st.done, total:st.total, file:st.file }); } });
+    alog(r.state === 'aktualizovano' || r.state === 'aktualni' ? ' ' : '!', `aktualizace z ${addr}: ${r.state}${r.ver ? ', verze ' + r.ver : ''}${r.changed != null ? ', změněno ' + r.changed : ''}${r.error ? ' – ' + r.error : ''}`);
+    if(r.state === 'aktualizovano'){
+      if(!fromGithub) try { fs.writeFileSync(path.join(portable ? exeDir : app.getPath('userData'), 'aktualizace-adresa.txt'), addr + '\r\n'); } catch {}      // příště to z téhle adresy zkusí i spouštěč a AKTUALIZOVAT.bat
+      setTimeout(()=>{ app.relaunch(); app.exit(0); }, 1500);
+      return { ok:true, ver:r.ver, changed:r.changed, restart:true };
+    }
+    if(r.state === 'aktualni') return { ok:true, ver:r.ver, same:true, note:r.note || '' };
+    return { ok:false, error:r.state === 'odmitnuto' ? 'Vydání odmítnuto: ' + r.error : (/odpověděl 404/.test(r.error || '') ? 'Server nemá podepsané vydání. Hostitel ať spustí AKTUALIZACE-PRO-KAMARADY.bat.' : 'Stahování se nepovedlo: ' + (r.error || 'server neodpovídá')) };
+  } catch(e){ alog('!', '[CHYBA] aktualizace: ' + (e && e.stack || e)); return { ok:false, error:String(e && e.message || e) }; }
+  finally { updBusy = false; }
+}
+ipcMain.handle('d67:update', (e, addr)=>updateFrom(addr));
+// v54: je na GitHubu novější verze? (hlavní menu se ptá po spuštění a pak občas; jen exe). Nic nestahuje – jen přečte podepsaný seznam.
+const pubDirs = ()=>[__dirname, path.join(process.resourcesPath || '', 'app', 'app')];
+async function updateCheck(){
+  if(!app.isPackaged && process.env.D67_AKTUALIZACE !== '1') return { ok:false, dev:true };
+  try { const V = require('./vydani.cjs'); if(!V.peek) return { ok:false };
+    const PUB = V.readPub(path.join(process.resourcesPath || '', 'app', 'app')) || V.readPub(__dirname), addr = V.githubAddr(pubDirs());
+    if(!PUB || !addr) return { ok:false };
+    const r = await V.peek({ addr, root:ROOT, pubPem:PUB, timeout:6000 });
+    return { ok:true, newer:r.newer && r.files > 0, ver:r.ver, cur:r.cur, files:r.files, bytes:r.bytes, time:r.time };
+  } catch(e){ return { ok:false, error:String(e && e.message || e) }; }
+}
+ipcMain.handle('d67:updcheck', ()=>updateCheck());
+ipcMain.handle('d67:find', ()=>findGames());
+ipcMain.handle('d67:host', (e, o)=>hostGame(o));
+ipcMain.handle('d67:stop', ()=>stopGame());
+ipcMain.handle('d67:status', ()=>({ running:!!(srv && srv.proc.exitCode === null), port:srv?.port || 0, opts:srv?.opts || null, log:srv ? srv.log.slice(-200) : [] }));
+ipcMain.handle('d67:quit', ()=>app.quit());
+ipcMain.handle('d67:fullscreen', ()=>{ if(win) win.setFullScreen(!win.isFullScreen()); });
+ipcMain.handle('d67:gesture', async (e)=>{ try { await e.sender.executeJavaScript('window.__d67lock && window.__d67lock()', true); } catch {} });      // v62: Esc v pauze – zachycení myši potřebuje „gesto uživatele“, klávesa Esc ho prohlížeči nedává
+ipcMain.handle('d67:shot', async (e)=>{ try { const im = await e.sender.capturePage(); return 'data:image/jpeg;base64,' + im.toJPEG(90).toString('base64'); } catch { return ''; } });      // v61: snímek celého okna i s menu (hlášení F1 v menu)
+ipcMain.handle('d67:logs',()=>{ if(LOGDIR) shell.openPath(LOGDIR); return LOGDIR; });
+
+// ---------------------------------------------------------------- okno
+async function createWindow(){
+  win = new BrowserWindow({
+    width:1600, height:900, minWidth:1024, minHeight:640, backgroundColor:'#0b0d0a', title:'Delta 67', show:false, icon:path.join(__dirname, 'ikona.ico'),
+    autoHideMenuBar:true,
+    webPreferences:{ preload:path.join(__dirname, 'preload.cjs'), contextIsolation:true, nodeIntegration:false, backgroundThrottling:false },
+  });
+  Menu.setApplicationMenu(null);
+  win.once('ready-to-show', ()=>win.show());
+  // F11 = celá obrazovka, F12 = vývojářské nástroje (ladění)
+  win.webContents.on('before-input-event', (e, i)=>{
+    if(i.type !== 'keyDown') return;
+    if(i.key === 'F11'){ win.setFullScreen(!win.isFullScreen()); e.preventDefault(); }
+    if(i.key === 'F12'){ win.webContents.toggleDevTools(); e.preventDefault(); }
+    if(i.key === 'F10' && LOGDIR){ shell.openPath(LOGDIR); e.preventDefault(); }      // složka se záznamy (logy)
+  });
+  win.on('unresponsive', ()=>alog('!', '[POZOR] okno hry neodpovídá (zaseknutí)'));
+  win.on('responsive', ()=>alog(' ', 'okno hry zase odpovídá'));
+  win.webContents.on('did-fail-load', (e, code, desc, url, main)=>{ if(main) alog('!', `[CHYBA] stránka hry se nenačetla: ${desc} (${code}) ${url}`); });
+  // odkazy ven (třeba na web) do normálního prohlížeče, ne do okna hry
+  // v54: editor (F6 na dev mapě) se otevírá v dalším okně hry, ne v prohlížeči – hra běží dál a úpravy jsou v ní hned vidět
+  win.webContents.setWindowOpenHandler(({ url })=>{
+    let u = null; try { u = new URL(url); } catch {}
+    if(u && u.protocol === 'http:' && u.pathname === '/editor.html')      // editor herního serveru (vlastního i hostitelova)
+      return { action:'allow', overrideBrowserWindowOptions:{ width:1500, height:900, minWidth:1000, minHeight:600, backgroundColor:'#0b0d0a', title:'Delta 67 – editor', icon:path.join(__dirname, 'ikona.ico'), autoHideMenuBar:true,
+        webPreferences:{ contextIsolation:true, nodeIntegration:false } } };
+    shell.openExternal(url); return { action:'deny' }; });
+  win.webContents.on('did-create-window', w=>{ w.setMenuBarVisibility(false); w.webContents.setWindowOpenHandler(({ url })=>{ shell.openExternal(url); return { action:'deny' }; }); });
+  filesPort = await startFiles();
+  alog(' ', filesPort ? `soubory hry na http://localhost:${filesPort}/` : '[CHYBA] nepodařilo se otevřít místní port 8068–8090 pro soubory hry');
+  win.loadURL(`http://localhost:${filesPort}/`);
+}
+
+app.whenReady().then(()=>{ initLog(); preferGpu(); return createWindow(); });
+app.on('window-all-closed', ()=>app.quit());
+app.on('will-quit', ()=>{ alog(' ', '--- aplikace končí ---'); stopGame(); });      // se zavřením hry skončí i herní server

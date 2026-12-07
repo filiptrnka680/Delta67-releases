@@ -1,0 +1,104 @@
+// ===================================================================
+//  DELTA 67 — městská stavebnice (v56): duté domy s patrem a střechou, zdi, silnice, lávka, kulisy.
+//  Jeden zdroj tvarů pro kolize (map.js, i na serveru), kreslení (world.js) a náhled při stavění (build.js).
+//  cityParts(a) vrací kvádry v souřadnicích mapy; výšky jsou od země (map.js přičte výšku terénu).
+//    boxes: { x1,x2,z1,z2,y1,y2, m:'wall|floor|roof|stair|trim|road|dark', ro:1 = jen pro střely, nc:1 = bez kolize (jen vzhled) }
+//    plats: { x1,x2,z1,z2,y }  plochy, na kterých se dá stát (patro, střecha, schody, lávka)
+// ===================================================================
+export const FH = 3.0, WT = 0.25;      // výška patra, tloušťka zdi
+export const CITY_TYPES = {
+  dum1:    { name:'Přízemní dům',     w:8,  d:6,  h:3.2,  rot:true },
+  dum2:    { name:'Dům s patrem',     w:9,  d:7,  h:7.0,  rot:true },
+  blok:    { name:'Vysoký dům (kulisa)', w:10, d:10, h:12, rot:true },
+  zed:     { name:'Zeď',              len:8,  h:2.2, ang:true },
+  silnice: { name:'Silnice',          len:20, w:6,   ang:true },
+  lavka:   { name:'Lávka / most',     len:24, w:5,   ang:true },
+};
+export const isCity = t=>Object.prototype.hasOwnProperty.call(CITY_TYPES, t);
+const clamp = (v, a, b)=>Math.max(a, Math.min(b, v));
+// zeď a silnice jdou jen ve dvou směrech (podél x nebo z), domy ve čtyřech otočeních
+export const cityAxis = a=>Math.abs(Math.sin(+a.ang || 0)) > 0.7;      // true = podél z
+export function citySize(a){ const T = CITY_TYPES[a.type]; if(!T) return [1, 1, 1];
+  if(T.rot){ const w = a.type === 'blok' ? clamp(+a.w || T.w, 4, 30) : T.w, d = a.type === 'blok' ? clamp(+a.d || T.d, 4, 30) : T.d, h = a.type === 'blok' ? clamp(+a.h || T.h, 4, 30) : T.h; return ((a.rot|0) & 1) ? [d, h, w] : [w, h, d]; }
+  const len = clamp(+a.len || T.len, 2, 60), w = a.type === 'zed' ? WT : clamp(+a.w || T.w, 2, 14), h = a.type === 'zed' ? clamp(+a.h || T.h, 0.6, 5) : 0.3;
+  return cityAxis(a) ? [w, h, len] : [len, h, w]; }
+
+// zeď s otvory: side N (z=-d/2), S (z=+d/2), W (x=-w/2), E (x=+w/2); otvory { u1,u2 (podél zdi od středu), v1,v2 (od podlahy) }
+let REC = null;
+function wall(out, side, w, d, y0, hgt, holes){
+  const along = side === 'N' || side === 'S' ? w : d, fix = side === 'N' ? -d/2 : side === 'S' ? d/2 - WT : side === 'W' ? -w/2 : w/2 - WT;
+  const B = (u1, u2, v1, v2, extra)=>{ if(u2 - u1 < 0.02 || v2 - v1 < 0.02) return; out.push(side === 'N' || side === 'S' ? { x1:u1, x2:u2, z1:fix, z2:fix + WT, y1:y0 + v1, y2:y0 + v2, m:'wall', ...extra } : { x1:fix, x2:fix + WT, z1:u1, z2:u2, y1:y0 + v1, y2:y0 + v2, m:'wall', ...extra }); };
+  // otevřené okenice po stranách okna (jen vzhled, zvenku na zdi)
+  const out0 = side === 'N' ? -d/2 - 0.05 : side === 'S' ? d/2 : side === 'W' ? -w/2 - 0.05 : w/2, SH = (u1, u2, v1, v2)=>o2.push(side === 'N' || side === 'S' ? { x1:u1, x2:u2, z1:out0, z2:out0 + 0.05, y1:y0 + v1, y2:y0 + v2, m:'dark', nc:1 } : { x1:out0, x2:out0 + 0.05, z1:u1, z2:u2, y1:y0 + v1, y2:y0 + v2, m:'dark', nc:1 }), o2 = out;
+  /* v58: okenice už nejsou pevná ozdoba – kreslí je doors.js a dají se zavřít (map.windows → map.doors) */
+  // v57: dveře (otvírají se klávesou F) a okna (dají se prolézt) – map.js z nich dělá map.doors a map.windows
+  if(REC) for(const h of holes){ const u0 = (h.u1 + h.u2)/2, ns = side === 'N' || side === 'S', o = { x:ns ? u0 : fix + WT/2, z:ns ? fix + WT/2 : u0, y:y0, ax:ns ? 'x' : 'z', w:h.u2 - h.u1, nx:side === 'W' ? -1 : side === 'E' ? 1 : 0, nz:side === 'N' ? -1 : side === 'S' ? 1 : 0 };
+    if(h.v1 > 0) REC.wins.push({ ...o, sill:h.v1, top:h.v2 }); else REC.doors.push({ ...o, h:h.v2 }); }
+  let u = -along/2; for(const h of [...holes].sort((a, b)=>a.u1 - b.u1)){ B(u, h.u1, 0, hgt); if(h.v1 > 0) B(h.u1, h.u2, 0, h.v1); B(h.u1, h.u2, h.v2, hgt, h.v1 > 0 ? null : { ro:1 }); u = h.u2; }
+  B(u, along/2, 0, hgt);
+}
+const door = (u, wd = 1.3)=>({ u1:u - wd/2, u2:u + wd/2, v1:0, v2:2.15 }), win = (u, wd = 1.2)=>({ u1:u - wd/2, u2:u + wd/2, v1:0.95, v2:2.05 });
+
+function house1(o){ const w = 8, d = 6;
+  wall(o.boxes, 'S', w, d, 0, FH, [win(-2.6), door(0), win(2.6)]); wall(o.boxes, 'N', w, d, 0, FH, [win(-2), win(2)]);
+  wall(o.boxes, 'W', w, d, 0, FH, [win(0)]); wall(o.boxes, 'E', w, d, 0, FH, [win(0)]);
+  o.boxes.push({ x1:-w/2 - 0.35, x2:w/2 + 0.35, z1:-d/2 - 0.35, z2:d/2 + 0.35, y1:FH, y2:FH + 0.22, m:'roof', ro:1 });
+  o.boxes.push({ x1:-w/2 + WT, x2:w/2 - WT, z1:-d/2 + WT, z2:d/2 - WT, y1:0, y2:0.04, m:'floor', nc:1 });
+  o.boxes.push({ x1:-w/2 + WT, x2:w/2 - WT, z1:-d/2 + WT, z2:d/2 - WT, y1:FH - 0.03, y2:FH, m:'ceil', nc:1 });
+}
+// schodiště: 10 schodů po 0,3 m; dir = +1 stoupá k +x, -1 k -x; pruh z1..z2
+function stairs(o, y0, dir, z1, z2){ const n = 10, run = 0.32, x0 = -n*run/2;
+  for(let i = 0; i < n; i++){ const a = dir > 0 ? x0 + i*run : -x0 - (i + 1)*run, y = y0 + (i + 1)*0.3; o.plats.push({ x1:a, x2:a + run, z1, z2, y }); o.boxes.push({ x1:a, x2:a + run, z1, z2, y1:y0, y2:y, m:'stair', nc:1 }); }
+}
+function house2(o){ const w = 9, d = 7, zi = -d/2 + WT, L1 = [zi, zi + 1.0], L2 = [zi + 1.0, zi + 2.0], sx = 1.6, xi = w/2 - WT;
+  // přízemí
+  wall(o.boxes, 'S', w, d, 0, FH, [win(-3), door(0), win(3)]); wall(o.boxes, 'N', w, d, 0, FH, [win(3.2, 1.0)]);
+  wall(o.boxes, 'W', w, d, 0, FH, [win(1)]); wall(o.boxes, 'E', w, d, 0, FH, [door(1.2)]);
+  o.boxes.push({ x1:-xi, x2:xi, z1:zi, z2:d/2 - WT, y1:0, y2:0.04, m:'floor', nc:1 });
+  stairs(o, 0, 1, L1[0], L1[1]);
+  o.boxes.push({ x1:-sx + 0.7, x2:sx, z1:L1[1] + 0.004, z2:L1[1] + 0.084, y1:0, y2:FH - 0.21, m:'trim' });      // bok schodiště (pod schody se nevchází); v57: stojí těsně vedle stupňů a končí pod stropem – dřív ležel v jejich boku a blikal
+  o.boxes.push({ x1:sx, x2:sx + 0.08, z1:L1[0], z2:L1[1], y1:0, y2:FH - 0.75, m:'trim' }, { x1:-sx - 0.08, x2:-sx, z1:L2[0], z2:L2[1], y1:FH, y2:2*FH - 0.75, m:'trim' });      // čela schodišť (zezadu se pod schody nevchází)
+  // strop přízemí = podlaha patra, s otvorem nad schody (pruh L1)
+  const slab = (y, hole, m)=>{ const IN = 0.03, cl = (v, lim)=>Math.max(-lim + IN, Math.min(lim - IN, v)), S = (x1, x2, z1, z2)=>{ o.boxes.push({ x1:cl(x1, w/2), x2:cl(x2, w/2), z1:cl(z1, d/2), z2:cl(z2, d/2), y1:y - 0.2, y2:y - 0.005, m, ro:1 }); if(m === 'roof') o.boxes.push({ x1:cl(x1, w/2 - WT), x2:cl(x2, w/2 - WT), z1:cl(z1, d/2 - WT), z2:cl(z2, d/2 - WT), y1:y - 0.23, y2:y - 0.2, m:'ceil', nc:1 }); /* strop pod střechou je omítnutý */ o.plats.push({ x1, x2, z1, z2, y }); };
+    S(-w/2, w/2, hole[1], d/2); S(-w/2, -sx, -d/2, hole[1]); S(sx, w/2, -d/2, hole[1]); if(hole[0] > zi + 0.01) S(-sx, sx, -d/2, hole[0]); };
+  slab(FH, L1, 'floor');
+  // patro
+  wall(o.boxes, 'S', w, d, FH, FH, [win(-3), win(0), win(3)]); wall(o.boxes, 'N', w, d, FH, FH, [win(3.2, 1.0)]);
+  wall(o.boxes, 'W', w, d, FH, FH, [win(1)]); wall(o.boxes, 'E', w, d, FH, FH, [win(1.2)]);
+  o.boxes.push({ x1:-sx, x2:-sx + 0.08, z1:L1[0], z2:L1[1], y1:FH, y2:FH + 1.0, m:'trim' });     // zábradlí u otvoru (konec, kde schody dole začínají)
+  stairs(o, FH, -1, L2[0], L2[1]);
+  o.boxes.push({ x1:-sx, x2:sx - 0.7, z1:L2[1] + 0.004, z2:L2[1] + 0.084, y1:FH, y2:2*FH - 0.24, m:'trim' });    // bok druhého schodiště (v57: končí pod střešní deskou, dřív blikal s její hranou)
+  o.boxes.push({ x1:-sx, x2:sx - 0.7, z1:L1[1] - 0.084, z2:L1[1] - 0.004, y1:FH, y2:FH + 1.0, m:'trim' }); // zábradlí mezi otvorem a druhým schodištěm
+  // střecha: plochá, s otvorem nad druhým schodištěm (pruh L2) a zídkou kolem
+  slab(2*FH, L2, 'roof');
+  const P = 0.6, y = 2*FH;      /* v57: zídka 0,6 m – dá se přeskočit a seskočit ze střechy */ for(const [x1, x2, z1, z2] of [[-w/2, w/2, -d/2, -d/2 + WT], [-w/2, w/2, d/2 - WT, d/2], [-w/2, -w/2 + WT, -d/2, d/2], [w/2 - WT, w/2, -d/2, d/2]]) o.boxes.push({ x1, x2, z1, z2, y1:y, y2:y + P, m:'wall' });
+  o.boxes.push({ x1:-sx + 0.7, x2:sx, z1:L2[1], z2:L2[1] + 0.08, y1:y, y2:y + P, m:'trim' }, { x1:sx, x2:sx + 0.08, z1:L2[0], z2:L2[1], y1:y, y2:y + P, m:'trim' });      // zábradlí otvoru na střeše
+  o.boxes.push({ x1:-sx + 0.7, x2:sx, z1:L2[0] - 0.08, z2:L2[0], y1:y, y2:y + P, m:'trim' });
+}
+function blok(o, a){ const w = clamp(+a.w || 10, 4, 30), d = clamp(+a.d || 10, 4, 30), h = clamp(+a.h || 12, 4, 30);
+  o.boxes.push({ x1:-w/2, x2:w/2, z1:-d/2, z2:d/2, y1:0, y2:h, m:'wall' }, { x1:-w/2 - 0.3, x2:w/2 + 0.3, z1:-d/2 - 0.3, z2:d/2 + 0.3, y1:h, y2:h + 0.25, m:'roof', nc:1 });
+  // okna a dveře jen namalované (tmavé desky těsně před zdí)
+  for(let fl = 0; fl*FH + 2.2 < h; fl++) for(const s of [-1, 1]){
+    for(let u = -w/2 + 1.4; u < w/2 - 1; u += 2.4) o.boxes.push({ x1:u - 0.55, x2:u + 0.55, z1:s*d/2 - 0.07, z2:s*d/2 + 0.07, y1:fl*FH + (fl ? 0.95 : 0.0) , y2:fl*FH + 2.1, m:'dark', nc:1 });
+    for(let u = -d/2 + 1.4; u < d/2 - 1; u += 2.4) o.boxes.push({ x1:s*w/2 - 0.07, x2:s*w/2 + 0.07, z1:u - 0.55, z2:u + 0.55, y1:fl*FH + 0.95, y2:fl*FH + 2.1, m:'dark', nc:1 }); }
+}
+
+export function cityParts(a){
+  const o = { boxes:[], plats:[], doors:[], wins:[] }, T = CITY_TYPES[a.type]; if(!T) return o;
+  const x = +a.x || 0, z = +a.z || 0;
+  if(T.rot){
+    REC = o; try { if(a.type === 'dum1') house1(o); else if(a.type === 'dum2') house2(o); else blok(o, a); } finally { REC = null; }
+    const RP = p=>{ let { x:px, z:pz, nx, nz, ax } = p; for(let k = 0; k < ((a.rot|0) & 3); k++){ [px, pz] = [-pz, px]; [nx, nz] = [-nz, nx]; ax = ax === 'x' ? 'z' : 'x'; } return { ...p, x:x + px, z:z + pz, nx, nz, ax }; };
+    o.doors = o.doors.map(RP); o.wins = o.wins.map(RP);
+    const r = (a.rot|0) & 3, R = b=>{ let { x1, x2, z1, z2 } = b; for(let k = 0; k < r; k++){ [x1, x2, z1, z2] = [-z2, -z1, x1, x2]; } return { ...b, x1:x + x1, x2:x + x2, z1:z + z1, z2:z + z2 }; };      // čtvrtotáčky: (x,z) → (-z,x)
+    o.boxes = o.boxes.map(R); o.plats = o.plats.map(R);
+  } else {
+    const [sx, , sz] = citySize(a), h = a.type === 'zed' ? clamp(+a.h || T.h, 0.6, 5) : 0;
+    const base = { x1:x - sx/2, x2:x + sx/2, z1:z - sz/2, z2:z + sz/2 };
+    if(a.type === 'zed') o.boxes.push({ ...base, y1:0, y2:h, m:'wall' });
+    else if(a.type === 'silnice') o.boxes.push({ ...base, y1:0, y2:cityAxis(a) ? 0.05 : 0.035, m:'road', nc:1 });      // příčné ulice o kousek výš, ať na křižovatkách neblikají
+    else { o.boxes.push({ ...base, y1:-0.3, y2:0.06, m:'floor', ro:1 }); o.plats.push({ ...base, y:0.06 });      // lávka: stojí se na ní i nad vodou, po stranách zábradlí
+      const ax = cityAxis(a); for(const s of [-1, 1]) o.boxes.push(ax ? { x1:x + s*sx/2 - (s > 0 ? 0.12 : 0), x2:x + s*sx/2 + (s > 0 ? 0 : 0.12), z1:base.z1, z2:base.z2, y1:0.06, y2:1.0, m:'trim' } : { x1:base.x1, x2:base.x2, z1:z + s*sz/2 - (s > 0 ? 0.12 : 0), z2:z + s*sz/2 + (s > 0 ? 0 : 0.12), y1:0.06, y2:1.0, m:'trim' }); }
+  }
+  return o;
+}

@@ -1,0 +1,265 @@
+// Delta 67 – efekty: stopy po kulkách, odletující úlomky, nábojnice, kouř, granáty a výbuchy.
+import * as THREE from 'three';
+import { WATER_Y, NADE, nadeStep, ITEMS, SHELLS, shellStep } from './map.js';
+import { buildSmoke } from './items3d.js';
+
+const DEBRIS_COL = { rock: [0.62, 0.6, 0.55], ground: [0.42, 0.25, 0.14], dirt: [0.36, 0.24, 0.14], wood: [0.62, 0.5, 0.32], wall: [0.6, 0.52, 0.36], water: [0.85, 0.9, 0.9], blood: [0.45, 0.05, 0.04] };
+
+function decalTex(kind){
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+  let s = kind === 'scorch' ? 7 : 3; const r = ()=>{ s = (s*16807) % 2147483647; return (s-1)/2147483646; };
+  if(kind === 'scorch'){
+    const gr = g.createRadialGradient(32, 32, 2, 32, 32, 31); gr.addColorStop(0, 'rgba(8,6,4,0.85)'); gr.addColorStop(0.55, 'rgba(14,10,6,0.55)'); gr.addColorStop(1, 'rgba(20,14,8,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    for(let k=0;k<26;k++){ const a = r()*6.28, l = 14 + r()*17; g.strokeStyle = `rgba(10,8,5,${0.2+r()*0.3})`; g.lineWidth = 1 + r()*2.5; g.beginPath(); g.moveTo(32, 32); g.lineTo(32+Math.cos(a)*l, 32+Math.sin(a)*l); g.stroke(); }
+  } else {
+    g.fillStyle = 'rgba(6,5,4,0.95)'; g.beginPath(); for(let k=0;k<12;k++){ const a = k/12*6.28, l = 7 + r()*4; g.lineTo(32+Math.cos(a)*l, 32+Math.sin(a)*l); } g.fill();
+    const gr = g.createRadialGradient(32, 32, 6, 32, 32, 24); gr.addColorStop(0, 'rgba(20,16,10,0.6)'); gr.addColorStop(1, 'rgba(30,24,16,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    for(let k=0;k<7;k++){ const a = r()*6.28, l = 10 + r()*14; g.strokeStyle = 'rgba(12,10,7,0.5)'; g.lineWidth = 1; g.beginPath(); g.moveTo(32+Math.cos(a)*6, 32+Math.sin(a)*6); g.lineTo(32+Math.cos(a)*l, 32+Math.sin(a)*l); g.stroke(); }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+export function createEffects(scene, map, hooks){
+  // hooks: { puff(pos, kind), sound:{ impact(kind, dist), explosion(dist) }, shake(amount) }
+  const fxGroup = new THREE.Group(); scene.add(fxGroup);
+  const UP = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
+  const _n = new THREE.Vector3(), _v = new THREE.Vector3(), _q = new THREE.Quaternion();
+
+  // ---- stopy po kulkách (kruhová fronta)
+  const dGeo = new THREE.PlaneGeometry(1, 1);
+  const dMat = new THREE.MeshBasicMaterial({ map: decalTex('hole'), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: true });
+  const sMat = new THREE.MeshBasicMaterial({ map: decalTex('scorch'), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: true });
+  const decals = Array.from({ length: 110 }, ()=>{ const m = new THREE.Mesh(dGeo, dMat); m.visible = false; m.renderOrder = 2; fxGroup.add(m); return m; });
+  let dIdx = 0;
+  function groundNormal(x, z, out){
+    const e = 0.6; out.set(map.height(x-e, z) - map.height(x+e, z), 2*e, map.height(x, z-e) - map.height(x, z+e)).normalize(); return out;
+  }
+  function surfaceNormal(pos, dir, kind, out){
+    if(kind === 'ground') return groundNormal(pos.x, pos.z, out);
+    if(kind === 'dirt') return out.copy(dir).negate();                          // stěny tunelu
+    if(kind === 'wall'){           // osově zarovnané stěny: normála podle převažující složky směru střely
+      const ax = Math.abs(dir.x), ay = Math.abs(dir.y), az = Math.abs(dir.z);
+      if(ay > ax && ay > az) return out.set(0, -Math.sign(dir.y), 0);
+      return ax > az ? out.set(-Math.sign(dir.x), 0, 0) : out.set(0, 0, -Math.sign(dir.z));
+    }
+    if(Math.abs(dir.y) > 0.75) return out.set(0, -Math.sign(dir.y), 0);     // lávka mostu apod.
+    return out.set(-dir.x, 0, -dir.z).normalize();                             // kmeny a kůly
+  }
+  function decal(pos, normal, size, mat = dMat){
+    const m = decals[dIdx++ % decals.length];
+    m.material = mat; m.position.copy(pos).addScaledVector(normal, 0.015);
+    m.quaternion.setFromUnitVectors(Z, normal); m.rotateZ(Math.random()*6.28); m.scale.setScalar(size); m.visible = true;
+  }
+
+  // ---- úlomky (body)
+  const NP = 420, pPos = new Float32Array(NP*3), pCol = new Float32Array(NP*3), pVel = new Float32Array(NP*3), pLife = new Float32Array(NP), pFloor = new Float32Array(NP);
+  const pGeo = new THREE.BufferGeometry(); pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3)); pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+  const dot = document.createElement('canvas'); dot.width = dot.height = 32; { const g = dot.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.moveTo(16, 2); g.lineTo(28, 11); g.lineTo(24, 27); g.lineTo(9, 29); g.lineTo(3, 14); g.closePath(); g.fill(); }
+  const pMat = new THREE.PointsMaterial({ size: 0.04, vertexColors: true, sizeAttenuation: true, fog: true, map: new THREE.CanvasTexture(dot), alphaTest: 0.5 });
+  pMat.onBeforeCompile = sh=>{ sh.vertexShader = sh.vertexShader.replace('#include <fog_vertex>', 'gl_PointSize = min(gl_PointSize, 7.0);\n#include <fog_vertex>'); };   // úlomky u kamery nesmí být velké čtverce
+  const points = new THREE.Points(pGeo, pMat); points.frustumCulled = false; fxGroup.add(points);
+  for(let i=0;i<NP;i++) pPos[i*3+1] = -999;
+  let pIdx = 0;
+  function debris(pos, normal, kind, count, speed){
+    const c = DEBRIS_COL[kind] || DEBRIS_COL.ground;
+    for(let k=0;k<count;k++){
+      const i = pIdx++ % NP, sh = 0.7 + Math.random()*0.6;
+      _v.set(Math.random()-0.5, Math.random()-0.5, Math.random()-0.5).multiplyScalar(1.3).add(normal).normalize().multiplyScalar(speed*(0.4 + Math.random()));
+      pPos[i*3] = pos.x; pPos[i*3+1] = pos.y; pPos[i*3+2] = pos.z; pVel[i*3] = _v.x; pVel[i*3+1] = _v.y + 1.2; pVel[i*3+2] = _v.z;
+      pCol[i*3] = c[0]*sh; pCol[i*3+1] = c[1]*sh; pCol[i*3+2] = c[2]*sh; pLife[i] = 0.5 + Math.random()*0.7; pFloor[i] = kind === 'water' ? WATER_Y : -999;
+    }
+    pGeo.attributes.color.needsUpdate = true;
+  }
+
+  /** Dopad střely. dir = směr letu (jednotkový). */
+  function impact(pos, dir, kind, dist = 0, ref = null){
+    if(kind === 'none') return;
+    // v62: díra po kulce přesně na kmeni – paprsek proti skutečné síti kmene toho stromu (hooks.trunk); 'miss' = střela šla jen okrajem kolize, vedle kmene
+    if(kind === 'tree' && ref && hooks.trunk){ const r = hooks.trunk(ref, pos, dir);
+      if(r === 'miss'){ if(dist < 60) hooks.sound.impact('wood', dist); return; }
+      if(r){ decal(r.pos, r.n, 0.11); debris(r.pos, r.n, 'wood', 9, 2.4); hooks.puff(r.pos, 'wood'); if(dist < 60) hooks.sound.impact('wood', dist); return; } }
+    if(kind === 'tree'){ surfaceNormal(pos, dir, 'wood', _n); debris(pos, _n, 'wood', 9, 2.4); hooks.puff(pos, 'wood'); if(dist < 60) hooks.sound.impact('wood', dist); return; }      // v59 kmen: jen třísky, bez díry (visela vedle kmene)
+    if(kind === 'blood'){ debris(pos, _n.copy(dir).negate(), 'blood', 5, 1.6); return; }
+    if(kind === 'water' && pos.y < WATER_Y - 0.5){ debris(pos, UP, 'water', dist < 4 ? 5 : 9, dist < 4 ? 1.6 : 3.2); if(dist >= 4) hooks.puff(pos, 'water'); ring(pos.x, pos.y, pos.z, 0.1, 0.9, 1.2, 0.4); ring(pos.x, pos.y, pos.z, 0.05, 0.5, 0.8, 0.3); if(dist < 60) hooks.sound.impact('water', dist); return; }      // v59 hladina ve studni
+    if(kind === 'ground') for(const p of map.paddies || []) if(pos.x > p.x1 + 1.2 && pos.x < p.x2 - 1.2 && pos.z > p.z1 + 1.2 && pos.z < p.z2 - 1.2 && pos.y < p.water + 0.1){ kind = 'water'; pos = pos.clone(); pos.y = p.water; break; }      // v59 střela do rýžového pole cákne
+    // v61 (hlášení): u modelů (stan, auto, věž, pytle…) je kolize hranatá a větší než to, co je vidět – díra se posadí na skutečný povrch modelu;
+    // když střela model mine (prošla jen rohem kolize), díra se nedělá vůbec
+    if(kind !== 'ground' && kind !== 'water' && hooks.refine){ const r = hooks.refine(pos, dir);
+      if(r === 'miss'){ if(dist < 60) hooks.sound.impact(kind === 'rock' ? 'wall' : kind, dist); return; }
+      if(r){ decal(r.pos, r.n, kind === 'wood' ? 0.13 : 0.17); debris(r.pos, r.n, kind, 7, 2.0); hooks.puff(r.pos, kind); if(dist < 60) hooks.sound.impact(kind === 'rock' ? 'wall' : kind, dist); return; } }
+    surfaceNormal(pos, dir, kind, _n);
+    if(kind === 'water'){ debris(pos, UP, 'water', 9, 3.2); hooks.puff(pos, 'water'); ring(pos.x, pos.y, pos.z, 0.15, 1.5, 1.3, 0.6); ring(pos.x, pos.y, pos.z, 0.1, 0.8, 0.9, 0.45); waterTrail(pos, dir); }
+    else { decal(pos, _n, kind === 'wood' ? 0.13 : 0.17); debris(pos, _n, kind, kind === 'wood' ? 6 : 8, kind === 'ground' ? 2.6 : 2.0); hooks.puff(pos, kind); }
+    if(dist < 60) hooks.sound.impact(kind === 'rock' ? 'wall' : kind, dist);
+  }
+
+  // ---- nábojnice
+  const shellGeo = new THREE.CylinderGeometry(0.0055, 0.0055, 0.03, 6), shellMat = new THREE.MeshStandardMaterial({ color: '#b08a3c', metalness: 0.9, roughness: 0.35, emissive: '#3a2a10', emissiveIntensity: 0.25 });
+  const shells = Array.from({ length: 36 }, ()=>{ const m = new THREE.Mesh(shellGeo, shellMat); m.visible = false; fxGroup.add(m); return { m, v: new THREE.Vector3(), w: new THREE.Vector3(), life: 0, floor: 0, rest: false }; });
+  let sIdx = 0;
+  function shell(pos, vel, floorY){
+    const s = shells[sIdx++ % shells.length];
+    s.m.position.copy(pos); s.v.copy(vel); s.w.set(Math.random()*30-15, Math.random()*30-15, Math.random()*30-15); s.life = 4; s.floor = floorY + 0.008; s.rest = false; s.m.visible = true;
+    s.m.rotation.set(Math.random()*3, Math.random()*3, Math.random()*3);
+  }
+
+  // ---- granáty
+  const nades = new Map();
+  function nadeMesh(team, k){
+    if(k && ITEMS[k]?.kind === 'smoke'){ const o = buildSmoke(ITEMS[k].col, true); o.scale.setScalar(1.5); return o; }
+    const g = new THREE.Group();
+    if(team === 'us'){           // M26: vejčité tělo, pojistná páka
+      const b = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8).scale(1, 1.3, 1), new THREE.MeshLambertMaterial({ color: '#4a5230' })); g.add(b);
+      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.028, 8), new THREE.MeshLambertMaterial({ color: '#8a8a80' })); t.position.y = 0.05; g.add(t);
+    } else {                     // násadový granát: dřevěná rukojeť a plechová hlavice
+      const h = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.16, 8), new THREE.MeshLambertMaterial({ color: '#8a6a40' })); h.position.y = -0.07; g.add(h);
+      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.027, 0.075, 10), new THREE.MeshLambertMaterial({ color: '#3d4030' })); b.position.y = 0.045; g.add(b);
+    }
+    g.scale.setScalar(1.6); g.traverse(o=>{ if(o.isMesh) o.castShadow = true; });
+    return g;
+  }
+  function nadeSpawn(id, team, o, v, k){
+    const m = nadeMesh(team, k); fxGroup.add(m);
+    m.position.set(o[0], o[1], o[2]);
+    nades.set(id, { m, s: { x: o[0], y: o[1], z: o[2], vx: v[0], vy: v[1], vz: v[2] }, spin: Math.random()*6, age: 0, acc: 0, hits: 0 });
+  }
+  function nadeRemove(id){ const n = nades.get(id); if(n){ fxGroup.remove(n.m); nades.delete(id); } }
+
+  // ---- střely z granátometů (M79: zlatý granát, B-40: raketa s kouřovou stopou); stejná balistika jako na serveru
+  const rounds = new Map(), _sv = new THREE.Vector3();
+  function shellMesh(k){
+    const g = new THREE.Group();
+    if(k === 'b40'){
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.041, 0.024, 0.16, 12).rotateX(Math.PI/2), new THREE.MeshLambertMaterial({ color:'#5a6238' })); body.position.z = -0.02; g.add(body);
+      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.041, 0.2, 12).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({ color:'#5a6238' })); nose.position.z = -0.2; g.add(nose);
+      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.3, 8).rotateX(Math.PI/2), new THREE.MeshLambertMaterial({ color:'#3a3b36' })); tail.position.z = 0.2; g.add(tail);
+      const fl = new THREE.Sprite(new THREE.SpriteMaterial({ map: hooks.glow, color:'#ffb060', blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false })); fl.position.z = 0.42; fl.scale.setScalar(0.7); g.add(fl);
+    } else {
+      const c = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.05, 10).rotateX(Math.PI/2), new THREE.MeshLambertMaterial({ color:'#c9a63a' })); g.add(c);
+      const n = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 6).scale(1, 1, 1.5), new THREE.MeshLambertMaterial({ color:'#b8962e' })); n.position.z = -0.03; g.add(n);
+      g.scale.setScalar(1.6);
+    }
+    return g;
+  }
+  function shellSpawn(id, k, o, v){
+    const P = SHELLS[k]; if(!P) return;
+    const m = shellMesh(k); fxGroup.add(m); m.position.set(o[0], o[1], o[2]);
+    rounds.set(id, { m, k, P, s: { x:o[0], y:o[1], z:o[2], vx:v[0], vy:v[1], vz:v[2], dist:0 }, age:0, acc:0, done:false, trail:0 });
+  }
+  function shellRemove(id){ const n = rounds.get(id); if(n){ fxGroup.remove(n.m); rounds.delete(id); } }
+  function updateShells(dt){
+    for(const [id, n] of rounds){
+      n.age += dt; n.acc += dt;
+      while(!n.done && n.acc >= n.P.step){ n.done = shellStep(map, n.s, n.P.step, n.P); n.acc -= n.P.step; }
+      if(n.done){ n.m.visible = false; if(n.age > n.P.life + 1.5) shellRemove(id); continue; }      // čeká na zprávu serveru o výbuchu
+      n.m.position.set(n.s.x + n.s.vx*n.acc, n.s.y + n.s.vy*n.acc, n.s.z + n.s.vz*n.acc);
+      n.m.lookAt(_sv.set(n.m.position.x + n.s.vx, n.m.position.y + n.s.vy, n.m.position.z + n.s.vz));
+      n.m.rotateY(Math.PI);                                         // model míří špičkou k −z
+      if(n.k === 'b40'){ n.trail -= dt; if(n.trail <= 0){ n.trail = 0.03; hooks.puff(n.m.position, 'trail'); } }
+      if(n.age > n.P.life + 1.5) shellRemove(id);
+    }
+  }
+
+  // ---- výbuch
+  const boomLight = new THREE.PointLight('#ffb060', 0, 30, 1.6); fxGroup.add(boomLight);
+  const flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: hooks.glow, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false })); flash.visible = false; fxGroup.add(flash);
+  let boomT = 0; const BOOM_T = 0.28;
+  function explosion(pos, camPos, muffled = false){
+    const gy = Math.max(map.height(pos.x, pos.z), WATER_Y), onGround = pos.y - gy < 0.6, wet = map.height(pos.x, pos.z) < WATER_Y;
+    const p = new THREE.Vector3(pos.x, Math.max(pos.y, gy + 0.05), pos.z);
+    boomLight.position.copy(p).y += 0.6; boomLight.intensity = 120; boomT = BOOM_T;
+    flash.position.copy(p).y += 0.5; flash.scale.setScalar(6); flash.material.opacity = 1; flash.visible = true;
+    if(onGround && !wet){ groundNormal(p.x, p.z, _n); decal(new THREE.Vector3(p.x, gy, p.z), _n, 4.2, sMat); }
+    debris(p, UP, wet ? 'water' : 'ground', 70, 9);
+    const pp = (r, y0, y1)=>new THREE.Vector3(p.x + (Math.random()-0.5)*r, p.y + y0 + Math.random()*(y1-y0), p.z + (Math.random()-0.5)*r);
+    if(wet){ for(let k=0;k<8;k++) hooks.puff(pp(1.8, 0.2, 1.4), 'water'); }
+    else {
+      for(let k=0;k<7;k++) hooks.puff(pp(2.2, 0.4, 1.6), 'boom');          // černý kouř
+      for(let k=0;k<5;k++) hooks.puff(pp(0.9, 0.2, 0.8), 'geyser');        // sloup vyhozené hlíny
+      for(let k=0;k<4;k++) hooks.puff(pp(3.5, 0.2, 0.8), 'dust');          // prach při zemi
+    }
+    const d = camPos ? camPos.distanceTo(p) : 50;
+    hooks.sound.explosion(muffled ? d*3 + 60 : d); if(d < 40 && !muffled) hooks.shake(Math.min(1, 9/(d+2)));
+  }
+  // výbuch nálože u cíle: velký záblesk, ohnivá koule, vysoký sloup černého kouře, trosky; slyšet a cítit je přes půl mapy
+  let bigT = 0; const BIG_T = 0.75;
+  function bigExplosion(pos, camPos, muffled = false){
+    const gy = Math.max(map.height(pos.x, pos.z), WATER_Y), p = new THREE.Vector3(pos.x, Math.max(pos.y, gy + 0.05), pos.z);
+    boomT = 0; bigT = BIG_T; boomLight.distance = 95; boomLight.position.copy(p).y += 1.8; boomLight.intensity = 650;
+    flash.position.copy(p).y += 1.4; flash.scale.setScalar(15); flash.material.opacity = 1; flash.visible = true;
+    groundNormal(p.x, p.z, _n); decal(new THREE.Vector3(p.x, gy, p.z), _n, 9.5, sMat);
+    debris(p, UP, 'ground', 150, 17); debris(new THREE.Vector3(p.x, p.y + 0.8, p.z), UP, 'wood', 70, 14);
+    const pp = (r, y0, y1)=>new THREE.Vector3(p.x + (Math.random()-0.5)*r, p.y + y0 + Math.random()*(y1-y0), p.z + (Math.random()-0.5)*r);
+    for(let k=0;k<9;k++) hooks.puff(pp(3.2, 0.5, 2.6), 'fire');            // ohnivá koule
+    for(let k=0;k<14;k++) hooks.puff(pp(4.5, 0.8, 4.5), 'boomBig');        // hustý černý kouř
+    for(let k=0;k<8;k++) hooks.puff(pp(2.4, 0.2, 1.2), 'geyser');          // vyhozená hlína
+    for(let k=0;k<9;k++) hooks.puff(pp(11, 0.2, 1.0), 'dust');             // prach při zemi do šířky
+    const d = camPos ? camPos.distanceTo(p) : 80;
+    (hooks.sound.explosionBig || hooks.sound.explosion)(muffled ? d*3 + 60 : d);
+    if(!muffled && d < 150) hooks.shake(Math.min(1.5, 36/(d + 12)));
+  }
+
+  // ---- v62 kruhy na hladině (plavec, brodění, střela do vody) a stopa střely pod vodou
+  /* v63 (hlášení): vlnky místo ostrých bílých kružnic – měkký světlý hřbet se tmavším údolím před sebou a slabší druhá vlnka uvnitř,
+     obrys zvlněný a síla po obvodu nestejná (4 varianty), každý kruh jinak natočený a mírně protažený */
+  const ringTexs = [0, 1, 2, 3].map(v=>{ const N = 192, c = document.createElement('canvas'); c.width = c.height = N; const g = c.getContext('2d'), im = g.createImageData(N, N), D = im.data;
+    const ph = [0, 1, 2, 3, 4, 5].map(i=>Math.sin(v*12.9898 + i*78.233)*43758.5453 % 6.2832);
+    const band = (r, c0, w)=>{ const q = (r - c0)/w; return Math.exp(-q*q); };
+    for(let y = 0; y < N; y++) for(let x = 0; x < N; x++){ const dx = (x + 0.5)/N*2 - 1, dy = (y + 0.5)/N*2 - 1, th = Math.atan2(dy, dx);
+      const r = Math.hypot(dx, dy)*(1 + 0.016*Math.sin(3*th + ph[0]) + 0.01*Math.sin(5*th + ph[1]) + 0.006*Math.sin(11*th + ph[2]));
+      const nz = 0.5 + 0.22*Math.sin(4*th + ph[3]) + 0.16*Math.sin(7*th + ph[4]) + 0.12*Math.sin(13*th + ph[5]), amp = Math.max(0.12, Math.min(1, 0.15 + 1.1*nz));      // hřbet místy zesílí, místy skoro zmizí (odlesk)
+      const crest = (band(r, 0.84, 0.065) + 0.45*band(r, 0.64, 0.05) + 0.18*band(r, 0.46, 0.04))*amp, trough = (band(r, 0.74, 0.06) + 0.4*band(r, 0.555, 0.045))*(0.4 + 0.6*amp)*0.7;
+      const fade = r > 0.95 ? 0 : 1, i = (y*N + x)*4, k = crest/(crest + trough + 1e-5);
+      D[i] = 40 + 195*k; D[i + 1] = 46 + 196*k; D[i + 2] = 40 + 198*k; D[i + 3] = Math.min(255, 255*Math.max(crest*0.9, trough*0.75)*fade); }
+    g.putImageData(im, 0, 0); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; });
+  const ringGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI/2);
+  const rings = Array.from({ length: 40 }, (_, i)=>{ const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ map: ringTexs[i % 4], transparent: true, depthWrite: false, opacity: 0, fog: true })); m.visible = false; m.renderOrder = 3; fxGroup.add(m); return { m, t: 0, life: 0, s0: 0, s1: 0, op: 0, sx: 1 }; });
+  let rIdx = 0;
+  function ring(x, y, z, s0 = 0.3, s1 = 2.2, life = 1.6, op = 0.5){ const r = rings[rIdx++ % rings.length]; r.m.position.set(x, y + 0.025, z); r.m.rotation.y = Math.random()*6.2832; r.sx = 0.88 + Math.random()*0.24;
+    r.t = 0; r.life = life*(0.9 + Math.random()*0.2); r.s0 = s0; r.s1 = s1*(0.9 + Math.random()*0.2); r.op = op; r.m.scale.set(s0*r.sx, 1, s0); r.m.material.opacity = 0; r.m.visible = true; }
+  const trailGeo = new THREE.CylinderGeometry(0.012, 0.03, 1, 5, 1, true).translate(0, -0.5, 0), trailMat = new THREE.MeshBasicMaterial({ color: '#dfe9e6', transparent: true, depthWrite: false, opacity: 0.5, fog: true });
+  const trails = Array.from({ length: 12 }, ()=>{ const m = new THREE.Mesh(trailGeo, trailMat.clone()); m.visible = false; fxGroup.add(m); return { m, t: 0 }; });
+  let tIdx = 0;
+  function waterTrail(pos, dir){ if(dir.y > -0.05) return; const t = trails[tIdx++ % trails.length], len = 0.5 + Math.random()*0.5; t.m.position.copy(pos); t.m.quaternion.setFromUnitVectors(_v.set(0, -1, 0), dir); t.m.scale.set(1, len, 1); t.t = 0; t.m.material.opacity = 0.5; t.m.visible = true; }
+  function updateWater(dt){
+    for(const r of rings){ if(!r.m.visible) continue; r.t += dt; const k = r.t/r.life; if(k >= 1){ r.m.visible = false; continue; } const e = 1 - (1 - k)*(1 - k), s = r.s0 + (r.s1 - r.s0)*e; r.m.scale.set(s*r.sx, 1, s); r.m.material.opacity = r.op*0.55*(1 - k)*(1 - k*0.3)*Math.min(1, k*8); }
+    for(const t of trails){ if(!t.m.visible) continue; t.t += dt; if(t.t > 0.7){ t.m.visible = false; continue; } t.m.material.opacity = 0.5*(1 - t.t/0.7); t.m.position.y += dt*0.25; }
+  }
+  function update(dt, camPos){
+    updateWater(dt);
+    // úlomky
+    let any = false;
+    for(let i=0;i<NP;i++){
+      if(pLife[i] <= 0) continue; any = true;
+      pLife[i] -= dt; pVel[i*3+1] -= 9.8*dt;
+      pPos[i*3] += pVel[i*3]*dt; pPos[i*3+1] += pVel[i*3+1]*dt; pPos[i*3+2] += pVel[i*3+2]*dt;
+      if(pLife[i] <= 0 || pPos[i*3+1] < pFloor[i]) { pLife[i] = 0; pPos[i*3+1] = -999; }
+    }
+    if(any) pGeo.attributes.position.needsUpdate = true;
+    // nábojnice
+    for(const s of shells){
+      if(!s.m.visible) continue; s.life -= dt; if(s.life <= 0){ s.m.visible = false; continue; }
+      if(s.rest) continue;
+      s.v.y -= 9.8*dt; s.m.position.addScaledVector(s.v, dt);
+      s.m.rotation.x += s.w.x*dt; s.m.rotation.z += s.w.z*dt;
+      if(s.m.position.y < s.floor){ s.m.position.y = s.floor; if(Math.abs(s.v.y) < 1.2){ s.rest = true; s.m.rotation.set(Math.PI/2, 0, Math.random()*6.28); } else { s.v.y *= -0.32; s.v.x *= 0.5; s.v.z *= 0.5; hooks.sound.shell && hooks.sound.shell(); } }
+    }
+    updateShells(dt);
+    // granáty (stejná fyzika a stejný pevný krok jako na serveru)
+    for(const [id, n] of nades){
+      n.age += dt; n.acc += dt;
+      while(n.acc >= NADE.step){ nadeStep(map, n.s, NADE.step); n.acc -= NADE.step; }
+      const ex = n.s.rest ? 0 : n.acc;
+      n.m.position.set(n.s.x + n.s.vx*ex, n.s.y + n.s.vy*ex, n.s.z + n.s.vz*ex);
+      const sp = Math.hypot(n.s.vx, n.s.vy, n.s.vz); n.spin += sp*dt*2.2; n.m.rotation.set(n.spin, n.spin*0.6, 0.4);
+      if((n.s.hit||0) > n.hits){ n.hits = n.s.hit; if(camPos) hooks.sound.impact(n.s.wet ? 'water' : 'wood', camPos.distanceTo(n.m.position)*0.6); }
+      if(n.age > 8) nadeRemove(id);
+    }
+    // záblesk výbuchu
+    if(bigT > 0){ bigT -= dt; const f = Math.max(0, bigT/BIG_T); boomLight.intensity = f*f*650; flash.material.opacity = Math.min(1, f*1.4); flash.scale.setScalar(15 + (BIG_T - bigT)*46); if(bigT <= 0){ boomLight.intensity = 0; boomLight.distance = 30; flash.visible = false; } }
+    else if(boomT > 0){ boomT -= dt; const f = Math.max(0, boomT/BOOM_T); boomLight.intensity = f*120; flash.material.opacity = f; flash.scale.setScalar(6 + (BOOM_T-boomT)*16); if(boomT <= 0){ boomLight.intensity = 0; flash.visible = false; } }
+  }
+  return { group: fxGroup, ring, impact, shell, explosion, bigExplosion, nadeSpawn, nadeRemove, nadeMesh, shellSpawn, shellRemove, update };
+}

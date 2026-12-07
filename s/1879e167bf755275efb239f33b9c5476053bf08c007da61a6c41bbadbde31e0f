@@ -1,0 +1,112 @@
+// ===================================================================
+//  DELTA 67 — vysílač strany (klient): model stožáru, stav na obrazovce, zapínání (ženista / sapér drží F)
+//  Pravidla (TX) jsou v map.js. Stav posílá server ve snímku: x = [[st, hp, body, průběh zapínání] pro us, vc].
+// ===================================================================
+import * as THREE from 'three';
+import { TX, CLASSES } from './map.js';
+
+const std = (c, r = 0.85, m = 0) => new THREE.MeshStandardMaterial({ color:c, roughness:r, metalness:m });
+/** Vysílačka na záda radisty (PRC-25 / čínská stanice). Počátek uprostřed zad, anténa nahoru. */
+export function buildRadioPack(team){
+  const g = new THREE.Group(), body = std(team === 'us' ? '#4b5333' : '#3d4638', 0.8, 0.1), dark = std('#22241c', 0.6, 0.4);
+  const b = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 0.11), body); g.add(b);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.04, 0.1), dark); top.position.y = 0.19; g.add(top);
+  for(const x of [-0.07, 0.02]){ const k = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.03, 8), dark); k.position.set(x, 0.225, 0); g.add(k); }
+  const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.007, 0.95, 5), dark); ant.position.set(0.1, 0.68, 0); ant.rotation.z = -0.06; g.add(ant);
+  const hs = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.16, 0.04), dark); hs.position.set(-0.17, 0.02, 0); g.add(hs);
+  g.traverse(o=>{ if(o.isMesh) o.castShadow = false; }); return g;
+}
+/** Stožár vysílače: příhradový stožár s kotevními lany, anténou, agregátem a bednou se stanicí. Počátek u paty. */
+export function buildMast(team){
+  const g = new THREE.Group(), H = TX.h, steel = std(team === 'us' ? '#5d6150' : '#4a4433', 0.6, 0.6), wood = std('#5a4630'), box = std(team === 'us' ? '#4b5333' : '#3f4a38', 0.8, 0.1), dark = std('#1d1e18', 0.6, 0.4);
+  const top = new THREE.Group(); g.add(top); g.userData.top = top;      // všechno, co při zničení spadne
+  const red = std('#a8402e', 0.7, 0.3), R0 = 0.6, R1 = 0.15;
+  for(let i=0;i<3;i++){ const a = i*2.094, leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.06, H, 6), steel);
+    leg.position.set(Math.cos(a)*(R0 + R1)/2, H/2, Math.sin(a)*(R0 + R1)/2); leg.rotation.z = Math.cos(a)*(R0 - R1)/H; leg.rotation.x = -Math.sin(a)*(R0 - R1)/H; top.add(leg); }
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, H, 6), steel); core.position.y = H/2; top.add(core);
+  for(let y=1.0, n=0; y<H - 0.2; y+=1.1, n++){ const r = R1 + (R0 - R1)*(1 - y/H), ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.028, 5, 3), y > H*0.72 && n % 2 ? red : steel); ring.rotation.x = Math.PI/2; ring.rotation.z = 0; ring.position.y = y; top.add(ring);
+    for(let i=0;i<3;i++){ const a = i*2.094 + 1.047, br = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.2, 4), steel); br.position.set(Math.cos(a)*r*0.5, y - 0.55, Math.sin(a)*r*0.5); br.rotation.set(Math.sin(a)*0.5, 0, (n % 2 ? 1 : -1)*0.5); top.add(br); } }
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 1.1, 8), red); band.position.y = H - 1.2; top.add(band);
+  const whip = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.03, 3.2, 5), dark); whip.position.y = H + 1.6; top.add(whip);
+  for(const [y, l, ry] of [[H - 0.4, 2.6, 0], [H - 2.0, 2.0, 1.2], [H - 3.4, 1.6, 0.5]]){ const d = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, l, 5).rotateZ(Math.PI/2), dark); d.position.y = y; d.rotation.y = ry; top.add(d); }
+  const wire = new THREE.MeshBasicMaterial({ color:'#2c2c26' });
+  for(let i=0;i<3;i++){ const a = i*2.094 + 1.05, A = new THREE.Vector3(0, H*0.82, 0), B = new THREE.Vector3(Math.cos(a)*5.5, 0.05, Math.sin(a)*5.5), d = B.clone().sub(A), w = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, d.length(), 3), wire);
+    w.position.copy(A).addScaledVector(d, 0.5); w.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize()); top.add(w);
+    const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.02, 0.3, 5), wood); peg.position.set(B.x, 0.1, B.z); g.add(peg); }
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color:'#3a0d08' })); lamp.position.y = H + 0.05; top.add(lamp); g.userData.lamp = lamp;
+  // u paty: bedna se stanicí a agregát
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.55, 0.6), wood); crate.position.set(0.85, 0.28, 0.1); g.add(crate);
+  const set = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.32, 0.3), box); set.position.set(0.85, 0.71, 0.1); g.add(set);
+  const dial = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.01), dark); dial.position.set(0.85, 0.74, 0.256); g.add(dial);
+  const pilot = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 5), new THREE.MeshBasicMaterial({ color:'#0d2a10' })); pilot.position.set(1.02, 0.8, 0.26); g.add(pilot); g.userData.pilot = pilot;
+  const gen = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.45, 0.45), box); gen.position.set(-0.75, 0.3, -0.5); g.add(gen);
+  const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.5, 10).rotateZ(Math.PI/2), dark); tank.position.set(-0.75, 0.62, -0.5); g.add(tank);
+  g.traverse(o=>{ if(o.isMesh){ o.castShadow = o.geometry.type !== 'CylinderGeometry' || o.geometry.parameters.radiusTop > 0.02; o.receiveShadow = true; } });
+  return g;
+}
+function label(text, color){
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64; const x = c.getContext('2d');
+  x.fillStyle = 'rgba(16,14,8,.78)'; x.fillRect(0, 8, 256, 48); x.strokeStyle = color; x.lineWidth = 3; x.strokeRect(2, 10, 252, 44);
+  x.fillStyle = color; x.font = '700 26px "IBM Plex Mono",monospace'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 128, 33);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map:t, transparent:true, depthTest:false, fog:false, opacity:0.92 })); s.renderOrder = 8; return s;
+}
+
+export function createTx({ scene, map, me, send, A, flash, puff, keyDown, hud }){
+  const T = {};
+  for(const team of ['us', 'vc']){ const m = map.transmitters[team], g = buildMast(team); g.position.set(m.x, m.y, m.z); g.rotation.y = team === 'us' ? 0.6 : 2.1; scene.add(g);
+    const lb = label('VYSÍLAČ ' + (team === 'us' ? 'US' : 'VC'), team === 'us' ? '#d9cca0' : '#f07a3c'); lb.position.set(m.x, m.y + TX.h + 4, m.z); scene.add(lb);
+    T[team] = { team, x:m.x, y:m.y, z:m.z, g, lb, st:0, hp:TX.hp, pts:0, prog:0, fall:0, smokeAt:0 }; }
+  let el = null, acting = false;
+  const other = t => t === 'us' ? 'vc' : 'us', isEng = ()=>!!CLASSES[me.cls]?.traps;
+  const near = (t, r)=>!me.inTunnel && Math.hypot(me.pos.x - t.x, me.pos.z - t.z) < r && Math.abs(me.pos.y - t.y) < 3;
+  function set(x){ ['us', 'vc'].forEach((k, i)=>{ const a = x[i]; if(!a) return; const t = T[k]; t.st = a[0]; t.hp = a[1]; t.pts = a[2]; t.prog = a[3]; }); }
+  function onMsg(m){
+    if(m.t !== 'txEv') return false; const mine = m.team === me.team, t = T[m.team];
+    if(m.ev === 'on'){ t.st = 1; A.click(1200, 0.08, 0.25); setTimeout(()=>A.click(1700, 0.1, 0.25), 140);
+      flash(mine ? 'Vysílač běží' : 'Nepřítel zapnul vysílač', mine ? `Nabíjí body: minomet ${TX.mortar}, nástup u medika ${TX.spawn}. Braňte ho – zničený už nejde opravit.` : 'Má minomet a nástup u medika. Zničte ho výbušninou – nálož u paty stačí jedna.', 4200); }
+    else if(m.ev === 'dead'){ t.st = 2; const d = Math.hypot(t.x - me.pos.x, t.z - me.pos.z); A.explosionBig && A.explosionBig(d);
+      for(let i=0;i<5;i++) puff(new THREE.Vector3(t.x + (Math.random() - 0.5)*2, t.y + 0.5 + i*1.6, t.z + (Math.random() - 0.5)*2), i < 2 ? 'boomBig' : 'column');
+      flash(mine ? 'Náš vysílač je zničený' : 'Nepřátelský vysílač zničen', mine ? `Další body už nepřibudou. Zbývá ${Math.floor(t.pts)}.` : 'Další body už nezíská.', 4500); }
+    return true;
+  }
+  /** F stisknuto / puštěno: ženista / sapér zapíná vlastní vypnutý vysílač. */
+  function keyF(down){
+    if(!down){ if(acting){ acting = false; send({ t:'txact', on:0 }); return true; } return false; }
+    const t = T[me.team]; if(!me.alive || !t || t.st !== 0 || !isEng() || !near(t, TX.reach + 0.4)) return false;
+    acting = true; send({ t:'txact', on:1 }); return true;
+  }
+  function drawHud(){
+    if(!el){ el = document.createElement('div'); el.style.cssText = 'position:absolute;left:16px;top:118px;width:236px;pointer-events:none;font:600 11px "IBM Plex Mono",monospace;color:#ece6d0;text-shadow:0 1px 2px #000;letter-spacing:.4px'; (hud || document.body).appendChild(el); }
+    const t = T[me.team], e = T[other(me.team)], S = ['VYPNUTÝ', 'BĚŽÍ', 'ZNIČEN'], col = ['#a29f88', '#8fd07a', '#ff6a4a'];
+    el.innerHTML = `<div>VYSÍLAČ <span style="color:${col[t.st]}">${S[t.st]}</span> · <span style="font-size:15px">${Math.floor(t.pts)}</span> / ${TX.cap} b.${t.st === 1 && t.hp < TX.hp ? ` · stav ${Math.round(t.hp/TX.hp*100)} %` : ''}</div>
+      <div style="height:5px;margin:3px 0;background:rgba(0,0,0,.5);border:1px solid rgba(236,230,208,.5);position:relative"><i style="display:block;height:100%;width:${Math.min(100, t.pts/TX.cap*100)}%;background:${t.pts >= TX.mortar ? '#f07a3c' : '#ece6d0'}"></i><b style="position:absolute;left:${TX.mortar/TX.cap*100}%;top:-2px;width:1px;height:9px;background:#ece6d0"></b></div>
+      <div style="font-weight:500;color:#a29f88">${t.st === 0 ? (t.prog > 0 ? `zapíná se… ${Math.round(t.prog*100)} %` : `zapne ho ${me.team === 'us' ? 'ženista' : 'sapér'} (drží F)`) : `minomet ${TX.mortar} · nástup u medika ${TX.spawn}`}</div>
+      <div style="font-weight:500;color:#a29f88;margin-top:2px">nepřítel: <span style="color:${col[e.st]}">${S[e.st].toLowerCase()}</span></div>`;
+  }
+  let hudAt = 0;
+  function update(dt, cam, playing){
+    const now = performance.now(), blink = Math.floor(now/600) % 2;
+    for(const t of Object.values(T)){
+      const u = t.g.userData, mine = t.team === me.team, d = Math.hypot(t.x - cam.x, t.z - cam.z);
+      u.lamp.material.color.set(t.st === 1 ? (blink ? '#ff3a22' : '#5a120a') : '#3a0d08'); u.pilot.material.color.set(t.st === 1 ? '#5dff6a' : '#0d2a10');
+      if(t.st === 2 && t.fall < 1){ t.fall = Math.min(1, t.fall + dt*0.9); u.top.rotation.z = t.fall*t.fall*1.42; u.top.traverse(o=>{ if(o.isMesh && o.material.color && t.fall >= 1 && o.material.isMeshStandardMaterial) o.material = o.material.clone(), o.material.color.multiplyScalar(0.35); }); }
+      if(t.st !== 2 && t.fall > 0){ t.fall = 0; u.top.rotation.z = 0; }      // nové kolo: stožár zase stojí
+      if(t.st === 2 && now > t.smokeAt && d < 160){ t.smokeAt = now + 900; puff(new THREE.Vector3(t.x, t.y + 0.6, t.z), 'column'); }
+      t.lb.visible = !me.inTunnel && playing && t.st !== 2 && (mine ? d > 6 : d < 70 && d > 6); const sc = Math.max(4.5, Math.min(44, d*0.17)); t.lb.scale.set(sc, sc/4, 1); t.lb.position.y = t.y + TX.h + 4 + sc*0.14;
+      t.g.visible = !me.inTunnel;
+    }
+    const t = T[me.team];
+    if(acting && (!me.alive || !keyDown('KeyF') || t.st !== 0 || !near(t, TX.reach + 0.8))){ acting = false; send({ t:'txact', on:0 }); }
+    if(playing && now > hudAt){ hudAt = now + 250; drawHud(); } if(el) el.style.display = playing ? '' : 'none';
+  }
+  function hint(){
+    if(!me.alive || me.inTunnel) return '';
+    const t = T[me.team], e = T[other(me.team)];
+    if(t.st === 0 && near(t, TX.reach + 0.4)) return acting ? `Zapínáš vysílač… ${Math.round(t.prog*100)} %` : isEng() ? '<b>[F]</b> drž: zapnout vysílač' : `Vysílač je vypnutý – zapnout ho umí jen ${me.team === 'us' ? 'ženista' : 'sapér'}`;
+    if(e.st === 1 && near(e, 6)) return `Nepřátelský vysílač (${Math.round(e.hp/TX.hp*100)} %) – znič ho výbušninou, nálož u paty stačí jedna`;
+    if(e.st === 0 && near(e, 6)) return 'Nepřátelský vysílač je vypnutý – zničit jde až po zapnutí';
+    return '';
+  }
+  return { set, onMsg, keyF, update, hint, busy:()=>acting, state:t=>T[t], list:()=>Object.values(T) };
+}

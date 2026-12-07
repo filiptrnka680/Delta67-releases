@@ -1,0 +1,16 @@
+// most mezi oknem hry a aplikací: hra pozná, že běží jako aplikace (window.d67app), a smí jen tyhle věci
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('d67app', {
+  host: (opts)=>ipcRenderer.invoke('d67:host', opts),      // založit hru: spustí herní server s nastavením z menu
+  stop: ()=>ipcRenderer.invoke('d67:stop'),                // vypnout vlastní server
+  status: ()=>ipcRenderer.invoke('d67:status'),            // běží server? + výpis serveru
+  findGames: ()=>ipcRenderer.invoke('d67:find'),           // vyhledat hry v síti (Radmin / domácí síť)
+  quit: ()=>ipcRenderer.invoke('d67:quit'),                // ukončit hru
+  fullscreen: ()=>ipcRenderer.invoke('d67:fullscreen'),    // přepnout celou obrazovku
+  gesture: ()=>ipcRenderer.invoke('d67:gesture'),           // v62: Esc v pauze = zpět do hry
+  shot: ()=>ipcRenderer.invoke('d67:shot'),                // v61: snímek celého okna i s menu (hlášení F1)
+  openLogs: ()=>ipcRenderer.invoke('d67:logs'),            // otevřít složku se záznamy (logy), vrací její cestu
+  updateCheck: ()=>ipcRenderer.invoke('d67:updcheck'),     // v54: je na GitHubu novější verze? { ok, newer, ver, cur, files, bytes }
+  update: (addr)=>ipcRenderer.invoke('d67:update', addr),  // stáhnout verzi hry z tohoto serveru nebo z GitHubu (addr = 'github'); jen podepsané vydání; potom se hra spustí znovu
+  onUpdate: (cb)=>{ ipcRenderer.removeAllListeners('d67:updprog'); ipcRenderer.on('d67:updprog', (e, st)=>{ try { cb(st); } catch {} }); },  // průběh stahování
+});

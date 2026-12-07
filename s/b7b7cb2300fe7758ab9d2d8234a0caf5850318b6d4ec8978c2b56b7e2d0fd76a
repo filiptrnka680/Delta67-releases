@@ -1,0 +1,227 @@
+// ===================================================================
+//  DELTA 67 — podepsaná vydání hry (aktualizace)
+//  Jeden modul pro tři místa:
+//    tools/vydat.mjs  – na PC vývojáře: sepíše soubory hry, podepíše je klíčem vydavatele a pošle na server,
+//    server.js        – stálý server: vydání přijme jen s platným podpisem, nasadí ho a dává ho dál hráčům,
+//    app/boot.cjs     – exe u hráče: před spuštěním si ze serveru nebo z GitHubu stáhne změněné soubory (v54: i tlačítko v menu, app/main.cjs),
+//    tools/github-vydani.mjs – na PC vývojáře: nahraje podepsané vydání do veřejného repozitáře na GitHubu (VYDAT-NA-GITHUB.bat).
+//  Vydání = seznam souborů s otiskem SHA-256 a velikostí + podpis Ed25519 nad tím seznamem.
+//  Bez soukromého klíče vydavatele nejde vydání vyrobit ani pozměnit: server i exe mají jen klíč veřejný (app/vydavatel.json).
+// ===================================================================
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+
+// co k vydání patří (cesty od kořene hry, vždy s lomítkem /)
+const TOP_FILES = ['server.js', 'hitcheck.js', 'mission.js', 'package.json', 'spoustec.mjs', 'CTI-MNE.txt'];
+const TOP_DIRS = ['public', 'app', 'node_modules/ws'];
+const CLEAN_DIRS = ['public', 'app'];      // jen tady se mažou soubory, které ve vydání už nejsou
+const SKIP = /(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini)$|\.(part|tmp)$|(^|\/)_[^/]*\.html$/i;
+const FILE = 'vydani.json';                // podepsané vydání leží v kořeni hry
+const MAX_MANIFEST = 3e6;
+
+/** Je cesta ze seznamu vydání bezpečná? (žádné .., žádná absolutní cesta, jen složky a soubory, které k vydání patří) */
+function okRel(rel){
+  if(typeof rel !== 'string' || !rel || rel.length > 240 || rel.includes('\\') || rel.includes('\0') || rel.includes(':') || rel.startsWith('/')) return false;
+  const parts = rel.split('/'); if(parts.some(s=>!s || s === '.' || s === '..' || /[<>"|?*]/.test(s) || /[. ]$/.test(s))) return false;
+  if(rel === FILE) return false;
+  if(rel.startsWith('node_modules/')) return rel.startsWith('node_modules/ws/') && /\.(js|mjs|cjs|json)$/.test(rel);      // z knihovny jen kód (výroba exe ostatní soubory vyhazuje)
+  return TOP_FILES.includes(rel) || TOP_DIRS.some(d=>rel.startsWith(d + '/'));
+}
+const abs = (root, rel)=>path.join(root, ...rel.split('/'));
+
+function walk(root, rel, out){
+  let list; try { list = fs.readdirSync(abs(root, rel), { withFileTypes:true }); } catch { return; }
+  for(const e of list){ const r = rel + '/' + e.name; if(SKIP.test(r)) continue;
+    if(e.isDirectory()) walk(root, r, out); else if(e.isFile() && okRel(r)) out.push(r); }
+}
+/** Seznam souborů hry, které k vydání patří. */
+function listFiles(root){
+  const out = []; for(const f of TOP_FILES) if(fs.existsSync(abs(root, f))) out.push(f);
+  for(const d of TOP_DIRS) walk(root, d, out);
+  return out.sort();
+}
+function sha256File(file){
+  const h = crypto.createHash('sha256'), fd = fs.openSync(file, 'r'), buf = Buffer.allocUnsafe(1 << 20);
+  try { for(let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) h.update(buf.subarray(0, n)); } finally { fs.closeSync(fd); }
+  return h.digest('hex');
+}
+/** Sepíše vydání ze složky hry: { d67:1, ver, seq, time, files:{ cesta:[sha256, velikost] } }. */
+function buildManifest(root, ver, note){
+  const files = {}; for(const rel of listFiles(root)){ const f = abs(root, rel); files[rel] = [sha256File(f), fs.statSync(f).size]; }
+  const now = Date.now();
+  return { d67:1, ver:Number(ver) || 0, seq:now, time:new Date(now).toISOString(), note:String(note || '').slice(0, 200), files };
+}
+function newKeyPair(){
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return { pub:publicKey.export({ type:'spki', format:'pem' }), key:privateKey.export({ type:'pkcs8', format:'pem' }) };
+}
+const pubOf = keyPem=>crypto.createPublicKey(crypto.createPrivateKey(keyPem)).export({ type:'spki', format:'pem' });
+/** Podepíše vydání. Podepisuje se přesný text seznamu, proto se ukládá jako řetězec. */
+function sign(manifest, keyPem){
+  const data = JSON.stringify(manifest);
+  return { d67v:1, data, sig:crypto.sign(null, Buffer.from(data, 'utf8'), crypto.createPrivateKey(keyPem)).toString('base64') };
+}
+/** Ověří podpis libovolných podepsaných dat (vydání, popis balíku ke stažení) a vrátí je jako objekt. */
+function openData(signed, pubPem){
+  if(!signed || signed.d67v !== 1 || typeof signed.data !== 'string' || typeof signed.sig !== 'string' || signed.data.length > MAX_MANIFEST) throw new Error('vydání má špatný tvar');
+  if(!pubPem) throw new Error('chybí veřejný klíč vydavatele (app/vydavatel.json)');
+  let ok = false; try { ok = crypto.verify(null, Buffer.from(signed.data, 'utf8'), crypto.createPublicKey(pubPem), Buffer.from(signed.sig, 'base64')); } catch { ok = false; }
+  if(!ok) throw new Error('podpis vydání neplatí');
+  return JSON.parse(signed.data);
+}
+/** Ověří podpis a tvar vydání. Vrací seznam (objekt), nebo vyhodí chybu s důvodem. */
+function open(signed, pubPem){
+  const m = openData(signed, pubPem);
+  if(!m || m.d67 !== 1 || !Number.isFinite(m.seq) || !m.files || typeof m.files !== 'object') throw new Error('vydání má špatný obsah');
+  for(const [rel, v] of Object.entries(m.files)){
+    if(!okRel(rel)) throw new Error('vydání obsahuje nepovolenou cestu: ' + rel);
+    if(!Array.isArray(v) || !/^[0-9a-f]{64}$/.test(v[0]) || !Number.isInteger(v[1]) || v[1] < 0 || v[1] > 600e6) throw new Error('vydání má špatný záznam souboru: ' + rel);
+  }
+  return m;
+}
+function readSigned(root){ try { return JSON.parse(fs.readFileSync(path.join(root, FILE), 'utf8')); } catch { return null; } }
+function readPub(dir){ try { return String(JSON.parse(fs.readFileSync(path.join(dir, 'vydavatel.json'), 'utf8')).pub || ''); } catch { return ''; } }
+/** Nainstalované vydání ve složce (ověřené klíčem), nebo null. */
+function installed(root, pubPem){ const s = readSigned(root); if(!s) return null; try { return open(s, pubPem); } catch { return null; } }
+
+/** Které soubory z vydání ve složce chybí nebo se liší. full = přepočítat otisky všech souborů (jinak se věří starému vydání a velikosti). */
+function diff(root, m, old, full){
+  const need = [];
+  for(const [rel, [sha, size]] of Object.entries(m.files)){
+    let st = null; try { st = fs.statSync(abs(root, rel)); } catch {}
+    if(!st || !st.isFile() || st.size !== size){ need.push(rel); continue; }
+    if(!full && old && old.files[rel] && old.files[rel][0] === sha) continue;
+    if(sha256File(abs(root, rel)) !== sha) need.push(rel);
+  }
+  return need;
+}
+function writeOver(src, dst){      // na Windows může být cíl chvíli otevřený (server ho zrovna posílá) – pár pokusů
+  fs.mkdirSync(path.dirname(dst), { recursive:true });
+  for(let i = 0; ; i++){ try { fs.copyFileSync(src, dst); return; } catch(e){ if(i >= 8 || !['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) throw e; const t = Date.now() + 150; while(Date.now() < t); } }
+}
+/** Nasadí vydání do složky: soubory z mezisložky stage (pojmenované otiskem) na místo, smaže ty, které už ve vydání nejsou, a nakonec zapíše vydani.json. */
+function apply(root, signed, m, need, stage){
+  for(const rel of need){ const src = path.join(stage, m.files[rel][0]); if(sha256File(src) !== m.files[rel][0]) throw new Error('stažený soubor nesedí: ' + rel); }
+  for(const rel of need) writeOver(path.join(stage, m.files[rel][0]), abs(root, rel));
+  let removed = 0;
+  for(const d of CLEAN_DIRS){ const have = []; walk(root, d, have); for(const rel of have) if(!m.files[rel]){ try { fs.unlinkSync(abs(root, rel)); removed++; } catch {} } }
+  const tmp = path.join(root, FILE + '.tmp'); fs.writeFileSync(tmp, JSON.stringify(signed)); fs.renameSync(tmp, path.join(root, FILE));
+  try { fs.rmSync(stage, { recursive:true, force:true }); } catch {}
+  return { changed:need.length, removed };
+}
+
+/**
+ * První spuštění exe (nebo novější exe): zkopíruje hru přibalenou v aplikaci do složky hráče.
+ * Soubor, který už tam ve stejné podobě je, přeskočí. Co v balíku chybí, nevadí – dotáhne se ze serveru.
+ */
+async function seed(src, dst, signed, m, old, onStatus = ()=>{}){
+  const list = m ? Object.keys(m.files) : listFiles(src); let i = 0, copied = 0;
+  for(const rel of list){ i++; const a = abs(src, rel), b = abs(dst, rel); let sa = null, sb = null;
+    try { sa = fs.statSync(a); } catch { continue; }
+    try { sb = fs.statSync(b); } catch {}
+    if(sb && sb.size === sa.size && m && old && old.files[rel] && old.files[rel][0] === m.files[rel][0]) continue;
+    writeOver(a, b); copied++; if(copied % 6 === 0){ onStatus({ i, n:list.length, file:rel }); await new Promise(r=>setImmediate(r)); }      // pustit ke slovu okno s průběhem
+  }
+  if(m){ for(const d of CLEAN_DIRS){ const have = []; walk(dst, d, have); for(const rel of have) if(!m.files[rel]){ try { fs.unlinkSync(abs(dst, rel)); } catch {} } }
+    fs.writeFileSync(path.join(dst, FILE), JSON.stringify(signed)); }
+  return copied;
+}
+
+// ---------------------------------------------------------------- stahování (exe u hráče)
+// Zdroj vydání je buď herní server („adresa[:port]“ – hostitel přes Radmin, mini PC), nebo GitHub (v54):
+//   „github:vlastník/repozitář[@větev]“ = veřejný repozitář s vydáním, soubory se berou z raw.githubusercontent.com:
+//   vydani.json (podepsaný seznam) a s/<sha256> (soubory pojmenované otiskem). Nahrává ho tools/github-vydani.mjs (VYDAT-NA-GITHUB.bat).
+// U obou zdrojů platí totéž: přijme se jen seznam podepsaný klíčem vydavatele a každý stažený soubor se ověří otiskem.
+const GITHUB_DEFAULT = 'filiptrnka680/Delta67-releases';
+function splitAddr(addr){ const a = String(addr || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); const i = a.lastIndexOf(':'); return i > 0 && /^\d+$/.test(a.slice(i + 1)) ? { host:a.slice(0, i), port:+a.slice(i + 1) } : { host:a, port:8067 }; }
+function source(addr){
+  const a = String(addr || '').trim(), g = a.match(/^github:([\w.-]+)\/([\w.-]+?)(?:@([\w.\/-]+))?$/i);
+  if(g){ const rawRoot = `https://raw.githubusercontent.com/${g[1]}/${g[2]}`, base = process.env.D67_GITHUB_BASE || `${rawRoot}/${g[3] || 'main'}`;
+    return { kind:'github', name:`GitHub ${g[1]}/${g[2]}`, manifest:base + '/vydani.json', file:(rel, sha)=>base + '/s/' + sha,
+      rawRoot, api:process.env.D67_GITHUB_BASE ? '' : `https://api.github.com/repos/${g[1]}/${g[2]}/commits/${encodeURIComponent(g[3] || 'main')}` }; }
+  const { host, port } = splitAddr(a), h = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host, base = `http://${h}:${port}`;
+  return { kind:'server', name:a, manifest:base + '/vydani/manifest', file:rel=>base + '/vydani/soubor?p=' + encodeURIComponent(rel) };
+}
+/** Adresa vydání na GitHubu: pole „github“ ve vydavatel.json (první nalezené ve složkách dirs), jinak výchozí repozitář. Prázdný řetězec „-“ = vypnuto. */
+function githubAddr(dirs = []){
+  for(const d of dirs){ try { const g = JSON.parse(fs.readFileSync(path.join(d, 'vydavatel.json'), 'utf8')).github; if(g === '-') return ''; if(typeof g === 'string' && /^[\w.-]+\/[\w.-]+(@[\w.\/-]+)?$/.test(g)) return 'github:' + g; } catch {} }
+  return 'github:' + GITHUB_DEFAULT;
+}
+// GET s přesměrováním (GitHub) a časovým limitem nečinnosti; ctl.rq = právě běžící požadavek (kvůli zrušení)
+function httpGet(url, timeout, onRes, onErr, ctl = {}, hops = 0){
+  let mod; try { mod = new URL(url).protocol === 'https:' ? require('node:https') : http; } catch { return onErr(new Error('špatná adresa: ' + url)); }
+  const rq = mod.get(url, { timeout, headers:{ 'User-Agent':'Delta67', 'Cache-Control':'no-cache', ...(ctl.headers || {}) } }, r=>{
+    if([301, 302, 303, 307, 308].includes(r.statusCode) && r.headers.location && hops < 4){ r.resume(); let next; try { next = new URL(r.headers.location, url).toString(); } catch { return onErr(new Error('špatné přesměrování')); } return httpGet(next, timeout, onRes, onErr, ctl, hops + 1); }
+    onRes(r); });
+  ctl.rq = rq; rq.on('timeout', ()=>rq.destroy(new Error('server neodpovídá'))); rq.on('error', onErr);
+}
+function getJsonUrl(url, timeout = 4000){
+  return new Promise((res, rej)=>{ const ctl = {};
+    httpGet(url, timeout, r=>{ const ch = []; let n = 0;
+      r.on('data', d=>{ n += d.length; if(n > MAX_MANIFEST + 1e5){ ctl.rq.destroy(new Error('odpověď je moc velká')); return; } ch.push(d); });
+      r.on('error', rej);
+      r.on('end', ()=>{ if(r.statusCode !== 200) return rej(new Error('server odpověděl ' + r.statusCode)); try { res(JSON.parse(Buffer.concat(ch).toString('utf8'))); } catch { rej(new Error('server poslal nesmysl')); } }); }, rej, ctl); });
+}
+// v62: raw.githubusercontent.com drží starý obsah větve asi 5 minut po nahrání – hráč by hned po vydání dostal ještě starý seznam.
+// Proto se nejdřív zeptáme GitHubu na otisk posledního commitu (malá odpověď, bez mezipaměti) a seznam i soubory čteme z adresy s tímto otiskem.
+// Když dotaz selže (bez internetu, limit 60 dotazů za hodinu na adresu), čte se postaru z větve.
+function getTextUrl(url, timeout, headers){
+  return new Promise((res, rej)=>{ const ctl = { headers };
+    httpGet(url, timeout, r=>{ const ch = []; let n = 0;
+      r.on('data', d=>{ n += d.length; if(n > 4096){ ctl.rq.destroy(new Error('odpověď je moc velká')); return; } ch.push(d); });
+      r.on('error', rej); r.on('end', ()=>r.statusCode === 200 ? res(Buffer.concat(ch).toString('utf8')) : rej(new Error('server odpověděl ' + r.statusCode))); }, rej, ctl); });
+}
+async function pin(src, timeout = 4000){
+  if(!src || src.kind !== 'github' || !src.api) return src;
+  try { const sha = (await getTextUrl(src.api, Math.min(timeout, 4000), { Accept:'application/vnd.github.sha' })).trim();
+    if(/^[0-9a-f]{40}$/.test(sha)){ const base = src.rawRoot + '/' + sha; return { ...src, manifest:base + '/vydani.json', file:(rel, s)=>base + '/s/' + s, pinned:sha }; } } catch {}
+  return src;
+}
+function getJson(addr, p, timeout = 4000){ const { host, port } = splitAddr(addr); return getJsonUrl(`http://${host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host}:${port}${p}`, timeout); }
+function download(src, rel, sha, size, dst, onData){
+  return new Promise((res, rej)=>{ const part = dst + '.part', ctl = {}; let out = null, over = false;
+    const fail = e=>{ if(over) return; over = true; try { ctl.rq.destroy(); } catch {} if(out) out.destroy(); setTimeout(()=>{ try { fs.unlinkSync(part); } catch {} }, 50); rej(e instanceof Error ? e : new Error(String(e))); };
+    httpGet(src.file(rel, sha), 25000, r=>{
+      if(r.statusCode !== 200){ r.resume(); return fail(new Error(`${rel}: server odpověděl ${r.statusCode}`)); }
+      out = fs.createWriteStream(part); const h = crypto.createHash('sha256'); let n = 0;
+      r.on('error', fail); out.on('error', fail);
+      r.on('data', d=>{ if(over) return; n += d.length; if(n > size) return fail(new Error(rel + ': soubor je větší, než má být')); h.update(d); if(onData) onData(d.length); });
+      r.on('aborted', ()=>fail(new Error(rel + ': spojení se přerušilo')));
+      r.pipe(out);
+      out.on('finish', ()=>{ if(over) return; if(n !== size || h.digest('hex') !== sha) return fail(new Error(rel + ': stažený soubor nesedí s vydáním')); over = true; try { fs.renameSync(part, dst); res(); } catch(e){ rej(e); } }); }, e=>fail(e && /timeout|neodpovídá/.test(e.message) ? new Error('stahování se zaseklo') : e), ctl); });
+}
+/** Jen se podívá, jaké vydání zdroj nabízí (ověřené podpisem), a kolik by se stahovalo. Nic nemění. Vrací { ver, seq, time, note, newer, cur, files, bytes }. */
+async function peek({ addr, root, pubPem, timeout = 5000 }){
+  const m = open(await getJsonUrl((await pin(source(addr), timeout)).manifest, timeout), pubPem), old = root ? installed(root, pubPem) : null;
+  const newer = !old || m.seq > old.seq; let need = [];
+  if(newer && root) need = diff(root, m, old, !old);
+  return { ver:m.ver, seq:m.seq, time:m.time, note:m.note || '', newer, cur:old ? old.ver : 0, files:need.length, bytes:need.reduce((s, r)=>s + m.files[r][1], 0) };
+}
+/**
+ * Aktualizuje složku hry ze serveru. Vrací { state:'aktualni' | 'aktualizovano' | 'nedostupny' | 'odmitnuto', ver, changed, error }.
+ * Nikdy složku nerozbije: nejdřív všechno stáhne a ověří do mezisložky, teprve potom přepíše.
+ */
+async function update({ addr, root, pubPem, stage, onStatus = ()=>{}, full = false, timeout = 4000 }){
+  const src = await pin(source(addr), timeout);
+  let signed; try { signed = await getJsonUrl(src.manifest, timeout); } catch(e){ return { state:'nedostupny', error:e.message }; }
+  let m; try { m = open(signed, pubPem); } catch(e){ return { state:'odmitnuto', error:e.message }; }
+  const old = installed(root, pubPem);
+  if(old && m.seq < old.seq) return { state:'aktualni', ver:old.ver, note:'server má starší vydání' };
+  if(old && m.seq === old.seq && !full) return { state:'aktualni', ver:old.ver };
+  const need = diff(root, m, old, full || !old);
+  if(!need.length){ apply(root, signed, m, [], stage); return { state:old && old.seq === m.seq ? 'aktualni' : 'aktualizovano', ver:m.ver, changed:0 }; }
+  fs.mkdirSync(stage, { recursive:true });
+  const total = need.reduce((s, r)=>s + m.files[r][1], 0); let done = 0, i = 0;
+  for(const rel of need){ const [sha, size] = m.files[rel], dst = path.join(stage, sha); i++;
+    if(fs.existsSync(dst) && fs.statSync(dst).size === size && sha256File(dst) === sha){ done += size; continue; }      // zbylo z přerušeného stahování
+    onStatus({ file:rel, i, n:need.length, done, total });
+    try { await download(src, rel, sha, size, dst, n=>{ done += n; onStatus({ file:rel, i, n:need.length, done, total }); }); }
+    catch(e){ return { state:'nedostupny', error:e.message }; }
+  }
+  const r = apply(root, signed, m, need, stage);
+  return { state:'aktualizovano', ver:m.ver, changed:r.changed, removed:r.removed, bytes:total };
+}
+
+module.exports = { FILE, TOP_FILES, TOP_DIRS, okRel, abs, listFiles, sha256File, buildManifest, newKeyPair, pubOf, sign, open, openData, readSigned, readPub, installed, diff, apply, seed, update, peek, getJson, getJsonUrl, splitAddr, source, pin, githubAddr, GITHUB_DEFAULT, writeOver };

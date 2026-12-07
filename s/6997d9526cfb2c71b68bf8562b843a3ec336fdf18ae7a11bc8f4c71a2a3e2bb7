@@ -1,0 +1,1429 @@
+DELTA 67 – multiplayer prototyp (v65)
+================================
+
+NOVINKY v65 (oprava rukou)
+- RUCE OSTATNÍCH VOJÁKŮ: ve v64 chyběly ruce na zbrani skoro u všech zbraní kromě M16 a AK-47 (paže končily u zápěstí). Opraveno.
+- NAPOJENÍ RUKY NA PŘEDLOKTÍ: předloktí vojáků se u zápěstí zužovalo do špičky a ruka z něj trčela širší a jinak barevná. Předloktí teď drží šířku až k ruce, manžeta ruky je užší a barva ruky je doladěná pro každou podobu vojáka (i ve stínu).
+- POSÁDKA VRTULNÍKU: zásobovací Huey už neletí prázdný – vpředu sedí pilot a druhý pilot v leteckých přilbách (okny kabiny je na ně vidět),
+  v obou dveřích sedí palubní střelec s kulometem M60 na čepu, jak se ve Vietnamu opravdu létalo.
+- PALUBNÍ STŘELCI STŘÍLEJÍ: po Vietcongu (botech i hráčích) na dohled do 120 m pálí krátké dávky ze svého boku. Z letícího stroje jsou nepřesní –
+  většina ran jde do země kolem, ale zabít umí. Do tunelu a za kryt nevidí. Kdo po vrtulníku střílí, toho si střelec všimne a pošle po něm dlouhou dávku (12–18 ran, přesnější).
+- VRTULNÍK VYDRŽÍ VÍC: kulky, ruční granáty ani minomet mu už neublíží. Sestřelí ho jen raketa B-40 – jednu vydrží (začne kouřit), druhá ho sundá.
+  Raketa do něj teď opravdu narazí (dřív jím proletěla). Boti Vietcongu s B-40 po něm rakety taky pálí.
+- PŘELÉZÁNÍ: mezerník stačí podržet 1 s (dřív 2 s). Kdo si dobu sám nastavil v Nastavení → Pohyb, tomu zůstává jeho volba.
+- RUCE Z VLASTNÍHO POHLEDU: jedna paže byla lesklá a oranžová, druhá matná a hnědá (nejvíc vidět u pistole). Obě mají stejný matný povrch a stejný odstín kůže.
+
+NOVINKY v64 (přeskoky, okna, pohyb se zbraní)
+- PŘESKOK PLOTU A ZÁBRADLÍ: nasnímaný pohyb – ruka na překážku, nohy přehodit bokem, zbraň v druhé ruce. Nízká překážka
+  pomaleji s oporou, plot z rozběhu.
+- PROSKOK OKNEM: nohama napřed, dlaně na parapetu, puška jde na záda a po dopadu zpět do rukou. Rohož v okně chýše
+  se při průlezu zvedne a zůstane opřená o toho, kdo pod ní stojí.
+- PŘELÉZÁNÍ SE DRŽÍ: první stisk mezerníku u překážky je výskok, přeleze se až po podržení (výchozí 2 s).
+  Dobu změníš v Nastavení → Pohyb → Přelézání překážek a oken (hned / 1 s / 2 s).
+- POHYB VOJÁKŮ SE ZBRANÍ: zbraň a paže jdou při chůzi a běhu s hrudníkem v rytmu kroku (dřív zbraň „plavala"
+  před tělem). Těžký kulomet je při rozběhu a zastavení znát. Zmizelo škubnutí těla při každém kroku běhu
+  a při zastavení. Hod granátu uprostřed přebíjení už rukou neškubne.
+
+NOVINKY v63 (dveře, kulomet, kouř)
+- DVEŘE JAKO NAOPRAVDU: dveře zůstanou pootevřené přesně tam, kde se zastavily. Když do nich vejdeš, přivřeš je
+  nebo otevřeš víc podle toho, ze které strany jdeš. Ostatní hráči vidí dveře ve stejné poloze.
+- KULOMET M60: pás se při střelbě posouvá do zbraně. Nové přebíjení: otevřít víko, vytáhnout starý pás, vyměnit
+  bednu s náboji, vložit nový pás, zavřít víko.
+- PISTOLE OBĚMA RUKAMA: M1911 a TT-33 držíš oběma rukama i ze svého pohledu, stejně jako to vidí ostatní.
+- PLAVÁNÍ S PISTOLÍ: u ostatních je vidět pistole v ruce nad vodou (dřív plaval bez zbraně a přitom střílel).
+- KOUŘ V MÍSTNOSTI: dýmovnice hozená do chýše zůstane uvnitř, ven jde jen dveřmi a okny, ne skrz zeď.
+- SVÍTILNA: neprosvítí stěnou, stavby vrhají stín.
+- OKNO CHÝŠE: střel do klacku, který drží rohož, a rohož spadne – okno se zavře všem.
+- KRUHY NA VODĚ: vypadají jako opravdové vlnky, ne jako pravidelné oblouky.
+- KREV: kaluž se rozlije až po pádu, z místa zásahu (hlava, tělo…).
+- KŮLY POD MOSTY: už se jimi nedá projít.
+- RÝŽOVÉ POLE: voda zůstane v poli, nepřetéká přes hrázku.
+- TRÁVA už neroste z cílů a z vnitřku staveb.
+- ESC V PAUZE: hned vrátí do hry; držený Esc pauzu znovu neotevře.
+
+NOVINKY v62 (aktualizace hned a sama)
+- AKTUALIZACE HNED PO VYDÁNÍ: nová verze je ke stažení okamžitě (dřív ji hra viděla až asi po pěti minutách).
+- SAMA PŘI ZAPNUTÍ: když po zapnutí hry vyjde nebo čeká nová verze, stáhne se sama a hra se spustí znovu.
+- OZNÁMENÍ BĚHEM HRY: když nová verze vyjde, zatímco hraješ, nahoře na obrazovce se na chvíli objeví oznámení.
+  Po hře stačí v hlavním menu kliknout na Aktualizace, nebo hru zapnout znovu.
+- RUCE VOJÁKŮ: ruce ostatních hráčů mají stejnou barvu jako jejich paže (na slunci i ve stínu) a navazují na předloktí
+  bez zlomeného zápěstí. Opraven voják s tmavýma rukama a světlýma pažema.
+- PISTOLE: ruce teď pistoli opravdu svírají – pravá kryje pažbičku, levá ji obepíná zboku (dřív pistole visela nad
+  dlaněmi). Platí z vlastního pohledu i u ostatních hráčů. Ostatní vojáci drží pistoli v pohotovosti: paže šikmo dolů,
+  hlaveň k zemi před sebou; při střelbě ji zvednou do výšky očí s nataženýma rukama a rameny čelem k cíli
+  (dřív zalomené lokty a pistole nad hlavou). Ruka navazuje na vlastní předloktí vojáka přímo v zápěstí.
+- HLADŠÍ RUCE: hranaté žíly a plošky na hřbetu ruky a předloktí jsou vyhlazené; ruka u ostatních vojáků navazuje
+  na předloktí bez zubatého okraje. Tmavý voják má ruce i předloktí ve stejném odstínu jako obličej.
+- NEVIDITELNÉ PŘEKÁŽKY V DŽUNGLI: na nižší kvalitě obrazu se část stromů nekreslila, ale dál stála v cestě hráčům
+  i střelám. Teď je vidět každý strom, do kterého se dá narazit.
+- SKÁKÁNÍ POHLEDU: přidán filtr falešných skoků myši a surový vstup myši (hlášeno jako teleport / reset kamery).
+  Kdyby se ti po aktualizaci zdála myš jinak citlivá, uprav si citlivost v Nastavení.
+- BALVANY: zastaví tě až skutečný kámen, ne neviditelný kruh kolem něj. Obří stromy drží i kořeny.
+- VAL U MINOMETU: dá se vlézt dovnitř a stát jde jen na pytlích (dřív se nahoře stálo ve vzduchu).
+- ZÁBRADLÍ MOSTU: mezerníkem čelem k zábradlí ho přelezeš.
+- OKENICE CHÝŠE: vyklopenou rohoží už neprojdeš vestoje, přikrčený ji podejdeš.
+- DÍRY PO KULKÁCH NA STROMECH: zásah je vidět přesně na kůře kmene.
+- VOJÁCI DO SEBE NARÁŽEJÍ: už se nedá projít skrz jiného hráče ani bota, postavy se plynule odtlačí.
+- LANA U STANU: vestoje tě zastaví, přikrčený pod nimi projdeš.
+- ESC V PAUZE vrací do hry. TABULKA (Tab) ukazuje odezvu hráčů v ms.
+- GRANÁT: držený granát zruší i klávesy vybavení 3–5.
+- PROLÉZÁNÍ OKNEM: u ostatních hráčů je vidět, jak oknem lezou (předklon, ruce napřed), a nedrží při tom zbraň.
+- PLAVÁNÍ: v hluboké vodě si voják sám vezme pistoli do jedné ruky (dá se z ní střílet od boku), druhou rukou plave
+  tempa. Po vylezení na břeh se vrátí původní zbraň. Kolem plavce a toho, kdo se brodí, se na hladině dělají kruhy.
+- STŘELBA DO VODY: zásah udělá na hladině rozbíhající se kruhy a pod vodou krátkou stopu bublinek.
+- STUDNA: voda ve studni vypadá jako voda, zásah do ní dělá kruhy místo bílého obláčku a záblesk výstřelu osvítí zdivo.
+- KEŘE A TRÁVA se před tebou při chůzi rozhrnou a chvějí se.
+- VRAK VRTULNÍKU a přistálý vrtulník: nedají se projít.
+- BALVANY A STŘECHY CHÝŠÍ: na balvan vysoký do 1,8 m nad nohama vylezeš mezerníkem (čelem k němu) – ze svahu nad kamenem
+  to jde snadno, zdola na vysoký ne. Po střeše chýše se dá chodit: ze svahu na ni vyskočíš nebo vylezeš na okap.
+- VĚCI U CÍLŮ: pytle, sudy a stůl s mapou u cílů už nejdou projít.
+- PROHLÍDKA ZBRANĚ: klávesa U – voják si zbraň zvedne a ukáže z obou stran. Zruší ji výstřel, míření, přebíjení nebo výměna zbraně.
+- M60: pás se při každém výstřelu posune o náboj a náboje mají skutečný tvar 7,62×51.
+- ZVUK VRTULNÍKU: plynulý, bez lupání a o polovinu tišší (dřív „trhal uši“).
+- ZÁSAHY: na zasaženém vojákovi zůstanou rány od kulek (i na padlém) a pod padlým se rozleje kaluž krve.
+- DVEŘE se zastaví o hráče, který jim stojí v cestě, a dojedou, až uhne. Otevřené dveře zavřeš i tím, že do nich zboku vejdeš;
+  zavřené se pohybem neotevřou, jen klávesou F.
+- OŠETŘOVÁNÍ: levá paže už při obvazování nevypadá zlomeně v lokti.
+- RÝŽOVÁ POLE: hrázky jsou nižší, mírně se vlní, navazují na sebe a mají hliněnou texturu. Břeh vody už není rovná čára.
+- BANÁNOVNÍKY: kmen má listové pochvy, skvrny a suché hnědé pochvy u země (dřív hladký zelený válec).
+- M16 A M60: nové, propracovanější modely (ve hře už od minulé verze). M16 míří kruhovým průhledem v nosném madle, M60 přes sklopné hledí se zářezem.
+- GRANÁTY A GRANÁTOMETY: silnější (už od minulé verze). Ruční granát zabije do 5 m (dřív 3 m), granát z M79 do 3,5 m (dřív necelé 2 m),
+  raketa z B-40 do 4,5 m (dřív 3 m). Zraní i o kus dál než dřív. Kryt za zdí nebo pytli chrání stejně jako předtím.
+- MINOMET: silnější (už od minulé verze). Výbuch zabije do 5,5 m od dopadu (dřív do 2,3 m) a zraní až do 10,5 m (dřív 8,5 m).
+
+NOVINKY v61 (čtvrtá várka hlášení – TRNY)
+- OKENICE CHÝŠÍ: místo dvou prkenných křídel je jedna rohož zavěšená nahoře, vyklopená ven a podepřená klackem.
+  Zavřít jde odkudkoli (F), otevřít jen zvenku. Když oknem prolezeš, vyrazíš klacek a okenice za tebou spadne.
+- DÍRY PO KULKÁCH: u stanů, aut, věží, pytlů, beden a sudů už díry nevisí ve vzduchu – sedí přímo na povrchu,
+  který je vidět. Když střela věc jen těsně mine, díra se neudělá.
+- MĚSTO: domy, střechy, silnice a podlahy mají skutečné textury (omítka, pálené tašky, asfalt, prkna, beton).
+- HLÁŠENÍ (F1) V MENU: když je otevřené menu (Esc), výstroj nebo hlavní menu, vyfotí se celé okno i s nabídkou.
+  V prohlížeči se přitom prohlížeč zeptá na sdílení karty.
+- STUDNA: dole už není úplná tma, je vidět zdivo.
+
+NOVINKY v60 (novinky přímo ve hře a na Discordu)
+- NOVINKY VE HŘE: po aktualizaci se v hlavním menu samo otevře okno „Co je nového“ se změnami nové verze.
+  Kdykoli později ho najdeš pod položkou Novinky (posledních šest verzí).
+- DISCORD: při vydání nové verze se seznam změn sám napíše do kanálu hry.
+- M14: nový, propracovanější model pušky (dřevěná pažba, kovové díly, zásobník). Při míření je zbraň blíž u oka
+  a míří se kruhovým průhledem na skutečnou mušku modelu.
+- HLAS PŘI ZRANĚNÍ: byl tak tichý, že v boji nebyl slyšet. Je asi třikrát hlasitější.
+- MÍŘENÍ: zbraň už při míření není rozmazaná. Kdo rozmazání chce, zapne si ho v Nastavení.
+
+NOVINKY v59 (třetí várka hlášení – Hony)
+- MÍŘIDLA: M14, M3A1 („olejnička“), SKS, RPD, AK-47, M1911 a TT-33 mají při míření čistá mířidla, přes která je vidět:
+  M14 a M3A1 kruhový průhled s muškou uprostřed, ostatní zářez, ve kterém je vidět muška (její vršek = záměrný bod).
+  M3A1 už při míření nemíří hlavní nahoru. Pistole se při míření drží blíž u těla.
+- PISTOLE: po výstřelu hlaveň viditelně vyskočí nahoru (i při míření).
+- GRANÁT: když ho držíš (G) a zmáčkneš 1 nebo 2, hod se zruší a granát ti zůstane.
+- VYLÉZÁNÍ: mezerník čelem k překážce vysoké 0,7–1,8 m (val z pytlů, bedna, studna, kupka sena) = vylezeš nahoru a stojíš na ní.
+  Na cíl mise (sklad rýže apod.) se neleze.
+- STUDNA je doopravdy hluboká: šachta 4 m, dole voda. Dá se vylézt na okraj, slézt dovnitř po stupačkách na východní stěně
+  (W dolů při pohledu dolů, W nahoru) a zase ven. Střela do vody cákne. Porost ze studny je pryč.
+- RÝŽOVÉ POLE: hrázky jsou teď vidět (hliněné valy) a mají šikmé boky – dřív tam byl neviditelný schod 0,38 m na okraji pole
+  i mezi políčky, o který se zadrhával pohyb. Okraj hladiny je schovaný v hrázce. Střela do pole cákne.
+- HLAS PŘI ZRANĚNÍ: zasažený hekne, po výbuchu vykřikne, po pádu mu to vyrazí dech, při smrti vydechne. Pokaždé trochu jinak,
+  každá postava má svou výšku hlasu. Slyší to i ostatní do 40 m a boti do 30 m (jdou po zvuku). Zvuk je vyrobený počítačem –
+  poslechni si ho a řekni, jestli stačí, nebo sehnat skutečné nahrávky.
+- STROMY: díra po kulce už nevisí ve vzduchu vedle kmene – z kmene jen odlétnou třísky.
+- Zůstává otevřené: textury M14 (model), póza paže u pistole (model), mířidla M16, K-50M, M60 a M79 beze změny,
+  vzhled vody v rýžovém poli.
+
+NOVINKY v58 (druhá várka hlášení)
+- DVEŘE: F platí, jen když se na dveře díváš (i na otevřené křídlo). Otevřené křídlo je pevné – neprojdeš jím.
+  Dveřmi (ani zavřenými okenicemi) se neprostřelí.
+- OKENICE: okna městských domů i chýší mají dvě křídla, která se klávesou F otvírají a zavírají (otevřená leží
+  na zdi). Oknem se dá prolézt (mezerník), jen když jsou okenice otevřené. Staré „vyklopené“ okenice chýší jsou pryč,
+  chýše má v delší stěně skutečný otvor.
+- PROLÉZÁNÍ: trvá 1,5 s, zbraň se schová a nejde při něm střílet. Stejně se přelézá nízký plot (mezerník čelem k plotu).
+- STAN: o kotvicí lana se zakopne (nejdou projít), uvnitř u boků se voják přikrčí a hlava neprojde plátnem.
+- ZÁSOBOVACÍ VRTULNÍK po přistání má kolizi (nejde jím projít).
+- STUDNA: kamenný věnec má texturu i nahoře, uvnitř je vidět voda a vědro.
+- CÍLE: bedny a sudy u cílů jsou stejné modely jako jinde na mapě (dřív jednobarevné kvádry).
+- TUNEL: světla lamp už nesvítí skrz zem do míst, kde tunel není.
+- ZVUK: cvaknutí prázdné zbraně; hlášení vysílačkou (šum + hlas, pokud má počítač anglický / vietnamský hlas).
+- Ikona ostnatého drátu v inventáři.
+- Okna vzdálených domů: namalované okenice jsou předsazené, nemají problikávat (ověř ve hře).
+- Zůstává otevřené: boti neumí chodit dovnitř budov (chce síť cest), držení pistole a holé předloktí (model),
+  dveře se neotvírají tlakem těla ani napůl.
+
+NOVINKY v57 (opravy a nápady z hlášení)
+- SCHODY V DOMECH: přestaly blikat (dřevěný bok ležel v boku stupňů a v hraně střechy) a chůze po nich je plynulá
+  (tělo jde po stupních, kamera výšku dohání).
+- STŘECHA DOMU: zídka je 0,6 m, dá se přeskočit a seskočit dolů (pád z 6 m ubere asi 40 zdraví).
+- BUNKR: stěny v kolizi sedí na pytle (kamera už nevidí dovnitř zdi), skok se zastaví o strop, uvnitř je prkenná
+  podlaha o 0,28 m výš – z podřepu (C) máš oči přesně ve střílně, vestoje se z ní nestřílí.
+- CHÝŠE: střecha je pevná (skok uvnitř i pod okapem se o ni zastaví), o vyklopené okenice se vestoje zastavíš.
+- VRTULNÍK na heliportu má kolize (příď, zadní stěna kabiny, ocas). Do kabiny se naskakuje z boku (mezerník),
+  uvnitř se voják sám přikrčí.
+- DVEŘE (chýše a městské domy): klávesa F je otevře / zavře. Zavřené nepustí hráče, boty ani střely.
+  Když ve dveřích někdo stojí, nezavřou se. Boti si zavřené dveře otevřou sami. Na začátku kola jsou otevřené.
+- OKNA městských domů: postav se těsně k oknu čelem a zmáčkni mezerník – prolezeš na druhou stranu (i z patra ven).
+  Ostatní hráči zatím vidí jen posun, animace postavy chybí.
+- OSTNATÝ DRÁT: drát kolem základny zpomaluje každého a Vietcongu ubírá zdraví. Nová věc ženisty USA
+  „Ostnatý drát“ (2 kusy do začátku, další 4 vozí zásobovací vrtulník, jde koupit u vysílače): natáhne se
+  napříč cestou až na 6 m, nepřítele zpomalí a zraňuje (asi 10 zdraví za vteřinu), nezmizí, dokud ho nepřítel
+  nepřestřihne (drž F) nebo nezničí výbuch.
+- Klávesa F funguje i při zapnutém stavění (N) – kvůli dveřím.
+- Zůstává otevřené: holé předloktí u postavy s pistolí při pohledu zvenku (vada modelu).
+
+NOVINKY v56 (městská mapa Phu Loc – první hrubá stavba)
+- NOVÁ MAPA „Phu Loc (město, rozestavěné)“: Multiplayer → Založit hru → Mapa.
+  Základna USA je na západě, hlavní třída vede městem na východ k mostu přes
+  řeku, za řekou je strana VC. 12 bloků domů, náměstí (cíl D), nábřeží, most,
+  brod u zbořeného mostu (z = 48), předmostí na východním břehu (cíle A–C).
+  Je to hrubá stavba z kvádrů – jde o rozměry a hratelnost. Textury (omítka,
+  tašky, prkna, beton, asfalt, okenice) si hra vyrábí sama, modely zatím žádné.
+- MĚSTSKÁ STAVEBNICE (při stavění klávesa E, skupina Město): Přízemní dům,
+  Dům s patrem (schody do patra a na střechu se zídkou), Vysoký dům (kulisa,
+  nedá se do něj vejít), Zeď, Silnice, Lávka / most. Domy jsou duté, okny
+  a dveřmi se střílí, stropy a zdi střely zastaví. R otáčí dům po čtvrtkách
+  (šipka ukazuje dveře), Shift + kolečko mění délku zdi, silnice a lávky.
+  Stavebnice funguje i na dev mapě.
+- Na městě platí totéž co na dev mapě: N stavění, F6 editor, stavby se
+  ukládají jen u serveru (složka mapy), s heslem jako výchozí pro všechny.
+- Výchozí město vyrábí skript: node tools/mkmesto.mjs (přepíše
+  public/maps/mesto.json; ruční úpravy ve složce mapy nechá být).
+- OPRAVY Z HLÁŠENÍ: na ploché mapě (dev i město) se už nepropadá do země
+  (zbylé hrázky polí z Ba Lang); neblikají patra, střechy a křižovatky;
+  náklaďák na náměstí nestojí v domě; hlavní menu má vždy džungli, mapa
+  serveru se načte až při vstupu do hry.
+- ZATÍM NEUMÍ: boti ve městě nechodí ulicemi (jdou rovně a zasekávají se
+  o domy) – hrát s BOTS=0. Názvy cílů jsou zatím z Ba Lang.
+
+NOVINKY v55 (první hlášení ze hry: bunkr, srázy, pád, video)
+- BUNKR je dutý: dveřmi na jižní straně se dá vejít, střílnou na východní
+  straně se dá střílet ven i dovnitř. Platí i pro bunkr na základně USA.
+  Střílna je pro střely o něco vyšší než na modelu (1,1–1,75 m), aby šlo
+  střílet vestoje.
+- STRMÝ SVAH (nad zhruba 52°) se nedá vyjít ani vyskákat. Mírné svahy,
+  balvany, bedny a mosty beze změny.
+- PÁD Z VÝŠKY ubírá zdraví: do 3 m nic, 5 m asi 22, 6 m asi 34, 8 m asi 54,
+  od 14 m smrt. Do vody bez zranění. Po tvrdém dopadu hráč chvíli kulhá.
+  Ze srázu se už nedá „seběhnout“, hráč z něj spadne.
+- HLÁŠENÍ (F1) umí VIDEO: tlačítko „Nahrát video“ okno schová, hra běží dál
+  a nahrává se obraz (nejvýš 20 s). F1 nahrávání ukončí a okno se vrátí
+  i s rozepsaným popisem. Video se uloží vedle hlášení jako .webm.
+  Bez zvuku a bez nápisů na obrazovce (jen 3D obraz, stejně jako snímek).
+- F1 funguje na každé mapě, nejen na dev mapě.
+
+NOVINKY v54 (aktualizace z GitHubu – stejně jako TiskCAD)
+- VYDAT-NA-GITHUB.bat: jedno tlačítko. Podepíše aktuální stav hry a pošle ho
+  do VEŘEJNÉHO repozitáře Delta67-releases na GitHubu (zdrojáky v Delta67
+  zůstávají soukromé). Pak ještě zazálohuje zdrojáky (ODESLAT-ZMENY).
+  Posílají se jen změněné soubory; repozitář má vždy jeden commit, neroste.
+- Hráč s exe: v hlavním menu se nahoře ukáže položka „Aktualizace“ (do pár
+  minut po vydání, hra se ptá po spuštění a pak každých 10 minut). Klikne,
+  stáhnou se změněné soubory a hra se sama spustí znovu.
+- Poprvé: na github.com je potřeba JEDNOU vytvořit veřejný repozitář
+  Delta67-releases – VYDAT-NA-GITHUB.bat tu stránku sám otevře, stačí
+  kliknout na Create repository a spustit .bat znovu.
+- Poprvé se .bat zeptá na adresu mini PC v seznamu serverů: na veřejném
+  GitHubu by ji viděl každý. Volba 1 ji ze hry vyndá (doporučeno, dokud
+  mini PC z internetu neběží), volba 2 ji zveřejní.
+- Kdo má starší exe (do v53): jednou tři malé soubory z balíčku
+  Aktualizator-pro-kamarady.zip vedle „Delta 67.exe“ a AKTUALIZOVAT.bat
+  (stačí Enter – stáhne z GitHubu). Potom už jen klikání v menu.
+- Exe vyrobené od v54 se z GitHubu aktualizuje i samo při spuštění.
+- Bezpečnost: hra přijme jen seznam souborů podepsaný tvým klíčem a každý
+  soubor ověří otiskem – cizí člověk hráčům nic podstrčit nemůže, ani
+  kdyby se dostal do repozitáře. Klíč (soukromý) na GitHub nejde.
+- Aktualizace od hostitele přes Radmin (v53) funguje dál.
+- Seznam serverů: „Dev server“ (mini PC) je ze hry vyndaný, dokud z internetu
+  neběží – v seznamu už nesvítí jako offline. Adresa mini PC tak není ani na
+  veřejném GitHubu. Vrátí se přes VYDAT-VERZI.bat, až mini PC poběží.
+
+NOVINKY v53 (opravy z videí 6. 12. + stahování nové verze od hostitele)
+HLÁŠENÍ ZE HRY (F1)
+- F1 kdykoli ve hře: hra udělá snímek obrazu a otevře okno Hlášení.
+  Do snímku se dá malovat (tužka, rámeček, šipka, 4 barvy, 3 tloušťky,
+  Zpět), vybrat druh (Chyba / Nápad / Poznámka) a napsat popis.
+  „Odeslat hlášení“ ho pošle na server, ke kterému jsi připojený;
+  „Jen uložit obrázek“ ho stáhne jako soubor. Esc zavře.
+- Server hlášení uloží do složky „reporty“ jako dvojici souborů:
+  .md (popis, kdo, verze, mapa, poloha, FPS, řádek Stav: nový a místo
+  na poznámky k řešení) a .jpg (snímek s kresbou).
+  START.bat: složka reporty ve hře. Exe: data aplikace
+  (%APPDATA%\Delta 67\reporty).
+- ODESLAT-ZMENY.bat hlášení z exe zkopíruje do složky projektu a pošle
+  je se zdrojáky do soukromého repozitáře na GitHubu – tam se dají číst
+  i upravovat (přepsat Stav, dopsat poznámku).
+- Na snímku je jen 3D obraz hry, ne nápisy a ukazatele (ty jsou zvlášť).
+- Hlášení přijme server jen od hráče, který je na něm ve hře. Kamarád
+  hrající na vlastním serveru ho tedy pošle sobě, ne tobě.
+IKONA A EDITOR V OKNĚ HRY
+- Hra má vlastní ikonu (appikona.ico): je v záhlaví okna a na hlavním
+  panelu. ZASTUPCE-NA-PLOCHU.bat udělá na ploše zástupce „Delta 67“
+  s touhle ikonou (funguje i vedle „Delta 67.exe“ u kamaráda).
+  Samotný soubor exe má dál ikonu Electronu – výroba exe ji neumí přepsat.
+- V exe se editor (F6 na dev mapě) otevírá v dalším okně hry, ne
+  v internetovém prohlížeči.
+DEV MAPA (zkušební rovina)
+- STAVĚNÍ VE HŘE (jen dev server), něco jako tvořivý režim:
+  Stavění je po nástupu rovnou zapnuté, dole je lišta s 9 sloty.
+  N = vypnout / zapnout (vypnuté = normálně střílíš).
+  E = inventář se všemi prvky (klikni na prvek, dá se do vybraného slotu).
+  1–9 nebo kolečko = výběr slotu. Před sebou vidíš průhledný náhled
+  (zelený = jde položit, červený = moc blízko u tebe nebo mimo mapu).
+  Levé tlačítko = položit, pravé = smazat prvek, na který míříš
+  (červený rámeček), R = otočit, Shift + kolečko = velikost (pytle, plot,
+  balvan), Z = vrátit svůj poslední prvek.
+  V = létání (mezerník nahoru, C dolů).
+  Co položíš, objeví se hned všem hráčům na serveru a je to vidět
+  i v editoru. Každý krok se ukládá zvlášť, takže si hráči navzájem nic
+  nepřepisují. (Editor přes F6 dál ukládá celou mapu.)
+- KDE SE DEV MAPA UKLÁDÁ: jen na počítači, kde běží server (složka
+  „mapy“ vedle hry, u exe v datech aplikace). Nejde to na GitHub a
+  aktualizace hry to nepřepíše.
+  Výchozí dev mapa pro všechny (public/maps/dev.json, vydává se) se
+  změní jen s heslem DELTA67: ve hře E (inventář) → heslo → „Uložit
+  jako výchozí“, v editoru pole „heslo“ vedle tlačítka Uložit.
+  „Vrátit výchozí mapu“ (taky s heslem) smaže místní stavby.
+- Nová mapa „Dev mapa“: úplně plochá, bez džungle, vesnic a skal. Zůstala
+  základna Firebase Kilo, tunely Vietcongu, cíle a velitelství, aby šlo
+  zkoušet všechno. Vybírá se v menu Multiplayer → Vytvořit server → Typ
+  serveru: Běžná hra / Dev server (jde to i v prohlížeči přes START.bat –
+  mapa se přepne za běhu serveru).
+- Už je na ní: střelnice s terči a cedulemi 10–200 m, řada všech prvků
+  po jednom, chýše, stan, bunkr, náklaďák, překážky na skákání, rybník
+  na plavání, kopec a rampa se srázem.
+- Ve hře na dev mapě klávesa F6 otevře editor téhle mapy. Po Uložit se
+  nový prvek (bedna, chýše, terén…) všem hráčům objeví rovnou na místě:
+  hra se nenačítá, kolo běží dál a každý zůstane stát, kde je.
+  Znovu se hra načte jen při posunu cílů, základny nebo vesnic.
+- Dev mapu smí uložit i kamarád, který je právě připojený ve hře (jen
+  soubor maps/dev.json). Ukládá se celá mapa – kdo uloží poslední, ten
+  přepíše změny ostatních, takže se domluvte, kdo zrovna staví.
+- Editor má nové prvky: plot, stan, bunkr, náklaďák, terč a střelnice
+  (jdou přidat i na běžnou mapu). Editor běžné mapy funguje jako dřív.
+- Mapu hráč dostává od serveru, takže už nemusí mít stejný soubor mapy.
+AKTUALIZACE BEZ POSÍLÁNÍ SOUBORŮ
+- Hostitel (Filip): po změnách dvojklik na AKTUALIZACE-PRO-KAMARADY.bat.
+  Podepíše verzi a spustí server (na něm se dá rovnou hrát).
+- Kamarád s exe má tři cesty, vždy se stahují jen změněné soubory:
+  1. ve hře: Multiplayer → kliknout na server hostitele → u „Jiná verze
+     hry“ tlačítko Aktualizovat hru. Stáhne, hra se sama spustí znovu.
+  2. AKTUALIZOVAT.bat vedle „Delta 67.exe“: zeptá se na adresu hostitele
+     z Radmin VPN (26.x.x.x), stáhne a spustí hru. Adresu si pamatuje.
+  3. samo při spuštění exe: zkusí stálý server a hostitele, od kterého
+     se aktualizovalo naposledy (platí až pro exe vyrobené od v53).
+- Kdo má starší exe (do v52): pošli mu JEDNOU dva malé soubory
+  AKTUALIZOVAT.bat a aktualizace.cjs (jsou v tools\balik), dá si je
+  vedle „Delta 67.exe“. Od té doby už nic posílat nemusíš.
+- Přijme se jen vydání podepsané tvým klíčem (stejně jako dřív).
+NASTAVENÍ
+- Stíny a mlha nad zemí se mění hned, bez načítání. Co načtení potřebuje
+  (porost, dohled, vyhlazování, kvalita), po načtení vrátí hráče rovnou
+  do zápasu na stejnou stranu – už se nevybírá znovu strana.
+MAPA A POHYB
+- Mosty: nájezdy z břehu (terén se zvedá k mostovce), na konci mostu se
+  už nepropadá pod most, zábradlí drží (nejde přepadnout ani výskokem),
+  kdo plave pod mostem, zůstane dole. Porost z nájezdů pryč.
+- Balvany: na nízké se dá vyskočit a stát na nich, z nich na vyšší.
+  Vysoké zůstávají překážkou. Na bedny a ležící kmeny se dá vyskočit
+  (dřív hráč propadl dovnitř a kolize ho vystrčila).
+- Banánovníky mají kmen s kolizí (dřív se jimi procházelo).
+- Kapradí a tráva už nerostou skrz balvany.
+OBRAZ
+- V chýši, stanu a bunkru si oko přivykne na šero (dřív skoro tma).
+- Nízká a Notebook jsou o něco světlejší (bez záře byly tmavší).
+- Rýžové pole: bahno přechází do trávy plynule, ne rovnou tmavou hranou.
+- Přepnutí zbraně: nová zbraň se zvedá zdola, už neproblikne přes obraz.
+- Padlý na zádech má paže u těla (dřív rozpažené do „T“).
+- Studna a pytle u cíle mají texturu. Domek na kůlech má zespodu podlahu.
+- Záznam chyb teď píše i kvalitu, jas, opar a vlastní ladění F7.
+NEOVĚŘENO NA SKUTEČNÉ GRAFICE / WINDOWS: viz přehled od Clauda (v cloudu
+jde jen pomalé vykreslování bez zvuku a nejdou spustit .bat ani exe).
+
+SPUŠTĚNÍ
+1. Nainstaluj Node.js (verze LTS): https://nodejs.org
+   (potřebuje ho jen ten, kdo hru zakládá – hostitel)
+2. Dvojklik na DELTA67.bat – spouštěč s nabídkou:
+     1  ZALOŽIT HRU    – jsi hostitel, spustí se server a prohlížeč
+     2  VYHLEDAT HRU   – najde hru běžící v síti (Radmin VPN, domácí síť)
+     3  ZADAT ADRESU   – napíšeš IP adresu hostitele ručně
+   (START.bat pořád funguje – je to totéž co volba 1.)
+3. V prohlížeči zadej jméno, vyber stranu a profesi a klikni
+   „Vstoupit do lobby".
+
+LOBBY A START
+- Už v úvodním menu je vidět, kdo na serveru je – obě strany včetně
+  botů – a jestli se čeká v lobby, nebo hra už běží.
+- V lobby vidíš obě strany, profese, kdo je hostitel a kdo bot. Můžeš
+  přejít na druhou stranu a změnit profesi a vzhled.
+- Hostitel (první připojený) dá START. Všem se rozběhne odpočet 5 s
+  a pak hra začne. Hostitel může odpočet zrušit (Esc a „Zrušit
+  odpočet"). Ostatní během odpočtu kliknou na „Připraven", aby měli
+  myš hned ve hře.
+- Kdo přijde až za hry, nastoupí rovnou do boje.
+
+S KAMARÁDY PŘES RADMIN VPN
+Hru zakládá jen jeden (hostitel). Kamarádi nic neinstalují – stačí
+jim Radmin VPN, prohlížeč Chrome nebo Edge a soubor DELTA67.bat,
+který jim pošleš (samotný ten jeden soubor, ne celou hru).
+1. Všichni: zapnout Radmin VPN a připojit se do stejné sítě
+   (Síť -> Vytvořit síť / Připojit se k síti).
+2. Hostitel: jednou spustit POVOLIT-FIREWALL.bat (zeptá se na
+   oprávnění správce). Povolí port 8067, jinak Windows kamarády
+   nepustí. Od v29 ho spusť znovu – přidává i povolení pro
+   vyhledávání hry.
+3. Hostitel: DELTA67.bat -> 1 Založit hru. V okně serveru i v menu
+   hry se ukáže řádek „RADMIN VPN" s adresou typu
+   http://26.123.45.67:8067
+4. Kamarádi: DELTA67.bat -> 2 Vyhledat hru. Spouštěč hru najde a
+   otevře ji v prohlížeči. Když ji nenajde, dají 3 a napíšou adresu,
+   kterou jim pošleš. (Jde to i bez spouštěče: adresu prostě otevřou
+   v prohlížeči.)
+5. Všichni se sejdou v lobby, hostitel dá START.
+Když to nejde:
+- Windows u staženého DELTA67.bat ukáže modré okno „Systém Windows
+  ochránil váš počítač": Další informace -> Přesto spustit.
+- Adresa 26.x.x.x se neukázala: Radmin VPN nebyl zapnutý při startu
+  serveru. Zapni ho a založ hru znovu.
+- Kamarád vidí „stránka nedostupná": nespuštěný POVOLIT-FIREWALL.bat,
+  nebo není ve stejné síti Radminu (v Radminu musíš kamaráda vidět
+  zeleně a jít na něj „Ping").
+- V menu je červené varování o starší verzi serveru nebo lobby chybí:
+  zůstalo otevřené staré okno serveru. Zavři ho a založ hru znovu
+  (START.bat od v29 starý server ukončuje sám).
+- Okno serveru musí zůstat otevřené po celou dobu hry.
+- Ve stejné domácí síti to jde i bez Radminu – vyhledání funguje
+  stejně, nebo přes adresu „Domácí síť", kterou server vypíše.
+
+BOTI
+- Server doplní každý tým boty do 5 hráčů. Když se připojí lidi,
+  boti ubývají.
+- Bez botů: START-bez-botu.bat
+- Jiný počet: v příkazové řádce  set BOTS=8  a pak  node server.js
+
+GRAFIKA (v2)
+- Esc -> Grafika: Nízká / Střední / Vysoká / Ultra (pamatuje si volbu).
+- Nebo v adrese: http://localhost:8067/?q=ultra
+- Novinky: fyzikální obloha a ranní slunce, výšková mlha s rozptylem
+  světla, opar nad řekou a rýžovými poli, nová voda (hloubka, odlesky),
+  stromy z listových karet s pohybem ve větru a prosvítáním,
+  doškové chýše, chýše na kůlech u řeky, bloom, paprsky slunce,
+  barevný grading, SMAA, filmové zrno a vinětace.
+- Doporučeno: Chrome nebo Edge (WebGL2). Na RX 7800 XT dej Ultra.
+
+NOVINKY v3
+- Textury s normálovými mapami (public/tex): tráva, listí v džungli,
+  laterit, bahno, skála, kůra, palmová kůra, došky, bambusové
+  pletivo, prkna, pytle s pískem. Terén míchá 5 povrchů podle místa.
+- Nové palmy: zakřivený kmen s prstenci, tři patra listů, kokosy.
+- Nové listí stromů a kapradin.
+- Zbraně: detailní M16A1 a AK-47 (Typ 56) – kovové a dřevěné
+  materiály, funkční mířidla (dioptrie M16, zářez AK), ruce s rukávy.
+- Textury lze znovu vygenerovat: python tools/gen_textures.py public/tex
+
+NOVINKY v4 – ZBRANĚ Z BLENDERU
+- M16A1 a AK-47 (Typ 56) vymodelované v Blenderu: zaoblené hrany,
+  hladké plochy, otvory, nýty, štěrbiny tlumiče, sklopný bodák Typ 56.
+- Vypečené PBR textury: odřené hrany, špína v dutinách, kresba dřeva,
+  stínění (AO) – public/models/*.glb + *_albedo.jpg + *_orm.jpg.
+- Nové ruce (organický tvar), US vyhrnuté rukávy + hodinky, VC černé.
+- Zbraň v ruce je větší, mířidla sedí (dioptrie M16, zářez AK).
+- Vojáci ve hře drží stejné modely.
+- Zdrojové skripty: tools/blender (bake.py -- m16|ak47).
+
+NOVINKY v5 – M16A1 Z MESHY
+- M16A1 je nový model vygenerovaný v Meshy AI (public/models/m16_meshy.glb,
+  60 tisíc trojúhelníků, PBR textury 2K), zarovnaný skriptem
+  tools/blender/meshy_fit.py. Ruce jsou přizpůsobené novému úchopu.
+
+NOVINKY v6 – TYPE 56 PRO VIETCONG
+- Type 56 (čínská AK-47 se sklopným bodákem) vygenerovaný v Meshy
+  podle referenční fotky: public/models/ak47_meshy.glb.
+- Ruce VC přizpůsobené novému úchopu.
+
+NOVINKY v7 – OPRAVA TYPE 56
+- Nový model ze dvou pohledů (pravý + levý bok), bez zrcadlení:
+  přepínač střelby a výhozné okénko jen vpravo, levý bok hladký.
+- Doplněná napínací páka závěru na pravé straně.
+
+OVLÁDÁNÍ
+WASD pohyb · myš míření · levé tlačítko střelba · pravé mířidla
+Shift sprint · C/Ctrl přikrčení · mezerník skok · R přebít
+G granát (stisk = do ruky, držení = připraven, puštění = hod)
+B automat/jednotlivě · E tunel · M mapa · Tab skóre · T chat · Esc pauza
+
+MAPA "BROD U BA LANG"
+- Firebase Kilo (US základna) na kopci na západě
+- Vesnice Ap Thanh uprostřed západního břehu
+- Řeka s mostem (sever) a brodem (jih)
+- Vesnice Ba Lang (VC) na východním břehu s rýžovými poli
+- Tunely: 4 vstupy (2 v Ba Lang, 1 v džungli, 1 u Ap Thanh),
+  podzemní nemocnice, sklad munice a velitelská místnost.
+  V tunelech se chodí přikrčený a svítí baterka.
+
+NOVINKY v8 – POSTAVY: AMERICKÝ VOJÁK
+- Nový model pěšáka US Army 1967 (Meshy): helma M1 s potahem Mitchell,
+  tropická uniforma OG-107 s vyhrnutými rukávy, výstroj M1956
+  (šle, opasek, sumky, polní láhev), ručník kolem krku, džunglové boty.
+- Kostra a animace: stoj, běh, sprint, přikrčení, pád po zásahu.
+- Zbraň drží oběma rukama a míří podle pohledu hráče (nahoru/dolů).
+- Soubory: public/models/us_soldier.glb + anim_*.glb, kód public/soldiers.js.
+- Vietcong má zatím původní hranaté postavy.
+
+NOVINKY v9 – OPRAVY POSTAV
+- Prsty svírají zbraň: na pažbičce a předpažbí jsou modely rukou
+  s prsty, paže postavy na ně navazují v zápěstí.
+- Tři různí američtí vojáci (obličej, barva pleti, výstroj, výška):
+  ručník kolem krku / nábojový pás přes hruď / neprůstřelná vesta a batoh.
+- Úkroky a couvání: spodní tělo se natáčí do směru pohybu, při
+  couvání běží animace pozpátku; rychlost kroků podle rychlosti pohybu.
+- Postavy jsou světlejší a mají vlastní „odražené světlo“, takže
+  v protisvětle nezčernají (v tunelech se tlumí).
+
+NOVINKY v10 – ANIMACE POSTAV
+- Při běhu voják zbraň nese před tělem (hlaveň šikmo dolů), do ramene
+  ji zvedne při střelbě, míření, vstoje na místě a v přikrčení.
+- Sprint má vlastní animaci (předklon, zbraň šikmo přes tělo).
+- Pomalá chůze, couvání a pohyb v přikrčení do všech čtyř směrů
+  mají vlastní animace; rychlost kroků odpovídá rychlosti pohybu.
+- Při otáčení na místě nohy drží a přešlápnou až při větším otočení.
+- Zpětný ráz při střelbě, cuknutí při zásahu.
+- Dvě různé animace pádu, plynulý přechod, zbraň vypadne na zem.
+- Zbraň se v ruce netřese (vyhlazení pohybu ramene).
+
+NOVINKY v11 – VIETCONG A REŽIM ÚTOK / OBRANA
+- Tři postavy Vietcongu (Meshy): černý oděv s kónickým kloboukem,
+  khaki uniforma s tropickou přilbou, modrá košile s plátěným kloboukem;
+  sumky na prsou, sandály. Stejné animace jako Američané.
+- Nový režim „Útok na Ba Lang“:
+  * US útočí: obsazují cíle A (sklad rýže), B (minometné postavení),
+    C (vysílačka). Stačí být u cíle v převaze, ukazatel se plní.
+  * VC brání: vyhrají, když vyprší čas (15 min) nebo Američanům
+    dojdou posily (každý padlý Američan ubere 1).
+  * Obsazený cíl přidá útočníkům 90 s a posily; posily pak nastupují
+    blíž (Ap Thanh, po prvním cíli předmostí na východním břehu).
+  * Američané nastupují ve vlnách po 10 s, obránci jednotlivě.
+- Boti: hledají nejkratší cestu, obcházejí překážky, útočníci jdou
+  na cíle, obránci je drží a přesouvají se k napadenému.
+- Cíle jsou vidět přes překážky (značky A/B/C), na mapě (M) i nahoře na HUD.
+- Rychlá simulace vyváženosti:  set SIM=40  a  node server.js
+  (při 5 botech na tým vyhrávají US zhruba polovinu zápasů botů;
+  při 8 botech na tým mají navrch obránci).
+
+NOVINKY v12 – DRŽENÍ ZBRANĚ PŘI BĚHU
+- Oprava: při běhu už zbraň nevisí v natažené ruce u kolen. Voják ji
+  nese oběma rukama těsně před hrudníkem, hlaveň šikmo vlevo dolů;
+  při sprintu šikmo vzhůru přes tělo.
+- Poloha se počítá od hrudníku a obou úchopů, s pojistkou dosahu paží
+  (platí pro všechny postavy US i VC, různě vysoké).
+
+NOVINKY v13 – VÝBĚR VZHLEDU A ZBRANĚ
+- V úvodním menu (a v pauze přes Esc) si pro každou stranu vybereš
+  vzhled/uniformu (3 postavy) a zbraň (2 třídy). Volba se pamatuje.
+  Změna za hry platí od příštího nástupu do boje.
+- Nové zbraně (modely z Meshy, ruce přizpůsobené úchopu):
+  * US: M60 – kulomet, pás 100 ran, těžký (pomalejší pohyb,
+    dlouhé nabíjení, jen automat).
+  * VC: RPD – lehký kulomet s bubnem na 100 ran.
+- Ostatní hráči vidí tvůj vzhled i zbraň. Každý čtvrtý bot je kulometčík.
+
+NOVINKY v14 – PŘEBÍJENÍ, EFEKTY, GRANÁTY, ZVUKY, ZÁKLADNA
+- Přebíjení z vlastního pohledu: zbraň se natočí, levá ruka pustí
+  předpažbí, vytáhne zásobník, přinese nový a zasune ho, pak závěr.
+  U kulometů (M60, RPD) ruka přinese nový pás k podavači.
+  Každá fáze má vlastní zvuk (zásobník ven, dovnitř, závěr, víko, pás).
+- Efekty střelby: vyletující nábojnice (cinknou o zem), kouř u ústí,
+  stopy po kulkách na zdech, dřevě i zemi, odletující hlína a třísky,
+  zvuk dopadu podle povrchu. Dopady střel ostatních hráčů se počítají
+  podle skutečného povrchu.
+- Granáty: klávesa G, 2 na život. US má M26, VC násadový granát.
+  Odráží se od země, zdí a stromů, vybuchne za 3,6 s. Dosah asi 9,5 m,
+  kryt (zeď, pytle) chrání. Vlastní granát tě zraní, spolubojovníky ne.
+  Boti granáty hází taky. V tunelech se házet nedá.
+  Výbuch: záblesk, kouř, sloup hlíny, spálená zem, otřes kamery.
+- Zvuky: každá zbraň zní jinak (M16 ostrý třesk, Type 56 hlubší,
+  M60 těžký s cvakáním závěru, RPD), výbuch se zpožděním podle
+  vzdálenosti a ozvěnou.
+- Vegetace: nové banánovníky (kmen z listových pochev, velké listy),
+  trsy trávy z karet místo jehlanů, rýže na políčkách.
+- Základna: vrtulník UH-1D Huey je model z Meshy (models/huey.glb),
+  stany mají sedlovou střechu, vchod a kotevní lana, stohy jsou oblé.
+- Vyváženost: posily za obsazený cíl 8 -> 10 (granáty mírně pomáhaly
+  obráncům); při 5 botech na tým vyhrávají US kolem 45 %.
+- Vypnutí granátů na serveru:  set NADES=0  a pak  node server.js
+
+NOVINKY v15 – DŽUNGLE, SKÁLY, DOTAŽENÉ PŘEBÍJENÍ, NOVÝ RPD
+- Džungle je zhruba dvakrát hustší: víc stromů, palem, bambusu a
+  banánovníků, nový podrost (širokolisté rostliny, mladé stromky,
+  kapradiny), liány visící z korun a vysoká sloní tráva u řeky,
+  kolem polí a na mýtinách. V trávě se přikrčený voják schová.
+- Skály jako kryt: asi 240 balvanů (vyšší kryjí stojícího, nižší
+  přikrčeného) u mostu, brodu, vesnic a na přístupech k cílům A/B/C,
+  další roztroušené v džungli. Zastaví střely i střepiny granátu.
+  K tomu 60 padlých kmenů jako nízký kryt. Trasy botů zůstaly volné.
+- Přebíjení: levá ruka zásobník opravdu svírá prsty (M16, Type 56).
+  U kulometů M60 a RPD se odklopí víko podavače, ruka položí pás
+  na podávací stůl a víko zaklapne.
+- Ostatní hráči i boti teď viditelně přebíjejí (ruka k zásobníku,
+  k sumce a zpět) a házejí granát nápřahem. U jejich výstřelů
+  vyletují nábojnice. Boti mají zásobník a musí přebíjet.
+- RPD je nový model: dlouhé pouzdro závěru s víkem, napínací páka
+  vpravo, předpažbí, plynová trubice pod hlavní, dvojnožka, pažba
+  RPD a kulatý plechový buben pod pouzdrem.
+- Výkon: vegetace se kreslí po čtvercích mapy, mimo záběr se
+  nekreslí. Kdyby hra na Vysoké/Ultra trhala, dej Střední
+  (méně podrostu) nebo Nízkou.
+- Vyváženost po změnách: při 5 botech na tým vyhrávají US kolem 50 %.
+
+NOVINKY v16 – OPRAVY PODLE NAHRÁVKY
+- Postavy: voják se už při míření dolů/nahoru neláme v pase a hlava
+  se nestáčí (u Vietcongu s kloboukem to bylo nejvíc vidět). Trup se
+  naklání jen mírně, míří ruce se zbraní, hlava se dívá směrem míření.
+- Postavy: kdo nestřílí a nemíří, drží zbraň v pohotovostní poloze
+  před tělem (dřív všichni stáli se zbraní v rameni). Při chůzi a
+  běhu se zbraň pohupuje v rytmu kroků a trupu zůstal přirozený pohyb
+  z animace. Boti se otáčejí plynule, neprocházejí skrz ostatní vojáky
+  a na mostě běží mezi zábradlím.
+- Hod granátem z vlastního pohledu: levá ruka pustí předpažbí,
+  napřáhne se s granátem (M26 / násadový) a švihne vpřed. Granát letí
+  tam, kam míříš v okamžiku odhodu.
+- M60: nosné držadlo je sklopené na bok, v mířidlech už nepřekáží;
+  díváš se okénkem hledí na mušku.
+- Zvuky džungle předělané: cikády (hlasitost se pomalu vzdouvá),
+  cvrčci, vítr v korunách a pět ptačích hlasů (vousák, koel, bulbul,
+  hrdlička, drongo) s dozvukem lesa, z různých směrů a vzdáleností.
+- Úlomky při zásahu zdi už nejsou velké bílé čtverce.
+
+NOVINKY v17 – REALISTIČTĚJŠÍ GRAFIKA
+- Budovy a rekvizity jsou modely (Meshy) místo kostek: bunkr z pytlů
+  a klád, strážní věže, stany, bedny, sudy, pytlové zdi, chýše na
+  kůlech a nově nákladní M35 na základně. Kolize zůstaly stejné.
+- Vesnické chýše: bambusová kostra, hliněný sokl, zárubeň se závěsem,
+  okenice, uvnitř udusaná podlaha, rohož a džbány; doškové střechy
+  jsou z modelů. Dovnitř se dá pořád vejít.
+- Fotografické textury z Poly Haven (polyhaven.com, licence CC0):
+  listí na zemi, bahno, laterit, mechová skála, kůra, palmová kůra,
+  došky. Tráva na zemi, bambusové pletivo a prkna jsou vygenerované.
+- Vegetace: fotografické karty listí, palmových listů, kapradin,
+  banánovníku, kolokázie, trávy, rýže a lián místo malovaných.
+- Původní generované textury jde vrátit:  python tools/gen_textures.py
+- První načtení je delší (modely a textury mají asi 120 MB).
+
+NOVINKY v18 – HOD GRANÁTEM, SVĚTLO, BAMBUS
+- Hod granátem z vlastního pohledu předělaný: zbraň klesne z výhledu,
+  levá ruka s granátem vyjede zleva zdola, napřáhne se k rameni
+  a rychlým švihem hodí. Už není vidět konec rukávu přes půl obrazu.
+  Granát odlétá 0,6 s po stisku G.
+- Světlejší stíny: víc rozptýleného světla a odrazu od země, takže
+  džungle pod korunami a stěny chýší ve stínu nejsou skoro černé.
+- Bambus: trsy tenkých stébel s listím místo „talířů" nad sebou
+  (byly vidět hlavně na obzoru).
+- Stohy slámy už nejsou černé. Kruh kolem cíle kopíruje terén
+  a nesvítí přes celou džungli.
+
+NOVINKY v19 – HOD JAKO V CALL OF DUTY 2, BĚH, TLUMENĚJŠÍ BARVY
+- Hod granátem po vzoru CoD2: stiskem G zbraň zmizí dolů a pravá ruka
+  zvedne granát (vytažení pojistky). Dokud G držíš, máš ho připravený
+  v ruce vpravo dole a můžeš se pohybovat a mířit. Puštěním G hodíš
+  přes rameno a zbraň se vrátí. Rozbuška běží až od odhodu.
+- Běh vojáků: místo atletického běhu s patami u zadku klus s kratším
+  krokem; při pomalejším běhu (míření, kulomet) krátké kroky v podřepu
+  se zbraní před tělem.
+- Barvy: méně syté, zeleň víc do olivova, tlumenější laterit, bambus
+  a velké listy (banánovník, kolokázie už „nesvítí").
+
+NOVINKY v20 – VIDITELNOST, DRŽENÍ GRANÁTU, PRST, POSTOJ PŘI BĚHU
+- Boti už nevidí skrz hustou vegetaci. Zdi, skály, kmeny a terén
+  blokují výhled úplně (to platilo i dřív); keře, vysoká tráva,
+  banánovníky, mladé stromky a bambus teď výhled zakrývají částečně:
+  čím víc porostu mezi botem a tebou, tím blíž musí být, aby tě
+  uviděl, a tím hůř trefuje. Výstřel tě prozradí, pohyb trochu taky,
+  v podřepu jsi vidět hůř. Platí to stejně pro boty obou stran.
+  Vypnutí:  set COVER=0  a pak  node server.js
+- Vyváženost po této změně: obránci se vracejí do boje rychleji
+  (5,5 s, dřív 7 s); při 5 botech na tým vyhrávají US kolem 50 %.
+- Granát: ruka ho drží v pěsti nastojato (dlaň dovnitř), ne na
+  otevřené dlani.
+- Přebíjení M16: ukazovák pravé ruky už neprochází zbraní – leží
+  natažený podél pouzdra nad lučíkem (u všech čtyř zbraní).
+- Vojáci při běhu nejsou tolik předklonění.
+- Příprava na skutečné nahrávky zbraní: stačí dát soubory do
+  public/sounds a zapsat je do index.json (viz komentář v audio.js).
+
+NOVINKY v21 – NOVÉ RUCE Z VLASTNÍHO POHLEDU
+- Ruce, které vidíš před sebou, jsou úplně nové: místo
+  „vymodelovaných" válečků jsou to fotorealistické modely paží
+  (kůže, žíly, klouby, nehty, vyhrnutý rukáv). Američan má olivový
+  rukáv, Vietkong černý a tmavší pleť.
+- Pravá ruka svírá pažbičku v pěsti, ukazovák leží natažený podél
+  pouzdra nad lučíkem. Levá ruka objímá předpažbí zespodu – prsty
+  jsou vidět vpravo, palec vlevo.
+- Přebíjení pušek: levá ruka se z předpažbí plynule přetočí, sevře
+  zásobník z boku (palec vzadu, prsty vpředu) a vytáhne ho. Dřív se
+  uprostřed pohybu jen vyměnil jeden model ruky za druhý.
+- Granát: pravá ruka ho opravdu drží mezi palcem a prsty. Granát v
+  ruce je detailnější (M26 s pákou a kroužkem, násadový u Vietkongu).
+- Ruce ostatních hráčů (pohled zvenku) zůstávají původní.
+- Pro úpravy: modely rukou jsou public/models/fp_us_*.glb a
+  fp_vc_*.glb, jejich umístění na zbrani je v <zbraň>_meshy.json pod
+  klíčem "fp" (generuje tools/fp_arms.py).
+
+NOVINKY v22 – SKUTEČNÉ ZVUKY VÝSTŘELŮ
+- Výstřely všech čtyř zbraní jsou teď skutečné nahrávky z knihovny
+  The Free Firearm Sound Library (licence CC0 – volné dílo, lze
+  použít i v prodávané hře). Každá rána je složená z blízkého
+  mikrofonu (úder) a mikrofonu ve střední vzdálenosti (dozvuk).
+    M16A1   – AR-15, náboj 5,56×45 (stejný náboj)
+    Type 56 – AK-47, náboj 7,62×39 (stejná zbraň)
+    RPD     – SKS, náboj 7,62×39 (stejný náboj, jiná zbraň)
+    M60     – Tikka T3, .30-06 (M60 v knihovně není; nejbližší ráže)
+- Každá zbraň má 2–4 různé rány, které se střídají. Na dálku zvuk
+  ztrácí výšky a přidá se ozvěna jako dřív.
+- Výbuch granátu, přebíjení, dopady a zvířata zůstávají původní.
+- Soubory jsou v public/sounds, původ v ZDROJ.txt. Vlastní
+  nahrávku přidáš tak, že ji tam dáš a zapíšeš do index.json.
+  Když složku sounds smažeš nebo vyprázdníš index.json ( {} ),
+  hra se vrátí k původním vyráběným zvukům.
+
+NOVINKY v23 – OPRAVY PO HRANÍ
+- Ruce: prsty levé ruky se rozevřou podle tloušťky předpažbí, takže
+  už neprocházejí zbraní. Paže pokračuje rukávem až k rameni – při
+  přebíjení a hodu granátem už není vidět useknutý konec rukávu.
+- M60 – míření: mířidla byla seřízená správně, ale při střelbě se
+  zbraň v obraze škubala tak, že mířidla ukazovala jinam, než kam
+  letěly střely. Při míření se teď zbraň skoro nehýbe. Kulomety mají
+  menší rozptyl i zpětný ráz, hlavně při míření a v podřepu
+  (podřep = střelba „z opory").
+- M60 má schránku na náboje v plátěném obalu a pás vedoucí ze
+  schránky do podavače.
+- Kameny a stromy: střely procházely okrajem a vrškem balvanů
+  (zkouška: 20 % střel mířených do viditelného balvanu prošlo).
+  Opraveno – ve zkoušce 15 000 střel neprošla žádná. Kmeny stromů a
+  stěny chýší byly neprůstřelné už dřív (okna a dveře průstřelné
+  zůstávají, stejně jako banánovníky a keře).
+- Džungle: dvakrát víc balvanů (500 místo 240), nově skalní výchozy,
+  za které se schová stojící voják, a tisíce volných kamenů.
+- Barvy: tráva, sloní tráva a rýže jsou tmavší a olivovější, voda v
+  rýžovištích je kalná a méně zrcadlí oblohu.
+- Vyváženost botů po změnách: 120 kol, 5 botů na tým, US vyhrály 49 %.
+
+NOVINKY v24 – RADMIN, STANY, VĚŽE, PROFESE
+- Hra přes Radmin VPN: server i menu ukážou adresu pro kamarády,
+  POVOLIT-FIREWALL.bat otevře port (návod nahoře).
+- Stany na základně: dá se do nich vejít vchodem v čele. Uvnitř jsou
+  bedny a Američanům se tam doplňuje munice a granáty.
+- Strážní věže: dá se na ně vylézt po žebříku (jdi k žebříku a drž W;
+  S dolů, mezerník = pustit se). Nahoře je plošina krytá pytli s
+  pískem. Ostatní hráči tě při lezení vidí s animací lezení, zbraň
+  máš na zádech a nejde z ní střílet. Boti na věže nelezou.
+- Profese (místo výběru zbraně):
+    Střelec     – puška, 3 granáty, víc zásobníků
+    Kulometčík  – kulomet, 1 granát
+    Medik       – puška; drž F a ošetříš zraněného spolubojovníka
+                  před sebou (nebo sebe, pomaleji). Při ošetřování
+                  nejde střílet.
+    Průzkumník  – o 8 % rychlejší, boti ho vidí na kratší vzdálenost,
+                  puška, 2 granáty, míň zásobníků
+  Mezi boty je v každé pětici jeden kulometčík a jeden medik.
+- Vyváženost botů po změnách: 100 kol, 5 botů na tým, US vyhrály 54 %.
+
+NOVINKY v25 – ODSTŘELOVAČI, PISTOLE, LEH, TÝM NA OBRAZOVCE
+- Nová profese Odstřelovač: US má M40 (Remington 700 s puškohledem
+  Redfield), Vietkong Mosin-Nagant 91/30 s puškohledem PU – tu
+  severovietnamští a vietkongští odstřelovači opravdu používali.
+  Pravé tlačítko = pohled puškohledem. Opakovací puška: po každé ráně
+  se přebíjí závěrem, zásobník má 5 ran. Jedna rána do těla většinou
+  stačí. Boti odstřelovače nehrají.
+- Záložní zbraň má každý: US pistoli M1911A1, Vietkong Tokarev TT-33.
+  Přepínání: 1 = hlavní zbraň, 2 = pistole, Q nebo kolečko = druhá.
+  Každá zbraň si pamatuje svoje náboje.
+- Lehnutí: Z (nebo X). Vstaneš mezerníkem, C = do podřepu. Vleže se
+  plazíš pomalu, ale zbraň míň kope, střílíš přesněji (nejvíc s
+  kulometem) a boti tě hůř vidí a hůř trefují. Ostatní tě vidí ležet
+  a plazit se.
+- Vlevo dole je seznam tvého týmu: profese, jméno a zdraví každého
+  (červeně pod 40, křížek = padlý).
+- Kulometčík nosí munici pro ostatní: F před spoluhráčem mu dá dva
+  zásobníky (5× za život). Kulometčíci-boti ji lidem dávají sami.
+- Oprava přebíjení: levá paže se při naklopení zbraně nevyhoupne
+  loktem do obrazu – předloktí drží směr zleva zdola.
+- Zvuky nových zbraní jsou opět skutečné nahrávky (CC0): Mosin-Nagant
+  a Colt 1911 přesně ty zbraně, TT-33 = PPŠ na stejný náboj, M40 =
+  opakovací puška Springfield 1917 (.30-06, nejbližší dostupná).
+- Známé nedostatky: ruce ostatních hráčů na nových zbraních nejsou
+  doladěné (hlavně pistole při běhu), plazení je po čtyřech.
+
+NOVINKY v26 – DOLADĚNÍ ODSTŘELOVAČŮ, PISTOLÍ A LEHU
+- Puškohled se chvěje: nejvíc vstoje, míň v podřepu, nejmíň vleže,
+  za chůze víc. Shift = zadržení dechu – obraz se na pár vteřin
+  uklidní (ukazatel dechu je dole v puškohledu). Když dech dojde,
+  chvění je chvíli horší, dokud se nenadechneš.
+- Plazení je teď po břiše (střídavě koleno a loket), ne po čtyřech.
+- Pistole se drží jednou rukou, i při pohledu zvenku. Levá ruka
+  přijde jen na výměnu zásobníku – ten při přebíjení vyjede z
+  pažbičky a ruka zasune nový.
+- Opakovací pušky se nabíjejí náboji shora do otevřeného závěru
+  (levá ruka přinese pět nábojů), ne jen sklopením zbraně.
+- Boti: v každém týmu je jeden odstřelovač (vidí dál, střílí z místa
+  vleže, střílí pomalu, ale rána skoro vždy zabije). Boti, kteří
+  drží cíl a nemají nepřítele blízko, si lehají.
+- Vyváženost botů: 110 kol, 5 botů na tým, US vyhrály 51 % (obránci se vracejí o něco rychleji
+  a jejich odstřelovač je přesnější, protože střílí z připravené pozice).
+
+NOVINKY v27 – ÚCHOP PISTOLE, DECH, VÝDRŽ
+- Pistole: od boku ji držíš jednou rukou; při míření (pravé tlačítko)
+  přijde levá ruka do obouručního úchopu – dlaň zleva na pažbičce,
+  prsty přes prsty pravé ruky. Ostatní hráči tě vidí s pistolí v
+  jedné ruce.
+- Puškohled: při zadržení dechu (Shift) je slyšet nádech, po puštění
+  výdech, a když dech dojde, lapání po dechu.
+- Výdrž: sprint ubírá výdrž (modrý proužek pod zdravím), s kulometem
+  a odstřelovačkou rychleji. Po vyčerpání se chvíli sprintovat nedá
+  a je slyšet zadýchání. V klidu a vleže se vrací nejrychleji. Skok
+  stojí kousek výdrže. Unavený střelec má v puškohledu větší chvění.
+- Nabíjení opakovaček: ruka s náboji je vlevo vedle pouzdra pod
+  puškohledem, ne nad ním.
+- Ruce ostatních hráčů na M40 a Mosinu jsou vymodelované přesně na
+  zbraň, stejně jako u M16.
+
+NOVINKY v28 – VÝKLONY
+- Výklon: drž Q (vlevo) nebo E (vpravo). Hlava i zbraň se vysunou
+  do strany, takže jde vykouknout a střílet zpoza stromu, skály nebo
+  rohu chýše a tělo zůstane kryté. Ostatní hráči vidí, že se
+  vykláníš, a trefit jde hlavně vykloněná hlava a rameno. Nejde to
+  vleže, při sprintu, plavání a na žebříku.
+- Aktivační klávesa je teď F (poklopy tunelů). F zůstává i pro
+  ošetření (medik) a podání munice (kulometčík).
+- Přepínání zbraní: 1, 2 nebo kolečko myši (Q už ne).
+- Zvuky pohybu: kroky podle povrchu (hlína, prkna mostu a věže,
+  bláto v rýžovišti), šustění při průchodu křovím, sloní trávou a
+  banánovníky (čím hustší porost a rychlejší pohyb, tím hlasitější;
+  v podřepu a vleže tišší), čvachtání při brodění, tempa při plavání,
+  šplouchnutí při vstupu do vody a dopad po skoku nebo pádu.
+  Zatím je slyšíš jen u sebe, ne u ostatních hráčů.
+- Schovávání před boty:
+  * Za překážkou: boti dřív zjišťovali výhled na bod 1,3 m nad zemí
+    bez ohledu na postoj, takže tě „viděli" i přikrčeného za balvanem.
+    Teď počítají se skutečnou výškou těla a hlavy vstoje, v podřepu a
+    vleže i s výklonem. Zkouška za 1500 balvany: v podřepu jsi
+    schovaný v 84 % případů (jinde kouká hlava), vleže ve 100 %.
+    Když je vidět jen hlava, všimnou si tě později a trefují hůř.
+    Bot nevystřelí na toho, kdo se mezitím schoval.
+  * V křoví: kdo dřepí nebo leží přímo v porostu a nehýbe se, toho bot
+    nenajde často ani zblízka. Výstřel tě prozradí, pohyb napůl.
+- Zvuk střelby má směr: výstřely ostatních slyšíš z místa, odkud
+  vyšly (vlevo/vpravo, vpředu/vzadu; nejlíp ve sluchátkách). Zezadu
+  zní o něco temněji.
+- Zvuk podle místa: výstřel v doškové chýši je tlumenější a krátce
+  se v ní rozezní, u pytlového bunkru zní tvrdě s ostrými odrazy, v
+  tunelu duní s dlouhým dozvukem. Z tunelu ven (a naopak) je slyšet
+  jen tlumeně a slabě. Platí pro tvoje výstřely i pro cizí.
+- Lobby: po připojení se neskáče rovnou do boje. Všichni vidí obě
+  strany a kdo je kde (jméno, profese, bot / hostitel), můžou přejít
+  na druhou stranu a změnit profesi a vzhled. Hostitel = první
+  připojený; až jsou všichni připravení, dá START. Ostatní pak
+  kliknou na „Pokračovat". Když všichni lidé odejdou, příští hra
+  začne zase v lobby. Bez lobby:  set LOBBY=0  a pak  node server.js
+- Vyváženost botů po změnách: 90 kol, US vyhrály 57 %.
+
+NOVINKY v29 – LOBBY S ODPOČTEM, SPOUŠTĚČ
+- Úvodní menu ukazuje, kdo je na serveru (obě strany i s boty) a
+  jestli se čeká v lobby. Tlačítko se podle toho jmenuje „Vstoupit do
+  lobby" nebo „Do boje".
+- Po STARTu hostitele běží všem odpočet 5 s s velkým číslem a
+  pípáním, teprve pak hra začne. Hostitel ho může zrušit.
+- Spouštěč DELTA67.bat: založit hru / vyhledat hru v síti / zadat
+  adresu. Pamatuje si poslední adresu.
+- Server odpovídá na vyhledávání v síti (UDP 8067).
+- Když běží starý server, menu na to červeně upozorní; START.bat
+  starý server na portu 8067 ukončí a pustí nový.
+- Délka odpočtu: COUNTDOWN=10 node server.js (0 = bez odpočtu).
+
+NOVINKY v52 – NAČÍTACÍ OBRAZOVKA, VÝSTROJ, MULTIPLAYER, MAPA, VELITELSTVÍ
+- Po spuštění hry (v prohlížeči i v exe) je místo napůl načteného světa vidět obrazovka s logem Delta 67,
+  ukazatelem načítání a radami. Do menu se plynule přejde, až jsou modely a textury v paměti.
+- Kdo se připojuje k hostiteli a modely se mu teprve stahují, vidí procenta a poznámku, že to poprvé trvá déle.
+- Kdyby se načítání zaseklo, po 9 s se objeví tlačítko „Pokračovat do menu“; po 40 s bez pohybu se obrazovka
+  zavře sama a dole zůstane dosavadní malý ukazatel.
+- VÝCHOZÍ VZHLED DNE podle Filipova ladění (6. 12.): světlejší stíny, bez oparu, sytější barvy, slabší paprsky, víc záře.
+  Platí pro všechny, kdo nemají vlastní ladění F7 (kamarádi to dřív měli tmavší). Kdo si F7 někdy měnil, dá v F7 „Vrátit výchozí“.
+- OKNO LADĚNÍ VZHLEDU – klávesa F7 ve hře. Posuvníky pro sílu a barvu slunce, světlo ve stínu, celkový jas, opar,
+  mlhu u země, oblohu, paprsky, sytost, kontrast, záři a jas zbraně. Změna je vidět hned. Tlačítka Den / Svítání /
+  Soumrak / Déšť přepnou dobu jen u tebe na zkoušku. Nastavení se ukládá jen ve tvém prohlížeči; „Zkopírovat hodnoty“
+  je dá do schránky, aby se daly zapsat do hry natrvalo pro všechny. „Vrátit výchozí“ zruší změny pro tuto dobu.
+- PRO SLABÉ POČÍTAČE: nové přednastavení grafiky „Notebook“ (Nastavení → Grafika) – nízké rozlišení, bez stínů
+  a efektů, řídký porost a dohled 160 m. A nová volba „Dohled“ pro kteroukoli kvalitu: svět se kreslí jen do
+  zvolené vzdálenosti (90–350 m nebo celá mapa) a konec schová mlha. Kratší dohled = víc FPS, ale nevidíš
+  nepřítele v dálce. Obojí načte hru znovu.
+- GRANÁTOMET POD NOHY: granát z M79 i raketa z B-40 teď vybuchne vždy při dopadu, i těsně před střelcem.
+  Výstřel pod sebe tě zabije (dřív se nestalo nic). Bezpečná vzdálenost platí už jen pro boty.
+- NABÍJENÍ M79 A B-40: M79 se při nabíjení zlomí v půlce, ruka vytáhne prázdnou nábojnici, vloží nový granát
+  a hlaveň zaklapne. U B-40 se nová raketa nasadí zepředu do hlavně. Dřív se zbraň jen sklopila dolů.
+- OSTRÉ PORTRÉTY: obrázky vojáků ve výběru strany a ve výstroji jsou nově vyfocené přímo z herních modelů
+  (dřív malé rozmazané obrázky).
+- VÝSTROJ: nahoře je živý voják se zvolenou zbraní (otáčí se, občas přebije), okénko „Co máš u sebe“
+  (zbraně, munice, granáty, věci profese) a u každé profese ÚKOL a PŘÍNOS pro tým.
+- MULTIPLAYER: po kliknutí se nejdřív zeptá, jestli se chceš PŘIPOJIT (seznam serverů + jméno), nebo
+  VYTVOŘIT SERVER (název, boti na tým, obtížnost a jak se kamarádi připojí: Radmin VPN, domácí síť, veřejná
+  adresa nebo jinak – ukáže adresu, kterou jim máš dát). V prohlížeči se tím nastaví server, který běží přes
+  START.bat na tvém počítači; v aplikaci se server rovnou spustí.
+- MAPA (klávesa M): nová papírová polní mapa s vrstevnicemi, čtvercovou sítí A–H / 1–8, měřítkem a kompasem.
+  Kompas se otáčí podle toho, kam se díváš (nahoře je tvůj směr, červená střelka ukazuje sever), pod ním azimut.
+- VELITELSTVÍ: na Firebase Kilo stojí polní velitelství USA (stan, vysílačka, mapy, psací stroj, bedny,
+  anténa) a u vysílačky sedí radista. Šifrovací kniha z cíle C se nově nosí SEM (dřív na předmostí u mostu –
+  cesta je tedy delší, asi 320 m místo 135 m). Vietcong má velitelství v tunelu na své základně (vysílačka,
+  mapa, prapor, radista); ukořistěné mapy nosí dál do týlového tábora jako dřív.
+  Radisté jsou jen ozdoba – nejdou zasáhnout a nic nedělají.
+
+NOVINKY v51 – VÝKON: MÍŇ KRESLENÍ, VEGETACE PODLE ZÁBĚRU
+- Volání kreslení v nejhorším pohledu přes džungli: 2922 → asi 760 (Ultra, stejné místo). Míň práce pro procesor –
+  pomůže hlavně slabším počítačům.
+- Budovy, pytle, bedny, základna a tunely se po načtení sloučí do málo kusů podle materiálu (dřív ~1350 samostatných).
+  Trvá to jednou asi 30 ms. Vypnout jde v prohlížeči: localStorage d67opt "batch": false.
+- Vegetace: každý druh rostliny je jeden kus a hra si sama vybírá, co je v záběru a co je ve stínové mapě
+  (dřív ~900 kousků po čtvercích mapy, každý zvlášť). Vypnout: d67opt "vegcull": false.
+- Drobný porost (tráva, rýže, kapradí, taro, kamínky, mladé stromky) se v dálce nekreslí – u hranice se plynule
+  zmenší do ztracena. Dosah podle kvality: Ultra tráva ~165 m, porost ~300 m (prakticky do mlhy); Vysoká 105 / 195 m;
+  Střední 70 / 125 m; Nízká 45 / 85 m.
+- Jen Střední a Nízká kvalita: stromy mají v dálce zjednodušený model (od 90 / 60 m) a stínování v rozích (AO)
+  se počítá v polovičním rozlišení. Na Vysoké a Ultra zůstávají stromy vždy podrobné a AO v plném rozlišení
+  (první verze v51 to měla i tam – obraz byl měkčí a v menu stromy při přepínání modelů blikaly).
+- NASTAVENÍ pro slabší PC: nahoře v okně Nastavení je okénko s živým výkonem (FPS, ms snímku, rozlišení, volání kreslení,
+  trojúhelníky) a krátká rada (zelená = plynulé, žlutá = na hraně, oranžová = trhá se). Tlačítko NÁHLED OBRAZU skryje okno,
+  ať je vidět, jak hra vypadá – zpět lištou dole nebo Esc. Nové volby: Dosah trávy a porostu (platí hned),
+  Zjednodušené stromy v dálce (Ne / od 120 / 90 / 60 m, načte hru znovu), AO v polovičním rozlišení (platí hned).
+  Přednastavení je nastaví samo (Ultra: všechno naplno); změnou přednastavení se ruční úpravy zruší.
+- EXE (aplikace): žádá výkonnou grafickou kartu (notebooky s Intel + NVIDIA/AMD dřív hru často pouštěly na slabé
+  integrované) a nevypíná zrychlení grafikou kvůli starším ovladačům. Nainstalovaná hra se navíc ve Windows zapíše
+  jako „Vysoký výkon“ (Nastavení → Systém → Obrazovka → Grafika) – platí od druhého spuštění; ruční volbu hráče nepřepíše.
+- OPAR V DÁLCE (Nastavení, platí hned): bílý závoj nad krajinou. Výchozí 60 % (dřív 100 % – obraz byl moc bílý), 0 = vypnutý.
+  „Mlha nad zemí“ jsou jen přízemní cáry mlhy – proto po jejím vypnutí opar zůstával.
+- UKÁZKA WEBGPU: http://localhost:8067/ukazka-hra-webgpu.html (naše mapa: hra dnes / WebGL / WebGPU, volná kamera, měření)
+  a ukazka-webgpu.html (jednoduché zkoušky). Hry se netýká; three.js 0.187 je zvlášť ve vendor-webgpu.
+- Vzdálení vojáci (nad 50 m) a vojáci mimo záběr se animují řidčeji – pohyb zůstává stejně rychlý.
+- Oprava: listí, tráva a palmy měly všechny stejný vítr (podle toho, co se načetlo první). Teď má každý druh svůj –
+  tráva se ve větru hýbe víc než koruny stromů, jak bylo zamýšlené.
+- Měření výkonu (F8): čas grafiky se měří časovačem přímo na kartě. Dřív měření každý snímek čekalo na grafiku,
+  tím samo snižovalo FPS a čísla vycházela horší (snímek = procesor + grafika). U každého pokusu jsou teď
+  milisekundy PROCESOR / GRAFIKA zvlášť, takže to sedí i při stropu 60 FPS (V-Sync).
+
+NOVINKY v50 – PŘEHLEDNĚJŠÍ DÍLNA, AI POMOCNÍK, SCÉNY A DABING
+- Dílna (editor map a misí): nahoře vpravo karta POSTUP – kroky po sobě, u každého je vidět, jestli je hotový, a klik vybere správný nástroj.
+  Tlačítko PRŮVODCE tě provede první misí: zvýrazní, na co kliknout, a čeká, až to uděláš.
+- AI POMOCNÍK (tlačítko nahoře v Dílně): napíšeš, co chceš na mapě nebo v misi, případně přiložíš obrázek (náčrt, mapku).
+  AI navrhne úpravy, editor je vypíše a provede je až po „Použít“; Ctrl+Z je vrátí.
+  Zapnutí: ve složce hry se po prvním spuštění serveru objeví ai-nastaveni.json. Do "klic" vlož svůj klíč ke Claude API a restartuj server.
+  "heslo" = heslo pro kamarády (bez něj smí AI používat jen počítač se serverem), "denniLimit" = kolik požadavků denně na jednoho člověka,
+  "model" = claude-sonnet-5-5 (výchozí), claude-haiku-5-5 (levnější) nebo claude-opus-5-5 (dražší).
+  Klíč zůstává jen na serveru – editor ani hráči ho nikdy nedostanou. Soubor nikomu neposílej; do vydání hry ani na GitHub se nedostane.
+  Zkouška bez klíče a bez placení: AI_MOCK=1 node server.js (vrací pořád stejný vzorový návrh).
+- SCÉNY: v editoru misí karta Scény – záběry kamery (kolem hráče, jednotky, cíle nebo místa na mapě; stojí, obíhá, přibližuje se) s titulkem.
+  Scéna se přehraje na začátku mise, po jejím splnění, nebo akcí spouštěče „Přehraje se scéna“. Ve hře mezerník přeskočí záběr.
+  Během scény hráč nehraje a nepřátelé ho nevidí. Postavy ve scéně dělají to, co mají v misi – zvláštní herecké pohyby zatím nejsou.
+- DABING: u každého záběru „Nahrát mikrofonem“ nebo „Ze souboru“. Uloží se do public/missions/audio a přehraje se s titulkem.
+  Ukládat zvuk (stejně jako mapu a misi) jde jen z počítače se serverem.
+- AI pro kamarády bez vlastního klíče: v jejich ai-nastaveni.json "server" = adresa hostitele (např. http://26.x.x.x:8067) a "heslo" = jeho heslo.
+- SPOLUPRÁCE VÍCE LIDÍ přes GitHub: návod SPOLUPRACE.md. Kamarád: PRIPOJIT-SE-K-PROJEKTU.bat. Pak STAHNOUT-ZMENY.bat před prací
+  a ODESLAT-ZMENY.bat po práci (při souběžné změně stejného souboru nic nepřepíše – pošle změny do zvláštní větve).
+  ZALOHA-DENNE.bat zapne denní zálohu na GitHub (21:13). EXE-NA-ZKOUSKU.bat teď před výrobou exe taky zálohuje.
+  Na GitHubu se po každém odeslání spustí kontrola (tools/kontrola.mjs): syntaxe, mapy, mise, žádné klíče.
+- Všichni hráči musí mít v50 – exe/zip vyrobit znovu (EXE-NA-ZKOUSKU.bat).
+
+NOVINKY v49 – POSTAVY: PŘEBÍJENÍ, PISTOLE, PLAVÁNÍ, OŠETŘOVÁNÍ
+- Přebíjení u ostatních vojáků: levá ruka už při sáhnutí pro zásobník neodletí od paže – sumka je na levém boku na opasku.
+- Pistole (M1911A1, TT-33) u ostatních vojáků: v klidu ji drží oběma rukama u hrudi hlavní mírně dolů, při střelbě natáhne paže
+  a míří ve výšce očí. Lokty jsou dole u těla (dřív trčel pravý loket do strany).
+- Plavání: voják má hlavu a ramena nad hladinou a dívá se dopředu – při plavání i když ve vodě stojí (dřív měl obličej ve vodě).
+- Volná ruka (sahá do sumky, hází) se natáčí podle předloktí, takže zápěstí nevypadá zlomené. Při hodu je vidět otevřená dlaň a nápřah je vedle hlavy.
+- Přebíjení a hod granátem: ruka sahá do přední sumky na opasku. Pistole při tom zůstává před hrudí (při přebíjení hlavní šikmo vzhůru), ne hlavní do země.
+- Ošetřování sebe obvazem a lékárničkou má animaci. Z vlastního pohledu: zbraň sjede dolů, zvedne se levé předloktí
+  a pravá ruka kolem něj motá obvaz, bílý pruh přibývá (lékárnička = víc závitů). Paže pokračují rukávem až za okraj obrazu. Obvaz kopíruje tvar předloktí a leží na kůži. Ostatní hráči vidí, jak si voják
+  obvazuje předloktí, zbraň mu mezitím visí (není vidět) a dívá se na ruku. Vleže, ve vodě a na žebříku se animace u ostatních neukazuje.
+- Esc v inventáři nebo bedně: zavře ho a pauza už nevyskočí (oprava z v48 nestačila – prohlížeč myš tímtéž stiskem Esc hned pustil).
+  Myš se zachytí sama při prvním kliknutí nebo stisku klávesy; druhý Esc otevře pauzu jako obvykle.
+- Všichni hráči musí mít v49 – exe/zip vyrobit znovu (EXE-NA-ZKOUSKU.bat).
+
+NOVINKY v48 – MENŠÍ HITBOXY, ESC, DOKUMENTY, VRTULNÍK, POZNÁNÍ SLABÉHO PC
+- Zásahová těla vojáků jsou menší a přesnější (hlava, krk, trup sedí na model); server dál odpouští drobné zpoždění sítě (historie poloh 650 ms).
+- Esc v otevřeném inventáři nebo bedně ho jen zavře – hlavní nabídka/pauza se kvůli tomu už neotevře. Pak stačí kliknout myší zpět do hry.
+- Pauza (Esc ve hře) má tlačítka „Odpojit“ (zpět do hlavního menu) a v exe i „Ukončit hru“. Obě chtějí potvrdit druhým kliknutím.
+- Úkol s dokumenty: Američané je nosí na předmostí u mostu (spawn USA), Vietcong do týlového tábora u spawnu – už ne do tunelu.
+- Vrtulník Huey: rotory se opravdu otáčejí (hlavní rotor s rozmazáním, ocasní rotor zvlášť); při pádu zpomalují.
+- Hlava vojáka při míření už necuká skokem (plynulý přechod).
+- Při prvním spuštění se pozná slabá integrovaná grafika (Intel UHD/HD, mobilní čipy): hra se sama nastaví na nízkou kvalitu a zapne dynamické rozlišení. Kdo si kvalitu už vybral, má svou. Změnit jde v Nastavení.
+- Měření výkonu: klávesa F8 nebo „Změřit výkon“ v pauze. Asi 40 s měří FPS, čas logiky a grafiky, počet volání kreslení a trojúhelníků
+  a po jedné vypíná části hry (rozlišení, post-efekty, stíny, vegetaci, budovy, terén, zbraň, vojáky). Výsledek ukáže na obrazovce,
+  zkopíruje do schránky a zapíše do záznamu (F9 uloží soubor, hostiteli jde i do logs/). Během měření obraz bliká – je to záměr.
+- Všichni hráči musí mít v48 – exe/zip vyrobit znovu (EXE-NA-ZKOUSKU.bat).
+
+NOVINKY v47 – DÉLKA KOLA, MOSTY, M60 A RUCE VOJÁKŮ
+- Kolo je výchozí 25 minut (dřív 15). Hostitel ji nastaví při zakládání hry („Délka kola“) nebo v lobby před Startem: 10, 15, 20, 25, 30, 45 nebo 60 minut.
+  Na samostatném serveru: ROUNDMIN=30 (minuty). Splněný cíl Američanů čas pořád prodlužuje.
+- Kulomet M60 je přesnější: menší základní rozptyl (od boku 0,050 → 0,036, při míření 0,0075 → 0,0045); zpětný ráz zůstává stejný, rozptyl v dlouhé dávce roste zhruba o polovinu pomaleji. RPD zůstává jak bylo.
+- Přibyly dva mosty přes řeku (jižní u cesty od firebase a severní k cílům C a F), celkem tedy tři mosty a brod.
+  Boti si přechod vybírají sami: většinou nejkratší, ale část jde jiným mostem nebo brodem a po čase si cestu znovu rozmyslí. Jak moc jdou nejkratší cestou: CROSSSHARP (výchozí 3, vyšší = víc po nejkratší).
+- Pistole v rukou cizího vojáka: levá paže už dosáhne k ruce na zbrani (dřív visela u těla bez ruky).
+- Ruce na zbrani mají odstín pleti vojáka (dřív byly tmavě oranžové a ve stylu rukavic).
+- Všichni hráči musí mít v47 – exe/zip vyrobit znovu (EXE-NA-ZKOUSKU.bat).
+
+NOVINKY v46 – STÁLÝ SERVER NA MINI PC A AUTOMATICKÉ AKTUALIZACE
+- Hra se umí sama aktualizovat ze stálého serveru. Exe se při spuštění zeptá serveru (první adresa v seznamu serverů),
+  stáhne jen změněné soubory a spustí hru. Když server neběží, spustí verzi, kterou už má.
+- VYDAT-VERZI.bat (hlavní PC): podepíše hru klíčem vydavatele a pošle změny na stálý server. Ten si verzi nasadí
+  a restartuje se, až nikdo nehraje (při rozehrané hře po konci kola).
+- SERVER-MINIPC.bat (mini PC): stálý server pod hlídačem – po nové verzi nebo pádu se spustí znovu.
+  NASTAVIT-MINIPC.bat: spouštění po přihlášení do Windows, firewall, výpis místní adresy.
+- Přijme se jen vydání podepsané klíčem vydavatele. Soukromý klíč je mimo složku hry
+  (%USERPROFILE%\.delta67\vydavatel-klic.pem) – zazálohuj si ho.
+- BALÍK KE STAŽENÍ: VYROBIT-EXE.bat vyrobí stahnout\Delta67.zip (složka „Delta 67“: Delta 67.exe = spouštěč,
+  OPRAVIT-HRU.bat = kontrola a oprava souborů, hra\ = soubory hry). Nic se neinstaluje, stačí rozbalit a spustit.
+  VYDAT-VERZI.bat ho pošle na stálý server a je ke stažení na http://ADRESA:8067/stahnout
+  (v prohlížeči i v hlavním menu: Stáhnout hru). VYDAT-VERZI.bat taky ukládá každé vydání na GitHub.
+- Záznam aktualizace: %APPDATA%\Delta 67\logs\zavadec.log
+- Celý postup krok za krokem je v APLIKACE.md.
+- Všichni hráči musí mít v46. Exe je potřeba vyrobit znovu (naposledy – další verze už si stáhne samo).
+
+NOVINKY v45 – ZVEDÁNÍ PADLÝCH, ZÁSOBOVACÍ VRTULNÍK, HO ČI MINOVA STEZKA, PŘÍRUČKA V MENU
+- PŘÍRUČKA: v hlavním menu je nová položka Příručka (a v pauze tlačítko „Příručka – jak se hraje“). Dvanáct kapitol
+  s obrázky: základy a výhra, cíle, profese, vysílač a body, zásoby, vrtulník a stezka, léčení a zvedání, nástrahy,
+  minomet, tunely, rozkazy botům, ovládání. Čísla si bere přímo z pravidel hry (map.js), takže sedí i po změně.
+- ZVEDÁNÍ PADLÝCH: padlý, který má vlastního medika do 25 m, čeká až 30 s místo nástupu (mezerník = nečekat).
+  Medik u těla drží F 4 s, stojí to 1 lékárničku. Zvednutý vstane na místě se 35 zdravím a se svými věcmi a strana
+  dostane posilu zpátky.
+- DODÁVKY ZÁSOB: první 4–7 minut po začátku kola, další po 8–10 minutách. RADISTA dostane hlášení 3 minuty předem
+  i s trasou. Nepřátelský radista ho zachytí jen tehdy, když jeho straně běží vysílač (odposlech).
+- VRTULNÍK (USA): tři trasy (ze severu přes Ap Thanh, od řeky přes most, z jihu kolem brodu). Přistává na nové
+  ploše vedle heliportu (kruh z bílých kamenů), stojí 30 s a do bedny na základně vyloží 6 obvazů, 3 lékárničky,
+  3 kouřové, 2× C-4 a 2× Claymore. JDE SESTŘELIT (kulky, B-40, granáty, minomet; výdrž 260 – asi zásobník přesných
+  zásahů z AK). Poškozený kouří, boti Vietcongu po něm střílí. Vrak leží 8 minut a F ho vybere kdokoli; sestřelený
+  před vyložením má v sobě celou dodávku.
+- HO ČI MINOVA STEZKA (Vietcong): 4 nosiči s krosnou jdou do Ba Lang jednou ze tří cest (ze severu podél řeky,
+  z jihu od brodu, z východu kolem tábora). Nesou 6 obvazů, 3 lékárničky, 3 kouřové, 3 jámy, 2 dráty a TNT – co
+  donesou, přibude v bedně v tunelu. Padlý nosič nechá náklad u těla (vybere ho kdokoli), znovu nenastoupí
+  a Vietcong za něj neztrácí posilu. Vietcong se dozví, kolik nosičů došlo.
+- Zvuk rotoru je syntetický (bez nahrávky).
+- Přepínače na zkoušení: DELIV=0 (bez dodávek), DELIVK (násobek časů dodávek), DELIVWARN (kolik vteřin předem přijde
+  hlášení), DELIVROUTE (0–2 = pevná trasa), REVIVE=0 (bez zvedání).
+- Všichni hráči musí mít v45 (server i klient). Exe je potřeba vyrobit znovu.
+
+NOVINKY v44 – MÓD DVA BŘEHY, ZÁSOBY JEN NA ZAČÁTKU, PROHLEDÁVÁNÍ PADLÝCH, ROZKAZY PODLE ROLE
+- MÓD „DVA BŘEHY“: obě strany útočí na tři cíle soupeře a brání své. OBĚ mají omezené posily (70 a 70, nahoře
+  „POSILY US · čas · POSILY VC“). USA vyhrají splněním A, B, C nebo vyčerpáním posil Vietcongu. Vietcong vyhraje
+  splněním D, E, F, vyčerpáním posil USA nebo vypršením času (čas hraje pro Vietcong).
+- BODY VYSÍLAČE jsou vzácné: 1 bod za 15 s, nejvýš 20. Minomet stojí 6 bodů, nástup u medika 1 bod.
+- ZÁSOBY JEN NA ZAČÁTKU: při prvním nástupu v kole má profese plnou výbavu (medik 8 obvazů, ženista 2× C-4 a
+  2× Claymore, sapér 3 jámy, 2 dráty, TNT). Při každém dalším nástupu polovinu. Roznětka a dalekohled vždy.
+  Nastupuje se s polovinou zálohy nábojů; náboje jdou dál brát z bedny na základně (ta je jinak bez dodávky prázdná).
+- PROHLEDÁVÁNÍ PADLÝCH: u těla F otevře jeho věci (4 minuty po smrti, vlastní i nepřátelé). Obvazy, lékárničky a
+  kouřové granáty si vezme kdokoli, nástrahy a nálože jen ženista / sapér – i ukořistěné od nepřítele, a může je
+  sám položit. Leží-li u těla zbraň, je v okně tlačítko na její sebrání. Inventář zavře i Esc.
+- VÝBAVA U VYSÍLAČE: u vlastního běžícího vysílače F otevře nabídku za body: obvaz 1, lékárnička 2, kouřová 1,
+  jáma s bodci 2, nástražný drát 2, C-4 / Claymore / TNT 3. Každý vidí jen to, co jeho profese unese.
+- ROZKAZY BOTŮM (klávesa V): 1 Za mnou, 2 Držet pozici, 3 Volno – pro tři nejbližší boty do 45 m.
+  Jedné roli: 4 Ženisto / sapére, k vysílači · 5 Mediku, ke mně · 6 Radisto, palbu tam, kam mířím.
+- Když se připojí člověk, ubývají nejdřív boti bez klíčové role (dřív mohl zmizet zrovna ženista).
+- Přepínače: TK a TKVC (počet posil), TXRATE (násobek nabíjení bodů – jen na zkoušení).
+- Všichni hráči musí mít v44 (server i klient). Exe je potřeba vyrobit znovu.
+
+NOVINKY v43 – VYSÍLAČ A BODY, NÁSTUP U MEDIKA, OBVAZY, TNT, ROZKAZY BOTŮM
+- VYSÍLAČ: každá strana má na DRUHÉM břehu řeky vysoký stožár (USA na východním břehu jižně od mostu, Vietcong na
+  západním u poklopu tunelu u Ap Thanh). Je vidět na mapě světa s nápisem VYSÍLAČ US / VC.
+    * Zapnout ho umí jen ŽENISTA (USA) / SAPÉR (VC): dojít k patě a držet F 8 s.
+    * Běžící vysílač nabíjí body: 1 za sekundu, nejvýš 120. Stav je vlevo nahoře (VYSÍLAČ BĚŽÍ · 85 / 120 b.).
+    * MINOMET radisty stojí 60 bodů. NÁSTUP U MEDIKA stojí 15 bodů za vojáka.
+    * Zničit jde až po zapnutí a natrvalo. Výbuchy ho poškozují – čím blíž, tím víc (granát, M79, B-40, minomet;
+      na zničení je potřeba několik zásahů, výdrž 500). Nálož C-4 nebo svazek TNT položený u paty ho zničí jednou ranou.
+      Po zničení body nepřibývají, ale nasbírané zůstanou.
+    * U vlastního běžícího vysílače si medik doplňuje obvazy.
+- NÁSTUP je nově U MEDIKA (ne u radisty): padlí nastupují 2–4 m za medikem, když žije, 5 s po něm nikdo nestřílel,
+  nepřítel není do 15 m a vysílač má aspoň 15 bodů.
+- MEDIK: léčení je pomalejší (z 0 na 100 asi 7 s) a spotřebovává obvazy – 1 obvaz na každých 25 zdraví. Medik jich
+  nese 8, doplní je z bedny nebo u vysílače. Bez obvazů neléčí.
+- SAPÉR má SVAZEK TNT (klávesa 5): nedá se hodit, jen položit (drž F 3 s). Za 20 s vybuchne (poloměr 9 m),
+  tiká a nepřítel ho může zneškodnit. C-4 ženisty se také jen pokládá.
+- RADISTA má na zádech vysílačku (vidí ji ostatní hráči).
+- KLÍČOVÉ ROLE: ženistu / sapéra, medika a radistu hrají boti, pokud je nehraje člověk – bez nich by strana neměla
+  vysílač, nástup u medika ani minomet. Když si roli vezme člověk, bot ji pustí.
+- ROZKAZY BOTŮM: klávesa V otevře nabídku, 1 = Za mnou, 2 = Držet tuhle pozici, 3 = Volno. Rozkaz dostanou
+  nejvýš tři nejbližší boti tvé strany do 45 m a platí 2 minuty.
+- Boti: ženista / sapér jde zapnout vysílač (vypnutí: BOTTX=0). Na cizí vysílač zatím boti neútočí.
+- Všichni hráči musí mít v43 (server i klient). Exe je potřeba vyrobit znovu.
+- Zatím chybí: zvedání padlých medikem, příručka v menu, kopání tunelů.
+
+NOVINKY v42 – RADISTA S MINOMETEM, ŽENISTA S C-4 A CLAYMORE, OMEZENÍ PROFESÍ, VYVÁŽENÍ
+- RADISTA (nová profese obou stran; puška, 1 granát, méně zásobníků):
+    * Spolubojovníci nastupují u něj (2–4 m za jeho zády), když žije, je na povrchu, 5 s po něm nikdo nestřílel
+      a nepřítel není blíž než 15 m. Jedna vlna za 15 s. V chatu se napíše „Nastupuješ u radisty“.
+    * DALEKOHLED = klávesa 3. Uprostřed je dálka k místu, kam míříš. LEVÉ TLAČÍTKO MYŠI navede minometnou palbu:
+      za 7 s dopadne 5 granátů do okruhu 11 m (výbuch jako ruční granát, poloměr 8,5 m). Dosah 25–330 m,
+      pak 75 s pauza (společná pro celou stranu). Vlastní stranu minomet nezraní, radistu ano.
+      Před dopadem je slyšet hvizd. Klávesa 3 znovu dalekohled schová.
+    * Vietcong střílí z minometného postavení (cíl B). Když ho Američané zničí, palbu už Vietcong nemá.
+- ŽENISTA (USA) má nově: 2× NÁLOŽ C-4 (klávesa 3, drž F 2 s) – nevybuchne sama, odpálíš ji ROZNĚTKOU (klávesa 5),
+  všechny svoje nálože najednou, poloměr 9 m. 2× MINA CLAYMORE (klávesa 4, drž F 2,5 s) – míří tam, kam se při
+  pokládání díváš (zelená čára), vybuchne, když před ni do 7 m vejde nepřítel, zasáhne výseč 14 m; zezadu je bezpečná.
+  Vietcong je vidí a zneškodňuje stejně jako Američané pasti sapéra (4 m v chůzi, 7 m v podřepu, sapér 10 m).
+- OMEZENÍ PROFESÍ: granátník, odstřelovač, ženista / sapér a radista smí být nejvýš 1 na každé 4 hráče strany
+  (vždy aspoň 1; boti se počítají do velikosti strany, ale člověku místo uvolní). Ve výběru výstroje je u karty
+  počet (0/1) a obsazená profese je zašedlá. Kdo si ji přesto vybere, nastoupí jako střelec a dozví se to v chatu.
+- VYVÁŽENÍ (boti proti botům, 5 na 5): do v41 Američané nevyhráli nikdy, protože na třetí cíl nezbýval čas
+  a boti nálož k cíli B nedonesli. Nově: splněný cíl přidá 3,5 minuty (dřív 1,5), Američané mají 70 posil
+  (dřív 60), zneškodnění nálože trvá 9 s (dřív 7), čtvrtý bot je radista (nástup blíž k boji, minomet).
+  Ve 24 zkušebních kolech Američané vyhráli 6× (25 %), sklad rýže a vysílačku berou skoro vždy.
+- Boti: radista navádí minomet na nepřítele, kterého vidí dál než 45 m (vypnutí: BOTMORTAR=0).
+  Další přepínače: BOTRADIO=0 (bez bota radisty), RADIOSPAWN=0 (bez nástupu u radisty), OBJBONUS=90 (čas za cíl).
+- Všichni hráči musí mít v42 (server i klient). Exe je potřeba vyrobit znovu.
+- Zatím chybí: kopání tunelů, svazek TNT sapéra, vysílačka vidět na zádech, úpravy kulometčíka a medika.
+
+NOVINKY v41 – SAPÉR A PASTI, SKUTEČNÉ NAHRÁVKY VÝBUCHŮ, HUDBA V MENU
+- Nová profese (v menu poslední karta): u Vietcongu SAPÉR (K-50M, 3 jámy s bodci, 2 nástražné dráty s granátem),
+  u USA ŽENISTA (M3A1; pasti vidí už z 10 m a zneškodní je za 2 s místo 4 s).
+- Stavění pasti (sapér): klávesa 3 = jáma, 4 = drát (rychlé sloty, jdou změnit v inventáři I). Před tebou se ukáže obrys:
+  zelený = jde postavit, červený = nejde (voda, prudký svah, skála / strom / zeď, most, blíž než 3 m od jiné pasti).
+  Drž F: jáma 6 s, drát 3 s. Pustíš F, pohneš se nebo tě někdo zasáhne = stavba se přeruší. Stejná klávesa slotu obrys schová.
+  Pasti jdou stavět i v chýších a v tunelech (drát se natáhne napříč až ke stěnám). Nejvýš 5 pastí na hráče najednou;
+  další si sapér vezme z bedny Vietcongu.
+- Jáma s bodci: 45 zranění a 5 s kulhání (pomalá chůze, bez sprintu). Kdo ji přeskočí, nespadne do ní. Jedna jáma = jeden zásah.
+- Nástražný drát: výbuch granátu, poloměr 6 m (v tunelu 4,5 m). Zabití se počítá sapérovi.
+- Vietcong svoje pasti nespouští a vidí je označené oranžovým trojúhelníkem.
+- Američané past uvidí až zblízka: v chůzi ze 4 m, v podřepu a vleže ze 7 m, ženista z 10 m, v běhu vůbec. Jakmile ji jednou
+  uvidíš, zůstane ti viditelná. U pasti drž F = zneškodnit (4 s, ženista 2 s). Výbuch granátu poblíž past zničí.
+- Boti: šestý bot Vietcongu je sapér a klade pasti kolem bráněných cílů a na stezky (vypnutí: BOTTRAPS=0).
+- Zatím chybí: svazek TNT sapéra, C-4 a Claymore ženisty (etapa 3), omezení počtu speciálních profesí.
+- Zvuk výbuchu granátu a nálože: skutečné nahrávky ran (volné dílo CC0, viz public/sounds/ZDROJ.txt) + dosavadní dunění a ozvěna.
+  Kdyby se ti víc líbil původní vygenerovaný zvuk, smaž v public/sounds/index.json řádky "explosion" a "boomfar".
+- Hudba v menu: tři volné skladby (CC0) ve složce public/music – war_theme.ogg (orchestr), cowboys_theme.mp3 a desert_theme.mp3
+  (kytara, bicí). Hrají náhodně. Která se ti nehodí, tu smaž ze složky i z public/music/index.json; prázdný seznam = původní znělka.
+- Všichni hráči musí mít v41 (server i klient). Exe je potřeba vyrobit znovu (VYROBIT-EXE.bat).
+
+NOVINKY v40 – ŠEST CÍLŮ, NÁLOŽ, DOKUMENTY, GRANÁTOMETY M79 A B-40
+- CÍLE JSOU DÁL OD SEBE a každý se plní jinak. Nahoře na obrazovce je lišta:
+  vlevo ÚTOK (tvoje úkoly), vpravo OBRANA (co bráníš).
+    USA útočí na východním břehu:
+      A  Sklad rýže (Ba Lang)        – OBSADIT: stát do 10 m, přesila plní ukazatel
+      B  Minometné postavení (sever) – NÁLOŽ: donést a odpálit
+      C  Vysílačka (jih)             – DOKUMENTY: sebrat šifrovací knihu a odnést do velitelství na Firebase Kilo (od v52)
+    Vietcong útočí na západním břehu:
+      D  Ap Thanh                    – OBSADIT (Američané tam pak přestanou nastupovat)
+      E  Vrtulník na základně        – NÁLOŽ
+      F  Polní velitelství (jihozáp.)– DOKUMENTY: ukrást mapy a odnést do týlového tábora Vietcongu (spawn, východně od Ba Lang)
+- NÁLOŽ: zvedneš ji tím, že k ní dojdeš (červená značka). U cíle drž F 5 s,
+  pak běží 40 s do výbuchu. Obránce ji zneškodní držením F 7 s. Padlý nosič
+  nálož upustí, zvedne ji další. Po zneškodnění přijde za 30 s nová.
+  Nálož USA: první minutu u bedny na základně, potom tam, kde nastupují posily.
+  Nálož VC: u vchodu do tunelu.
+- DOKUMENTY: u cíle drž F 3 s. S dokumenty nejde sprintovat. Upuštěné leží
+  20 s, obránce je dotykem vrátí, útočník je může zvednout.
+- VÝHRA: USA splní A, B, C. Vietcong splní D, E, F, nebo Američanům dojdou
+  posily, nebo vyprší čas. Splněný cíl USA přidá posily a čas, splněný cíl
+  Vietcongu Američanům posily ubere.
+- NOVÁ PROFESE GRANÁTNÍK (granátomet a pistole, bez ručních granátů):
+    USA  M79  – 12 granátů 40 mm. Střílí obloukem přes kryty, vybuchne při
+               dopadu. Pod záměrným křížem je stupnice 50 / 100 / 140 m:
+               na danou dálku miř tak, aby byl cíl na příslušné čárce.
+               Do 12 m letu se granát neodjistí (jen udeří).
+    VC   B-40 – 5 raket. Letí skoro rovně, silnější výbuch. Odjistí se po 6 m.
+               POZOR: plamen za zády popálí každého do 3 m za střelcem.
+  Přebíjení klávesou R (M79 2,6 s, B-40 4,2 s). V tunelu se nestřílí.
+- Boti: nosí nálož i dokumenty, zneškodňují, honí zloděje. Jeden bot v týmu
+  je granátník (vypnutí: BOTGREN=0 před startem serveru).
+- Všichni hráči musí mít v40 (server i klient).
+- NASTAVENÍ OVLÁDÁNÍ (4. 12.): Nastavení → Ovládání. Klikni na políčko u akce
+  a stiskni novou klávesu (jde i prostřední a boční tlačítko myši). Esc zruší,
+  Delete klávesu odebere, každá akce může mít dvě klávesy. Klávesa, kterou dáš
+  jiné akci, se u původní akce odebere. Tlačítko „Výchozí klávesy“ vrátí vše
+  zpět. Kdo nechce, aby Ctrl+W zavíralo kartu, odebere u dřepu Levý Ctrl.
+  Nápovědy „[F]“ na obrazovce ukazují klávesu, kterou máš na „použít“; texty
+  v tomhle souboru a v načítací obrazovce mluví o výchozích klávesách.
+- TUNELY (4. 12.): poklopem se leze plynule (kamera vyjede po žebříku), bez
+  zatmívací obrazovky. Z tunelu ven není potřeba F: dojdi k žebříku pod
+  poklopem, dívej se na něj a drž vpřed, nebo zmáčkni skok. F funguje dál.
+  Dolů do poklopu se leze pořád klávesou F. Vchod ve svahu u základny VC se
+  prochází jako dřív, jen s kratším ztmavnutím.
+- ZVUK VÝBUCHU GRANÁTU je složený nově (prásknutí, úder, dunění, odrazy od
+  okolí, hlína a střepiny).
+- HUDBA V MENU: po prvním kliknutí v menu hraje vygenerovaná znělka (kytara,
+  basa, tichý buben, občas vrtulník). Při vstupu do hry utichne. Hlasitost:
+  Nastavení → Zvuk → Hudba v menu. Vlastní skladby: soubory do public/music
+  a zapsat do public/music/index.json (návod je v té složce).
+- MULTIPLAYER PO NOVU (4. 12.): okno Multiplayer je seznam serverů (server, mapa,
+  hráči, stav, odezva). Je v něm server z tohohle počítače (START.bat), stálé
+  servery ze souboru public/servers.json (Dev server), servery, které si přidáš,
+  a v aplikaci i hry nalezené v síti. Klik vybere a vpravo ukáže podrobnosti a
+  hráče, dvojklik nebo tlačítko Připojit připojí. Pak přijde načítací obrazovka
+  s mapou a cíli a po ní VÝBĚR STRANY (US Army / Vietcong / automaticky).
+  V lobby a v pauze je už jen výstroj strany, za kterou hraješ – dřív šla
+  otevřít záložka druhé strany a vypadalo to, že jsi stranu změnil. V pauze je
+  vidět „Hraješ za …“ a tlačítko pro přechod na druhou stranu.
+- MENU A INVENTÁŘ (4. 12.): pauza je široká (vlevo tlačítka, vpravo výstroj),
+  obrázky zbraní jsou vykreslené z modelů ve hře (RPD má pootočený buben jako
+  ve hře) na papírovém podkladu místo bílého. V inventáři stojí tvoje postava
+  ve tvém vzhledu a drží zbraň, kterou máš právě v ruce. Ruční granáty mají
+  vykreslené ikony (M26 a násadový).
+- ZÁZNAM (LOG) PRO PŘÍPAD PÁDU (4. 12.):
+    Server: složka logs, soubor server-DATUM_ČAS.log (jeden na spuštění, drží se
+    posledních 20). Je v něm všechno z okna serveru, každá chyba i se stavem hry,
+    jednou za minutu řádek [stav] (jak dlouho trvá krok serveru, paměť, hráči)
+    a chyby z prohlížečů všech hráčů ([klient Jméno]). Cesta k souboru se vypíše
+    při startu serveru. Chyba v herní smyčce už server neshodí – zapíše se a hra
+    běží dál. Vypnutí: LOG=0 před startem serveru.
+    Hráč: klávesa F9 uloží záznam jeho prohlížeče jako textový soubor (chyby,
+    pád grafiky, zamrznutí obrazu, grafická karta, prohlížeč). Když hra spadne,
+    při příštím spuštění se to pozná a zapíše („minulé spuštění neskončilo čistě“).
+    Aplikace (exe): %APPDATA%\Delta 67\logs, soubory aplikace-*.log a server-*.log;
+    F10 otevře složku. Když okno hry spadne, aplikace nabídne nové načtení.
+- CTRL + W: Ctrl je dřep a W dopředu – prohlížeč to bral jako „zavřít kartu“.
+  Teď se prohlížeč nejdřív zeptá, jestli stránku opravdu opustit. Ostatní
+  zkratky s Ctrl (S, D, F, R…) jsou při hře vypnuté. V exe se to neděje vůbec.
+- NÁLOŽ (4. 12.): výbuch je velký (ohnivá koule, sloup kouře, trosky, otřes,
+  dunění slyšet přes půl mapy), zničený cíl zůstane ohořelý a kouří se z něj.
+  Časovač tiká jako starý budík a poslední 3 s zvoní. Při pokládání si voják
+  klekne, zbraň jde dolů a nálož je vidět na bednách. Když nálož někdo
+  zneškodní, v liště je „zneškodněna · nová za N s“ (výbuch pak samozřejmě není).
+- Pistole (M1911, TT-33) se drží jen jednou rukou i při míření. B-40: raketa je
+  po oživení zase nasazená.
+- OPRAVA ZVUKU (3. 12.): pistole TT-33 a samopal K-50M u Vietcongu hrály při
+  každé ráně kus dávky z PPŠ (3 až 5 ran naráz). Nahrávky jsou nově vystřižené
+  jako jednotlivé rány (sounds/tt33_1 až tt33_4.wav).
+
+NOVINKY v39 – INVENTÁŘ, DÝMOVNICE, LÉKÁRNIČKY, BEDNY, VCHOD DO TUNELU, SVÍTILNA
+- INVENTÁŘ (klávesa I): vlevo výstroj postavy, uprostřed voják a dvě zbraně,
+  vpravo batoh (granát, dýmovnice, lékárničky, obvazy, svítilna) s popisem.
+  Dole je rychlý pás: 1 a 2 = zbraně, G = granát, 3 / 4 / 5 = věci, které si
+  tam přiřadíš (tlačítka 3 / 4 / 5 v popisu věci, nebo přetáhni myší).
+  Pás je vidět jen v inventáři, ve hře ne. Zavře ho I nebo Esc.
+- GRANÁT zůstává na G.
+- DÝMOVNICE v pěti barvách (bílá, červená, zelená, žlutá, fialová). Hází se
+  stejně jako granát (klávesa podržet, pustit – nebo 3 / 4 / 5 na přiřazené
+  dýmovnici). V ruce je vidět dýmovnice dané barvy. Po 1,5 s vybuchne a vznikne
+  oblak (26 s, poloměr ~6,5 m). Boti přes dým nevidí, takže se dá krýt ústup.
+- LÉKÁRNIČKA (+60 % zdraví, 3,4 s) a OBVAZ (+25 %, 1,7 s): přiřaď na 3 / 4 / 5,
+  stisk začne ošetřování s ukazatelem. Pohyb je při něm poloviční. Přeruší ho
+  zranění, sprint, střelba nebo výměna zbraně. Při plném zdraví se neplýtvá.
+- BEDNY S VYBAVENÍM: u základny USA (u palebné základny) a ve VC komoře v tunelu.
+  Přijď k bedně, F otevře inventář se seznamem, co si vzít (dýmovnice, léky,
+  svítilna jen USA, náboje – ty jednou za 25 s). Strana si vezme jen své věci.
+- VCHOD DO TUNELU VC: ve svahu u základny VC (x 190, z 2) je vchod s rámem z klád.
+  Prostě do něj dojdi – bez F – a jsi v tunelu; z tunelu ven stejně přes ústí.
+  Lidští hráči VC teď nastupují uvnitř základny v tunelu (komora s kavalci, bednou
+  a lampou), boti dál před vchodem. Vypnutí: TUNSPAWN=0 před startem serveru.
+- SVÍTILNA (jen USA, dobová): klávesa L ji zapne / vypne. V inventáři se vybere,
+  jestli ji máš v ruce (svítí tam, kam míříš), nebo připnutou na výstroji
+  (svítí vpřed z hrudi, trochu níž a míň). Ostatní hráči vidí tvůj kužel světla.
+  V tunelu svítí silněji a užším kuželem.
+- Mapa: tunelová síť se prodloužila až k základně VC (x ~ 320 v tunelové vrstvě).
+- Všichni hráči musí mít v39 (server i klient).
+
+NOVINKY v38 – PADLÍ ZŮSTÁVAJÍ, ZBRANĚ ZE ZEMĚ, JAS
+- Padlí vojáci zůstávají ležet (posledních 40). Na začátku nového kola a mise zmizí.
+- Padlý upustí zbraň se zbytkem nábojů. Přijdi k ní a zmáčkni F:
+    • stejná zbraň, jakou máš → vezmeš si z ní náboje,
+    • jiná zbraň → vezmeš ji do rukou a svoji položíš na zem (pistole se mění za pistoli, puška za pušku).
+  V běžné hře zbraně na zemi po 4 minutách zmizí, v misi zůstávají.
+- Nastavení → Grafika → Jas: zesvětlí hlavně tmavá místa, světlá skoro nemění.
+- Ukořistěná zbraň druhé strany: ruce a rukávy z vlastního pohledu jsou
+  podle tvé strany (Američan s AK má olivový rukáv a svoji pleť).
+- M16A1 mířidla: původní mířidla modelu. Muška je stejně vysoko jako
+  vršky postranních sloupků i oušek vepředu (nic nečouhá nahoru) a
+  tam letí střela.
+- RPD: buben je pootočený o 90° (kruh je vidět zepředu, z boku je úzký).
+  Zpět: v rpd_meshy.json u "drum" smazat "axis" (nebo dát "x").
+- ZVUKY: přepnutí zbraně (1 / 2 / kolečko) má vlastní zvuk – pistole cvakne
+  vysoko, puška zašustí popruhem, kulomet těžce klapne. Slyšíš to i u
+  ostatních hráčů do 22 m (směr, dálka ubírá výšky).
+  Sebrání zbraně ze země (F) = šustění a cvaknutí, náboje do stejné zbraně
+  = cinknutí zásobníku. Zbraň, která dopadne na zem, zacinká.
+  Padlý voják dopadne na zem s tupým nárazem a zachrastí výstrojí.
+  Kulka, která ti prolétne kolem hlavy (do ~4 m), prásknutí a svištění
+  z místa průletu. Zásah do těla má mokrý plesk místo zvuku dopadu na zem.
+- BOTI SLYŠÍ: kdo se hýbe nebo střílí, toho bot zaslechne i bez výhledu.
+  Dosah slyšení: sprint 32 m, chůze 20 m, podřep 9 m, plazení 4 m, plavání
+  14 m, stojící nic. Střelba: pistole a samopaly 60 m, pušky 105 m,
+  kulomety 130 m. Za překážkou slyší na 65 % dosahu, v dešti na 70 %.
+  Slyšel a nevidí = otočí se a jde se podívat (7 s). Slyšel a vidí = najde
+  ho i v křoví, kde by ho jinak přehlédl. Vypnutí: BOTHEAR=0 před startem
+  serveru.
+- Všichni hráči musí mít v38 (server i klient).
+
+NOVINKY v37 – MLHA, PYTLE S PÍSKEM, KRYT, DRUŽSTVO, M16
+- Mlha: daleko řidší a ne béžová, v džungli tmavne do šedozelena
+  (žádná bílá stěna vzadu), prvních 12 m úplně bez mlhy. Ranní opar
+  jen lehce nad řekou a rýžovišti.
+- Pytle s pískem: neviditelná kolize trčela až 1,5 m před val –
+  kulky se zastavovaly o vzduch. Teď sedí přesně na pytle.
+- Kryt: když je za kamenem / valem vidět jen hlava, bot tě trefí jen
+  do hlavy (nebo kulka skončí v krytu), tělo za kamenem už ne.
+- Družstvo v misi chodí v zástupu podle směru, kam jdeš (ne kam se
+  díváš), rozejde se až při odstupu přes 5 m, stojící hlídají
+  stejným směrem jako ty – už neobíhají kolem tebe.
+- M16: při přebíjení levá ruka po zasunutí zásobníku stiskne závěrový
+  doraz (ne jen cvaknutí). Muška má kolem sebe kroužek.
+
+NOVINKY v36 – MISE SE DAJÍ HRÁT, 3D EDITOR, MISE 3 „PRVNÍ HLÍDKA“
+- Mise z editoru se dají hrát. V editoru misí tlačítko „▶ Vyzkoušet“
+  (rovnou z rozpracované verze, ukládat není nutné), v menu Kampaň
+  u postavené mise „▶ Hrát misi“, nebo adresa /?mission=mise03.
+- Před misí briefing (strana, profese, denní doba, úkoly). Ve hře úkoly
+  vlevo nahoře, značka cíle se vzdáleností, zprávy z rádia dole.
+  Na konci „Mise splněna / neúspěšná“: Hrát znovu, Zpět do editoru, Menu.
+- Mise běží na serveru: kamarád, který se připojí přes Multiplayer,
+  se přidá na stranu hráče (kooperace). V misi se znovu nenastupuje.
+- Chování jednotek: stráž, hlídka po trase, přepad (leží v úkrytu),
+  útok, NOVĚ doprovod (spolubojovníci jdou s hráčem), civilista
+  (chodí kolem, při střelbě utíká, nemá zbraň).
+- Spouštěče: akce „za X s“ (zpoždění), NOVĚ „Jednotka padne
+  (scénář)“, „Až po cíli“ (spouštěč platí až po splnění cíle).
+- Cíle v pořadí: další se ukáže po splnění předchozího, pokud ho
+  neukazuje spouštěč. Dojít, zneškodnit, udržet, sebrat, zničit, přežít.
+- Mise 3 „První hlídka“ (public/missions/mise03.json): hlídka s Colemanem,
+  Russem, Docem a Millerem k brodu, děti u vody, přepadení z druhého
+  břehu, obchvat zleva, návrat na Firebase Kilo.
+- Editor map a misí ve 3D (letecký mód): pravé tlačítko + WASD, Q/E,
+  F k vybranému, Home pohled shora. Tlačítko „2D mapa“ přepne zpět.
+- Opraveno: menu Nastavení / Ovládání (pod nimi zůstávalo okno
+  multiplayeru).
+- Ranní mlha už není bílá stěna: řidší a tmavší (šedozelená) mlha,
+  slabší přízemní opar nad řekou – druhý břeh je vidět.
+- Opraveno: s vypnutým vyhlazováním hran (MSAA) a zapnutými slunečními
+  paprsky byl obraz černý.
+
+NOVINKY v35 – GRAFIKA: STÍNOVÁNÍ, STÍNY, LISTÍ, POČASÍ
+- Stínování v rozích a pod porostem (AO): u země, pod listím, v koutech
+  chýší a kolem kamenů je tmavěji – džungle má hloubku. Zapnuté na
+  vysoké a ultra grafice, jinde v Nastavení.
+- Stíny ve dvou úrovních: blízko (do 45 m) ostřejší stínová mapa,
+  dál stíny korun stromů po celé mapě i se skvrnami světla mezi listy
+  (funguje i na nízké grafice bez stínů).
+- Měkké okraje listů a méně blikání porostu: vícevzorkové vyhlazení
+  (MSAA) a u listí průhlednost místo ostrého ořezu. Nízká grafika
+  vypnuto, střední 2×, vysoká a ultra 4× (Nastavení → Vyhlazení hran
+  a listí).
+- Denní doba a počasí – vybírá hostitel v lobby:
+    Ráno, mlha   nízké zlatavé slunce, hustá přízemní mlha
+    Den          jako dosud
+    Soumrak      oranžové světlo, modravé stíny, tmavší obloha
+    Monzun       zataženo, déšť kolem hráče, mokrý terén s loužemi
+                 a leskem, šum deště v listí, kapky, vzdálené hromy;
+                 pod střechou a v tunelu je déšť slyšet tlumeně
+  Na serveru jde nastavit i předem: TOD=dawn|day|dusk WEATHER=clear|rain
+- Barvy „film 1967" (náhled, v Nastavení): teplejší světla, olivová
+  zeleň, vybledlé černé – zatím vypnuté.
+
+NOVINKY v34 – MÍŘIDLA PODLE JINÝCH HER
+- Rozostření zbraně při míření (jako Insurgency, Rising Storm 2):
+  oko je zaostřené na mušku – muška ostrá, hledí, pouzdro a ruce
+  u oka rozmazané, takže neruší výhled. Vypíná se v Nastavení
+  („Rozostření zbraně při míření"), na nízké grafice je vypnuté.
+- M16A1: kulatá clona („ghost ring") – při míření rozmazaný
+  prstenec, uprostřed ostrá muška s křidélky.
+- Type 56: hledí se zářezem rozmazané, muška v tunýlku ostrá.
+
+NOVINKY v33 – BĚH B, PAŽBA, ČISTÁ MÍŘIDLA (M16, TYPE 56)
+- US vojáci běží vybraným během B: plný krok přirozeným tempem
+  (dřív zkrácený krok a rychlejší přehrávání).
+- Při nesení zbraně pažba nezajíždí do těla: když by vnikla do
+  trupu, zbraň se odsune před hrudník.
+- Mířidla M16A1 a Type 56: při míření se místo hrbolatých mířidel
+  z modelu ukáže čisté hledí a muška přesně na záměrné ose
+  (M16: clona s kruhovým otvorem a muška s ochrannými křidélky,
+  Type 56: hledí se zářezem a muška v tunýlku). Ostatní zbraně
+  podle návrhu po schválení.
+
+NOVINKY v32 – PŘEBÍJENÍ, ZVUKY, PLAVÁNÍ, KAMENY
+- Zásobník při přebíjení je uříznutý rovně: na zbrani nezůstávají
+  zuby ani díra, šachta má tmavé dno a zásobník vrch. Pažba M14 už
+  neodchází se zásobníkem.
+- Skutečné zvuky přebíjení (CC0): vyjmutí a vložení zásobníku,
+  natažení závěru, pistole zvlášť (zásobník, závěr), opakovačky
+  otevření a zavření závěru po každé ráně, nabíjecí pásek a náboje,
+  víko kulometu.
+- Plavání: v hluboké vodě plaveš u hladiny (oči kousek nad vodou,
+  hlava se pohupuje), zbraň je na zádech a nestřílí se. Ostatní
+  vojáci plavou tempy u hladiny, když stojí, šlapou vodu.
+- Kameny: střela se zastaví o skutečný tvar balvanu, ne o válec
+  s plochým vrchem. Dřív rána o 0,5–1 m vedle nebo nad kamenem
+  často nepropadla, teď je odchylka kolem 10 cm.
+- Boti házejí granáty stejnou silou jako hráč (dřív až o třetinu
+  dál, až 24 m).
+
+NOVINKY v31 – OBTÍŽNOST BOTŮ, PŘESNÉ ZÁSAHY, RUCE, MÍŘIDLA
+- Obtížnost botů v lobby: Lehká / Střední / Těžká (vybírá hostitel).
+  Mění přesnost a reakční dobu botů, když střílí na lidi; boti mezi
+  sebou hrají pořád stejně. Výchozí je Střední – boti jsou o třetinu
+  méně přesní než dřív (dřívější chování = Těžká).
+  Na serveru jde nastavit i předem: BOTDIFF=easy node server.js
+- Přesné zásahové zóny podle kostry postavy, kterou na obrazovce
+  vidíš: hlava, trup, ruce a nohy (ruce a nohy 0,7×). Funguje vstoje,
+  v podřepu, vleže i ve výklonu. Mezi nohama nebo těsně nad hlavou
+  už rána neprojde jako zásah.
+- Ostatní vojáci drží zbraň stejnými skenovanými rukama jako ty
+  z vlastního pohledu (dřív ploché ruce s rovnými prsty).
+- Mířidla M3A1 a SKS (a doladěná M14 a K-50M): muška je přesně
+  uprostřed a nic nezakrývá výhled.
+- Zorné pole se nastavuje vodorovně 80–115°, výchozí 100°. Dřívějších
+  „100" bylo svisle – na širokém monitoru přes 130°, proto se zdálo,
+  že se běhá strašně rychle. Rychlost pohybu se neměnila.
+- Ležící voják na hrázi rýžoviště už nevisí ve vzduchu nad vodou –
+  výška a sklon těla se řídí terénem pod hlavou a pod nohama.
+- Hostitelem zůstává ten, kdo hraje na počítači se serverem, i když
+  obnoví stránku (třeba kvůli nastavení grafiky). Ten může vždy dát
+  Start.
+- Stará karta prohlížeče se stejným jménem se odpojí, v lobby už
+  nevznikne dvojník. Zamrzlé spojení se po 40 s samo zavře.
+- Spouštěč napíše, proč se modely stahují od hostitele (chybí celá
+  hra, chybí Node.js, jiná verze).
+
+NOVINKY v30 – ZBRANĚ, RYCHLEJŠÍ PŘIPOJENÍ, NASTAVENÍ, ZVUKY
+Zbraně a boj
+- Čtyři nové zbraně s vlastními modely, rukama, mířidly a přebíjením:
+    M14    (US)  samonabíjecí puška 7,62 mm, 20 ran, silná rána
+    SKS    (VC)  samonabíjecí karabina, 10 ran, nabíjí se páskem shora
+    M3A1   (US)  samopal .45 „Grease Gun", 30 ran, jen dávkou
+    K-50M  (VC)  vietnamská úprava PPŠ-41, 35 ran, vysoká kadence
+- Nová profese Ostrostřelec (M14 / SKS). Průzkumník má místo pušky
+  samopal (M3A1 / K-50M). Jeden z pěti botů je ostrostřelec.
+- Zásahové zóny: hlava (násobek podle zbraně, zhruba 2×), trup 1×,
+  nohy 0,7×.
+- Síla podle zbraně (trup / hlava, životů je 100):
+    M40, Mosin   104 / 229   jedna rána do trupu zabíjí, do nohou ne
+    M14           52 / 114   dvě rány
+    SKS           50 / 110   dvě rány
+    M60           38 / 76    Type 56 (AK)  36 / 79
+    RPD           34 / 68    M16A1         30 / 72
+    M3A1          28 / 56    K-50M         23 / 46
+    M1911         36 / 72    TT-33         30 / 60
+- Dálka: samopalům slábne rána od 35 m, pistolím od 22 m (až na
+  55 %). Útočné pušky a kulomety mají nad 120 m 80 %. Odstřelovačky,
+  M14 a SKS neslábnou.
+Připojení přes síť
+- Prohlížeč si modely a textury pamatuje – stahují se od hostitele
+  jen poprvé (a po nové verzi jen to, co se změnilo).
+- Stahuje se asi o 40 % míň dat (menší textury ve formátu WebP,
+  zabalený přenos).
+- V lobby je u každého hráče vidět, kolik má načteno (NAČÍTÁ 40 % /
+  PŘIPRAVEN). Hostitel dá Start, až jsou všichni připravení.
+- Kdo má u sebe celou hru i Node.js a připojí se spouštěčem
+  DELTA67.bat (volba 2 nebo 3), načítá modely z vlastního disku a
+  po síti jde jen samotná hra. Musí mít stejnou verzi jako hostitel.
+- V chatu i v lobby se píše, kdo se připojil, odešel nebo přešel na
+  druhou stranu.
+- V úvodním menu se hned vidíš v seznamu ve straně a profesi, kterou
+  máš vybranou.
+Nastavení (tlačítko v menu, v lobby i v pauze)
+- Rozlišení vykreslování 50–200 %, dynamické rozlišení (při poklesu
+  pod 45 FPS samo ubere, pak zase vrací), stíny, hustota porostu,
+  mlha, záře, sluneční paprsky, vyhlazování hran, zorné pole,
+  ukazatel FPS, citlivost myši zvlášť pro míření, hlasitost.
+- Stíny, porost a mlha se mění až po novém načtení hry.
+Zvuky
+- Kroky, šustění listí, brodění a šplouchnutí jsou skutečné nahrávky
+  (CC0) místo syntetických zvuků. Zadýchání po vyčerpání výdrže taky.
+- Výstřely nových zbraní používají nahrávky zbraní na stejný náboj
+  (K-50M přímo nahrávku PPŠ, SKS nahrávku SKS).
+Opravy
+- Po smrti v puškohledu už nezůstává překryv optiky.
+- Jmenovky nad hlavou jsou vidět jen u spoluhráčů (po přechodu na
+  druhou stranu se dřív ukazovaly u nepřátel).
+
+OVLÁDÁNÍ – PŘEHLED
+  WASD pohyb · Shift sprint (ubírá výdrž) · C podřep · Z leh · mezerník skok
+  Q / E výklon vlevo / vpravo (drž)
+  levé tl. střelba · pravé tl. míření / puškohled (Shift = zadržet dech)
+  R přebít · 1 / 2 / kolečko zbraně · G granát (drž a pusť) · B režim střelby
+  F použít (tunel) / ošetřit (medik) / dát munici (kulometčík)
+  W u žebříku nahoru, S dolů · Tab tabulka · M mapa · T chat

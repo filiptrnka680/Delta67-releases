@@ -1,0 +1,52 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#888}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import { buildGun3, loadViewmodel } from './weapons.js';
+import { attachSoldier } from './soldiers.js';
+const P = new URLSearchParams(location.search); if(P.get('rnd')) Math.random = ()=>+P.get('rnd'); const team = P.get('t') || 'us', wid = P.get('w') || (team==='us' ? 'm16' : 'ak47');
+const r = new THREE.WebGLRenderer({ antialias:true }); r.setSize(innerWidth, innerHeight); document.body.appendChild(r.domElement);
+r.toneMapping = THREE.ACESFilmicToneMapping; r.shadowMap.enabled = true;
+const sc = new THREE.Scene(); sc.background = new THREE.Color(P.get('bg') ? '#'+P.get('bg') : '#8c9296');
+sc.add(new THREE.HemisphereLight('#cfd8dc','#4a4030',1.4)); const d = new THREE.DirectionalLight('#ffe2b4', 3); d.position.set(3,5,4); d.castShadow = true; d.shadow.camera.left=-8; d.shadow.camera.right=8; d.shadow.camera.top=5; d.shadow.camera.bottom=-5; d.shadow.mapSize.set(2048,2048); sc.add(d);
+const gr = new THREE.Mesh(new THREE.PlaneGeometry(40,40).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({color:'#6a6048'})); gr.receiveShadow = true; if(!P.get('nog')) sc.add(gr);      // &nog=1&bg=1c1f19: portrét bez země na tmavém pozadí (obrázky ui/look_*.jpg, ui/team_*.jpg)
+const cam = new THREE.PerspectiveCamera(32, innerWidth/innerHeight, 0.1, 100);
+const view = P.get('v') || 'front';
+if(view==='carry'){ cam.position.set(2.6,1.5,4.6); cam.lookAt(0,1.0,0); } else if(view==='carryside'){ cam.position.set(6.2,1.3,0); cam.lookAt(0,1.0,0); } else if(view==='carryback'){ cam.position.set(-2.2,1.6,-4.6); cam.lookAt(0,1.0,0); } else if(view==='front'){ cam.position.set(0,1.5,8.2); cam.lookAt(0,0.95,0); } else if(view==='side'){ cam.position.set(9,1.4,0.0); cam.lookAt(0,0.95,0); } else if(view==='hands'){ cam.position.set(0.55,1.35,1.05); cam.lookAt(0,1.08,0.1); } else if(view==='hands2'){ cam.position.set(-0.75,1.3,0.75); cam.lookAt(0,1.08,0.1); } else { cam.position.set(1.2,1.6,2.6); cam.lookAt(0,1.2,0); }
+if(P.get('cam')){ const c = P.get('cam').split(',').map(Number); cam.position.set(c[0],c[1],c[2]); cam.lookAt(c[3]??0,c[4]??1.1,c[5]??0); }
+const V=(x,z)=>({moving:true, lv:[x,z]});
+const XS = P.get('st') ? JSON.parse(P.get('st')) : null;      // &st={...}: stav navíc pro všechny postavy; &sts=[{...},{...}]: vlastní sada stavů
+const states0 = P.get('sts') ? JSON.parse(P.get('sts')) : view.startsWith('carry') ? [{variant:0,...V(0,-4.3)},{variant:2,...V(0,-4.3)},{variant:1,...V(0,-6.6),sprint:true},{variant:1,...V(0,-1.5)}] : view==='close' || view.startsWith('hands') ? [{moving:false, variant:Number(P.get('var')||0)}] : P.get('set')==='act' ? [{act:['rel',0.14]},{act:['rel',0.26]},{act:['rel',0.4]},{act:['rel',0.6]},{act:['thr',0.2]},{act:['thr',0.4]},{act:['thr',0.56]},{act:['thr',0.8]},{crouch:true, act:['rel',0.4]}]
+  : P.get('set')==='head' ? [{variant:0,crouch:true,...V(0,-2),pitch:-0.5},{variant:0,pitch:0.6},{variant:0,crouch:true,pitch:-0.7},{variant:0,...V(0,-4.3),pitch:-0.5},{variant:0,crouch:true,...V(2,0),pitch:0.4},{variant:0,...V(0,-6.6),sprint:true,pitch:-0.3},{variant:0,crouch:true,...V(0,2),pitch:-0.9},{variant:1,crouch:true,...V(0,-2),pitch:-0.9}].map(o=>({...o, variant:Number(P.get('var')||0)}))
+  : P.get('set')==='prone' ? [{variant:0,prone:true,moving:false},{variant:1,prone:true,...V(0,-0.9)},{variant:2,prone:true,moving:false},{variant:0,prone:true,...V(0,-0.9)}]
+  : P.get('set')==='climb' ? [{variant:0,ladder:true,vy:1.1,moving:false},{variant:1,ladder:true,vy:0.9,moving:false},{variant:2,ladder:true,vy:0.6,moving:false},{variant:0,ladder:true,vy:0.75,moving:false}]
+  : P.get('set')==='var' ? [{variant:0},{variant:1},{variant:2},{variant:0,...V(0,-4.3)},{variant:1,...V(0,-4.3)},{variant:2,...V(0,-4.3)},{variant:1,crouch:true}]
+  : [ {moving:false}, V(0,-4.3), {...V(0,-6.6), sprint:true}, {...V(0,-4.3), firing:true}, V(4,0), V(0,4.3), V(0,1.6), {crouch:true}, {crouch:true, ...V(-2,0)}, {alive:false} ];
+const states = states0.map(o=>{ const x = { ...o, ...(XS || {}) }; if(x.mv){ Object.assign(x, V(x.mv[0], x.mv[1])); } return x; });
+if(states.some(o=>o.swim)){ const wp = new THREE.Mesh(new THREE.PlaneGeometry(40,40).rotateX(-Math.PI/2), new THREE.MeshBasicMaterial({color:'#2f6f8a', transparent:true, opacity:0.45, depthWrite:false})); wp.position.y = Number(P.get('wy') || 1.25); sc.add(wp); gr.position.y = -1.2;
+  const ln = new THREE.Mesh(new THREE.BoxGeometry(view==='side' ? 0.02 : 40, 0.014, view==='side' ? 40 : 0.02), new THREE.MeshBasicMaterial({color:'#e8f6ff'})); ln.position.set(view==='side' ? 0.7 : 0, wp.position.y, view==='side' ? 0 : 0.7); sc.add(ln); }
+const GAP = Number(P.get('gap') || 1.15);      // rozestup postav
+const men = []; window.__men = men; window.__ts = { THREE, sc, r, cam };      /* pro ladicí snímky (kostra) */
+const info = await loadViewmodel(wid).then(x=>x.info);
+states.forEach((st,i)=>{
+  const root = new THREE.Group(); const body = new THREE.Group(); root.add(body);
+  const gun = buildGun3(wid); loadViewmodel(wid).then(x=>{ gun.clear(); gun.add(x.gunOnly.clone()); }); root.add(gun);
+  root.userData = { body, gun };
+  if(view==='side' || view==='carryside'){ root.position.set(0,0,(i-(states.length-1)/2)*GAP); root.rotation.y = 0; } else { root.position.set((i-(states.length-1)/2)*GAP,0,0); root.rotation.y = view==='close' || view.startsWith('hands') ? Math.PI-0.6 : Math.PI; }
+  sc.add(root); attachSoldier(root, team, st.vs || P.get('vs') || st.variant||0, wid);      /* &vs=holy_us: zkušební voják s výstrojí (SOLDIER_TEST); &off=helma_us,opasek_us nebo st.off: sundané kusy */
+  if(st.lv){ root.updateMatrixWorld(true); st.vel = new THREE.Vector3(st.lv[0],0,st.lv[1]).applyQuaternion(root.quaternion); }
+  men.push({ root, st: Object.assign({ moving:false, crouch:false, sprint:false, pitch:0, alive:true, swim:false, info }, st) });
+});
+let t = 0; const T = Number(P.get('time') || 2.2);
+function step(){
+  let ready = men.every(m=>m.root.userData.rig);
+  if(ready){ for(const m of men){ const off = m.st.off || (P.get('off') ? P.get('off').split(',') : []); for(const id of off) m.root.userData.rig.setGear(id, false); for(const id of m.st.on || []) m.root.userData.rig.setGear(id, true); }
+    if(men.some(m=>Object.values(m.root.userData.rig.gear).some(g=>(g.on || g.done === false) && !g.done))){ setTimeout(step, 200); return; }
+    const dt = 1/30; while(t < T){ for(const m of men){ if(m.st.ladder){ m.root.position.y += (m.st.vy||0)*dt; m.root.updateMatrixWorld(true); } m.root.userData.rig.update(dt, m.st); } t += dt; }
+    for(const m of men){ for(let k=0;k<(m.st.more||0);k+=dt) m.root.userData.rig.update(dt, m.st); }      // more: čas navíc pro jednu postavu (fáze pohybu vedle sebe)
+    for(const m of men){ const a = m.st.act; if(!a) continue; const rig = m.root.userData.rig, dur = a[0]==='rel' ? 2.4 : 0.8; if(a[0]==='rel') rig.reload(dur); else rig.throwNade(); for(let k=0;k<a[1]*dur;k+=dt) rig.update(dt, m.st); }
+    r.render(sc, cam); window.done = true; return; }
+  setTimeout(step, 200);
+}
+step();
+</script></body></html>

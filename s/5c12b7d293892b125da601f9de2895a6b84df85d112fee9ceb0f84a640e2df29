@@ -1,0 +1,148 @@
+// Delta 67 – terén v3: 5 povrchů (tráva, listí, laterit, bahno, skála), normálové mapy, výškové prolínání
+import * as THREE from 'three';
+import { T, N } from './tex.js';
+import { GRID_N, GRID_STEP, MAP_HALF, WATER_Y } from './map.js';
+
+const sm = (a, b, x)=>{ const t = Math.min(1, Math.max(0, (x-a)/(b-a))); return t*t*(3-2*t); };
+
+export function upgradeTerrain(mesh, map){
+  const geo = mesh.geometry, n = GRID_N;
+  const pos = geo.attributes.position, nrm = geo.attributes.normal;
+  const splat = new Float32Array(n*n*4), tint = new Float32Array(n*n*3);
+  const fb = map.firebase;
+  for(let k=0;k<n*n;k++){
+    const x = pos.getX(k), h = pos.getY(k), z = pos.getZ(k), ny = nrm.getY(k);
+    // listí v džungli
+    let litter = map.jungle(x,z) * 0.95;
+    // vyšlapaná hlína: vesnice, cesty, základna
+    let dirt = 0;
+    for(const v of map.villages){ const d = Math.hypot(x-v.x, z-v.z); if(d < v.r) dirt = Math.max(dirt, 0.35 + 0.65*(1-d/v.r)); }
+    { const d = Math.hypot(x-fb.x, z-fb.z); dirt = Math.max(dirt, sm(fb.r+5, fb.r-4, d)); }
+    dirt = Math.max(dirt, sm(2.8, 0.9, map.pathDist(x,z)));
+    // bahno: břeh, dno, rýžová pole
+    let mud = 0;
+    const rb = Math.abs(x - map.riverX(z)) - map.riverHW(z);
+    mud = Math.max(mud, sm(5, 0.5, rb));
+    if(h < WATER_Y - 0.1) mud = 1;
+    for(const p of map.paddies){ const dx = Math.max(p.x1-x, x-p.x2, 0), dz = Math.max(p.z1-z, z-p.z2, 0), d = Math.hypot(dx, dz) + (Math.sin(x*1.7+z*0.6) + Math.sin(z*2.3-x*0.9))*0.55; mud = Math.max(mud, 0.9*sm(4.2, 0.4, d)); }      // v53: bahno kolem pole přechází do trávy plynule a nerovně (dřív ostrá rovná hrana)
+    // skála na strmých svazích
+    const rock = sm(0.86, 0.72, ny);
+    // vyšší priorita přepisuje nižší
+    dirt *= (1 - mud*0.9); litter *= (1 - Math.max(dirt, mud));
+    const sum = litter + dirt + mud + rock;
+    const sc = sum > 1 ? 1/sum : 1;
+    splat[k*4] = litter*sc; splat[k*4+1] = dirt*sc; splat[k*4+2] = mud*sc; splat[k*4+3] = rock*sc;
+    // jemné barevné kolísání + stín korun v džungli
+    const v = 0.9 + 0.18*Math.sin(x*0.071 + Math.sin(z*0.05)*2) * Math.sin(z*0.063 - x*0.021);
+    const shade = 1 - map.jungle(x,z)*0.22;
+    tint[k*3] = v*shade*1.0; tint[k*3+1] = v*shade*1.0; tint[k*3+2] = v*shade*0.96;
+  }
+  geo.setAttribute('splat', new THREE.BufferAttribute(splat, 4));
+  geo.setAttribute('color', new THREE.BufferAttribute(tint, 3));
+
+  const U = {
+    tGrassC:{ value:T('grass_c.jpg') },  tGrassN:{ value:N('grass_n.jpg') },
+    tLitC:{ value:T('litter_c.jpg') },   tLitN:{ value:N('litter_n.jpg') },
+    tDirtC:{ value:T('dirt_c.jpg') },    tDirtN:{ value:N('dirt_n.jpg') },
+    tMudC:{ value:T('mud_c.jpg') },      tMudN:{ value:N('mud_n.jpg') },
+    tRockC:{ value:T('rock_c.jpg') },    tRockN:{ value:N('rock_n.jpg') },
+    // vzdálené stíny korun (mimo dosah stínové mapy) + vlhkost po dešti (počasí)
+    tCanopy:{ value:null }, uCanopyOn:{ value:0 }, uShC:{ value:new THREE.Vector2() }, uShR:{ value:40 }, uWet:{ value:0 },
+    uWells:{ value:[0, 1, 2, 3].map(i=>{ const w = (map.wells || [])[i]; return w ? new THREE.Vector3(w.x, w.z, w.ri + 0.1) : new THREE.Vector3(0, 0, -1); }) },      // v59 díry v terénu pro šachty studní
+  };
+  mesh.userData.U = U;
+  const mat = new THREE.MeshStandardMaterial({ vertexColors:true, roughness:0.92, metalness:0 });
+  mat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, U);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute vec4 splat; varying vec4 vSplat; varying vec3 vTW; varying vec3 vTN;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vSplat = splat; vTW = (modelMatrix * vec4(position,1.0)).xyz; vTN = normalize(mat3(modelMatrix) * normal);`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D tGrassC, tGrassN, tLitC, tLitN, tDirtC, tDirtN, tMudC, tMudN, tRockC, tRockN, tCanopy;
+        uniform float uCanopyOn, uShR, uWet; uniform vec2 uShC; uniform vec3 uWells[4];
+        varying vec4 vSplat; varying vec3 vTW; varying vec3 vTN;
+        float lum3(vec3 c){ return dot(c, vec3(0.299,0.587,0.114)); }`)
+      .replace('#include <map_fragment>', `
+        vec2 wp = vTW.xz;
+        for(int wi = 0; wi < 4; wi++){ if(distance(wp, uWells[wi].xy) < uWells[wi].z) discard; }
+        vec3 Nw = normalize(vTN);
+        float steep = clamp((0.86 - Nw.y)*3.0, 0.0, 1.0);
+        vec2 uvG = wp/4.0, uvL = wp/3.4 + 0.37, uvD = wp/5.0, uvM = wp/4.6;
+        vec2 uvR = mix(wp, vec2(vTW.x + vTW.z, vTW.y*1.4), steep) / 7.0;
+        vec3 cG = texture2D(tGrassC, uvG).rgb, cL = texture2D(tLitC, uvL).rgb, cD = texture2D(tDirtC, uvD).rgb, cM = texture2D(tMudC, uvM).rgb, cR = texture2D(tRockC, uvR).rgb;
+        // makro variace proti opakování dlaždic
+        float mac = texture2D(tGrassC, wp/71.0 + 0.13).g * 1.6 + texture2D(tLitC, wp/53.0).r * 0.9;
+        mac = clamp(mac, 0.0, 1.6);
+        cG *= 0.72 + mac*0.32; cL *= 0.8 + mac*0.2; cD *= 0.86 + mac*0.14;
+        cG = mix(cG, cG*vec3(1.12,1.0,0.7), clamp(texture2D(tDirtC, wp/97.0).r*1.4-0.6, 0.0, 1.0));   // vyschlá tráva
+        // výškové prolínání
+        float wG = max(0.0, 1.0 - vSplat.x - vSplat.y - vSplat.z - vSplat.w);
+        vec4 ws = vSplat;
+        vec4 hh = vec4(lum3(cL), lum3(cD), lum3(cM), lum3(cR));
+        float hG = lum3(cG);
+        wG *= (hG*1.6 + 0.35); ws *= (hh*1.6 + 0.35);
+        float mx = max(wG, max(max(ws.x, ws.y), max(ws.z, ws.w)));
+        const float BL = 0.18;
+        wG = max(wG - mx + BL, 0.0); ws = max(ws - vec4(mx) + BL, vec4(0.0));
+        float wsum = wG + ws.x + ws.y + ws.z + ws.w + 1e-4;
+        wG /= wsum; ws /= wsum;
+        vec3 albedo = cG*wG + cL*ws.x + cD*ws.y + cM*ws.z + cR*ws.w;
+        // vlhkost (bahno, u vody)
+        float wet = ws.z * (0.6 + 0.4*(1.0 - smoothstep(0.1, 0.22, lum3(cM)))) + (1.0 - smoothstep(0.0, 0.6, vTW.y)) * 0.5;
+        // déšť: všechno navlhne, v prohlubních a na blátě louže (lesk)
+        float puddle = uWet * smoothstep(0.55, 0.75, texture2D(tDirtC, wp/23.0).r*0.6 + ws.z*0.5 + ws.y*0.3) * (1.0 - steep);
+        wet = clamp(max(wet, uWet*0.75) + puddle, 0.0, 1.0);
+        albedo *= 1.0 - wet*0.25;
+        diffuseColor.rgb *= albedo;
+        vec3 tnG = texture2D(tGrassN, uvG).xyz*2.0-1.0, tnL = texture2D(tLitN, uvL).xyz*2.0-1.0, tnD = texture2D(tDirtN, uvD).xyz*2.0-1.0, tnM = texture2D(tMudN, uvM).xyz*2.0-1.0, tnR = texture2D(tRockN, uvR).xyz*2.0-1.0;
+        vec3 tnb = tnG*wG + tnL*ws.x + tnD*ws.y + tnM*ws.z + tnR*ws.w;
+        tnb.xy *= 1.1 * (1.0 - wet*0.5);
+        tnb = normalize(tnb);
+      `)
+      .replace('#include <roughnessmap_fragment>', `float roughnessFactor = mix(0.94, 0.32, wet); roughnessFactor = mix(roughnessFactor, 0.06, puddle);`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        if(uCanopyOn > 0.5){      // stín korun: blízko řeší stínová mapa, dál maska z korun stromů
+          float far = smoothstep(uShR*0.72, uShR*0.98, distance(vTW.xz, uShC));
+          float cs = texture2D(tCanopy, (vTW.xz + ${MAP_HALF.toFixed(1)})/${(2*MAP_HALF).toFixed(1)}).r;
+          float k = mix(1.0, cs, far);
+          reflectedLight.directDiffuse *= k; reflectedLight.directSpecular *= k;
+        }`)
+      .replace('#include <normal_fragment_maps>', `{
+        vec3 Tt = normalize(vec3(1.0,0.0,0.0) - Nw*Nw.x); vec3 Bt = cross(Tt, Nw);
+        vec3 nW = normalize(Tt*tnb.x + Bt*tnb.y + Nw*tnb.z);
+        normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
+      }`);
+  };
+  mesh.material.dispose();
+  mesh.material = mat;
+  return mesh;
+}
+
+// Normálové mapy a nové textury pro stavby (podle barevné textury materiálu)
+export function upgradeStructures(root, TEX){
+  const swap = new Map();
+  const def = (old, c, n, rep = 1, ns = 1)=>{ if(old) swap.set(old, { c, n, ns }); };
+  def(TEX.thatch, 'thatch_c.jpg', 'thatch_n.jpg', 1, 1.2);
+  def(TEX.bamboo, 'bamboo_c.jpg', 'bamboo_n.jpg', 1, 1.0);
+  def(TEX.wood, 'planks_c.jpg', 'planks_n.jpg', 1, 0.8);
+  def(TEX.sandbag, 'sandbag_c.jpg', 'sandbag_n.jpg', 1, 1.4);
+  def(TEX.mud, 'mud_c.jpg', 'mud_n.jpg', 1, 1.0);
+  def(TEX.canvas, 'canvas_c.jpg', 'canvas_n.jpg', 1, 0.8);
+  const done = new Set();
+  root.traverse(o=>{
+    if(!o.isMesh) return;
+    for(const m of (Array.isArray(o.material) ? o.material : [o.material])){
+      if(!m || done.has(m) || !m.map) continue;
+      const s = swap.get(m.map); if(!s) continue;
+      done.add(m);
+      const rep = m.map.repeat.x;
+      m.map = T(s.c, { repeat:rep });
+      m.normalMap = N(s.n, { repeat:rep });
+      m.normalScale = new THREE.Vector2(s.ns, s.ns);
+      m.needsUpdate = true;
+    }
+  });
+}

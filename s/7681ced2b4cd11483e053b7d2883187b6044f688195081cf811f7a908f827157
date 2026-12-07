@@ -1,0 +1,49 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#888;overflow:hidden}#l{position:fixed;left:16px;top:12px;font:600 22px sans-serif;color:#fff;text-shadow:0 1px 3px #000}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body><div id="l"></div>
+<script type="module">
+import * as THREE from 'three';
+import { buildGun3, loadViewmodel } from './weapons.js';
+import { attachSoldier } from './soldiers.js';
+const P = new URLSearchParams(location.search); const team = P.get('t') || 'us', wid = team==='us' ? 'm16' : 'ak47';
+const r = new THREE.WebGLRenderer({ antialias:true }); r.setSize(innerWidth, innerHeight); document.body.appendChild(r.domElement);
+r.toneMapping = THREE.ACESFilmicToneMapping; r.shadowMap.enabled = true;
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#8c9296');
+sc.add(new THREE.HemisphereLight('#cfd8dc','#4a4030',1.4)); const d = new THREE.DirectionalLight('#ffe2b4', 3); d.position.set(3,5,4); d.castShadow = true; d.shadow.mapSize.set(1024,1024); sc.add(d);
+const gr = new THREE.Mesh(new THREE.PlaneGeometry(40,40).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({color:'#6a6048'})); gr.receiveShadow = true; sc.add(gr);
+const cam = new THREE.PerspectiveCamera(30, innerWidth/innerHeight, 0.1, 100);
+const info = await loadViewmodel(wid).then(x=>x.info);
+const men = [];
+for(const [x, yaw] of [[-1.25, Math.PI-0.75], [1.35, Math.PI/2+0.1]]){        // tříčtvrteční pohled zepředu + z boku
+  const root = new THREE.Group(); const body = new THREE.Group(); root.add(body);
+  const gun = buildGun3(wid); loadViewmodel(wid).then(v=>{ gun.clear(); gun.add(v.gunOnly.clone()); }); root.add(gun);
+  root.userData = { body, gun }; root.position.set(x,0,0); root.rotation.y = yaw; root.userData.yaw0 = yaw;
+  sc.add(root); attachSoldier(root, team, Number(P.get('var')||0));
+  men.push(root);
+}
+cam.position.set(0,1.25,5.6); cam.lookAt(0,0.9,0);
+// scénář: [od, do, popis, stav]
+const V=(x,z)=>({moving:true, lv:[x,z]});
+const SCRIPT = [
+ [0,2,'stojí a míří',{}], [2,3.5,'běh 3,6 m/s',V(0,-3.6)], [3.5,5,'pomalý běh 2,6 m/s',V(0,-2.6)], [5,7.5,'sprint',{...V(0,-6.6),sprint:true}], [7.5,9.5,'střelba za běhu',{...V(0,-4.3),fire:true}],
+ [9.5,11,'zastavení',{}], [11,13,'úkrok vpravo',V(4.3,0)], [13,15,'couvání',V(0,4.3)], [15,17.5,'otáčení na místě',{turn:true}],
+ [17.5,19,'přikrčení',{crouch:true}], [19,21,'v přikrčení vlevo',{crouch:true,...V(-2.1,0)}], [21,23,'v přikrčení vpřed',{crouch:true,...V(0,-2.1)}],
+ [23,24.2,'zásah',{hitAt:23.3}], [24.2,27,'smrt',{alive:false}] ];
+let t = Number(P.get('t0') || 0), lastShot = 0, hitDone = false;
+window.ready = ()=> men.every(m=>m.userData.rig);
+window.total = Number(P.get('t1') || SCRIPT[SCRIPT.length-1][1]);
+window.stepFrame = (dt)=>{
+  t += dt; const seg = SCRIPT.find(s=>t>=s[0] && t<s[1]) || SCRIPT[SCRIPT.length-1]; const s = seg[3];
+  document.getElementById('l').textContent = seg[2];
+  for(const m of men){
+    m.rotation.y = m.userData.yaw0 + (s.turn ? Math.sin((t-seg[0])/2.5*Math.PI*2)*1.3 : 0); m.updateMatrixWorld(true);
+    const st = { moving:!!s.moving, crouch:!!s.crouch, sprint:!!s.sprint, pitch:0, alive:s.alive!==false, swim:false, info, vel: new THREE.Vector3(...(s.lv?[s.lv[0],0,s.lv[1]]:[0,0,0])).applyQuaternion(m.quaternion) };
+    const rig = m.userData.rig;
+    if(s.fire && t-lastShot > 0.09) rig.shot();
+    if(s.hitAt && t>=s.hitAt && !hitDone) rig.hit();
+    rig.update(dt, st);
+  }
+  if(s.fire && t-lastShot > 0.09) lastShot = t; if(s.hitAt && t>=s.hitAt) hitDone = true;
+  r.render(sc, cam); return t;
+};
+window.loaded = true;
+</script></body></html>

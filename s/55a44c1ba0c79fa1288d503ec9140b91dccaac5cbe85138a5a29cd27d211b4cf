@@ -1,0 +1,125 @@
+{
+ "m16": [
+  "m16_1.wav",
+  "m16_2.wav"
+ ],
+ "ak47": [
+  "ak47_1.wav",
+  "ak47_2.wav",
+  "ak47_3.wav",
+  "ak47_4.wav"
+ ],
+ "rpd": [
+  "rpd_1.wav",
+  "rpd_2.wav",
+  "rpd_3.wav"
+ ],
+ "m40": [
+  "m40_1.wav",
+  "m40_2.wav"
+ ],
+ "mosin": [
+  "mosin_1.wav",
+  "mosin_2.wav",
+  "mosin_3.wav"
+ ],
+ "m1911": [
+  "m1911_1.wav",
+  "m1911_2.wav"
+ ],
+ "tt33": [
+  "tt33_1.wav",
+  "tt33_2.wav",
+  "tt33_3.wav",
+  "tt33_4.wav"
+ ],
+ "m60": [
+  "m60_1.wav",
+  "m60_2.wav"
+ ],
+ "gasp": [
+  "gasp_1.wav"
+ ],
+ "step": [
+  "step_1.wav",
+  "step_2.wav",
+  "step_3.wav",
+  "step_4.wav",
+  "step_5.wav",
+  "step_6.wav"
+ ],
+ "hard": [
+  "hard_1.wav",
+  "hard_2.wav",
+  "hard_3.wav",
+  "hard_4.wav"
+ ],
+ "leaf": [
+  "leaf_1.wav",
+  "leaf_2.wav",
+  "leaf_3.wav",
+  "leaf_4.wav",
+  "leaf_5.wav",
+  "leaf_6.wav",
+  "leaf_7.wav",
+  "leaf_8.wav"
+ ],
+ "wade": [
+  "wade_1.wav",
+  "wade_2.wav"
+ ],
+ "splash": [
+  "splash_1.wav",
+  "splash_2.wav"
+ ],
+ "rl_bolt": [
+  "rl_bolt_1.wav",
+  "rl_bolt_2.wav",
+  "rl_bolt_3.wav"
+ ],
+ "rl_boltclose": [
+  "rl_boltclose_1.wav"
+ ],
+ "rl_boltopen": [
+  "rl_boltopen_1.wav"
+ ],
+ "rl_clip": [
+  "rl_clip_1.wav",
+  "rl_clip_2.wav"
+ ],
+ "rl_cover": [
+  "rl_cover_1.wav",
+  "rl_cover_2.wav",
+  "rl_cover_3.wav"
+ ],
+ "rl_magin": [
+  "rl_magin_1.wav",
+  "rl_magin_2.wav"
+ ],
+ "rl_magout": [
+  "rl_magout_1.wav",
+  "rl_magout_2.wav"
+ ],
+ "rl_pmagin": [
+  "rl_pmagin_1.wav"
+ ],
+ "rl_pmagout": [
+  "rl_pmagout_1.wav"
+ ],
+ "rl_pslide": [
+  "rl_pslide_1.wav"
+ ],
+ "rl_round": [
+  "rl_round_1.wav"
+ ],
+ "explosion": [
+  "explosion_1.wav",
+  "explosion_2.wav",
+  "explosion_3.wav",
+  "explosion_4.wav",
+  "explosion_5.wav"
+ ],
+ "boomfar": [
+  "boomfar_1.wav"
+ ]
+}

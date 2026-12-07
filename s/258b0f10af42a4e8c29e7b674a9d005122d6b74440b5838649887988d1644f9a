@@ -1,0 +1,187 @@
+<!doctype html><html lang="cs"><head><meta charset="utf-8"><title>Delta 67 – úchop zbraně</title>
+<style>
+html,body{margin:0;height:100%;background:#556070;color:#e8e6dc;font:13px/1.35 system-ui,Segoe UI,sans-serif;overflow:hidden}
+#p{position:fixed;right:0;top:0;bottom:0;width:340px;background:#1d211bf2;overflow-y:auto;padding:10px 12px;box-sizing:border-box}
+#p h3{margin:12px 0 4px;font-size:13px;color:#c9d18a;border-bottom:1px solid #454b38;padding-bottom:2px}
+#p label{display:grid;grid-template-columns:104px 1fr 44px;gap:6px;align-items:center;margin:1px 0}
+#p input[type=range]{width:100%;margin:0}
+#p .v{text-align:right;font-variant-numeric:tabular-nums;color:#bbb}
+button,select{background:#3a4130;color:#e8e6dc;border:1px solid #5d6648;border-radius:4px;padding:4px 8px;font:inherit;cursor:pointer}
+button.on{background:#7a8a3a;border-color:#b9c96a;color:#fff}
+.row{display:flex;gap:5px;flex-wrap:wrap;margin:4px 0}
+#msg{color:#ffd27a;min-height:18px;margin:4px 0}
+#tip{position:fixed;left:10px;bottom:8px;background:#1d211bcc;padding:5px 9px;border-radius:4px;max-width:calc(100% - 380px)}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<div id="p">
+  <b>Úchop zbraně</b> – co nastavíš, platí jen pro vybranou zbraň a ruku.
+  <div class="row"><select id="w"></select><select id="stav"></select></div>
+  <div class="row"><button id="hR">Pravá ruka</button><button id="hL">Levá ruka</button><button id="hG">Zbraň</button><button id="cB">Celá postava</button></div>
+  <div class="row"><label style="display:flex;gap:6px;grid-template-columns:none"><input type="checkbox" id="stop"> zastavit pohyb postavy</label></div>
+  <div class="row"><label style="display:flex;gap:6px;grid-template-columns:none"><input type="checkbox" id="kl"> ukázat klouby a tahat je myší</label></div>
+  <label><span>pohled nahoru / dolů</span><input type="range" id="pitch" min="-0.9" max="0.9" step="0.02" value="0"><span class="v" id="pitchV">0</span></label>
+  <div class="row"><button id="aRel">Přebít</button><button id="aThr">Hodit granát</button></div>
+  <div id="tab" style="color:#aaa"></div>
+  <div id="sl"></div>
+  <h3>Uložení</h3>
+  <div class="row"><button id="save">Uložit</button><button id="reset">Vrátit tuhle ruku na výchozí</button><button id="copy">Zkopírovat hodnoty</button></div>
+  <div id="msg"></div>
+</div>
+<div id="tip">Myš: tažení = otáčení · kolečko = přiblížení · pravé tlačítko (nebo Shift) = posun. Se zapnutými klouby: tažení za bod = ohnutí prstu / posun ruky / posun zbraně. Uložit jde jen na počítači, kde běží server.</div>
+<script type="module">
+/* Editor úchopu (8. 12. 2026): ruční doladění ruky a prstů na každé zbrani – tak, jak to dělají jiné hry (póza prstů ručně pro každou zbraň).
+   Hodnoty jsou přepisy tabulky FGRIP ze soldiers.js a ukládají se do public/anim/uchop.json přes /dev/save?kind=anim&name=uchop. */
+import * as THREE from 'three';
+import { buildGun3, loadViewmodel } from './weapons.js';
+import { attachSoldier } from './soldiers.js';
+const Q = new URLSearchParams(location.search), $ = id => document.getElementById(id);
+const WIDS = ['m16', 'm14', 'm60', 'm79', 'm3a1', 'm40', 'm1911', 'ak47', 'sks', 'rpd', 'k50m', 'mosin', 'b40', 'tt33'], wid = WIDS.includes(Q.get('w')) ? Q.get('w') : 'm16';
+const STAVY = { stoj: { moving: false }, 'míření ve stoje': { moving: false, firing: true }, chůze: { moving: true, lv: [0, -4.3] }, 'míření v chůzi': { moving: true, lv: [0, -4.3], firing: true }, 'chůze do strany': { moving: true, lv: [4, 0] }, 'chůze dozadu': { moving: true, lv: [0, 4.3] }, běh: { moving: true, lv: [0, -6.6], sprint: true },
+  dřep: { crouch: true }, 'míření v dřepu': { crouch: true, firing: true }, 'chůze v dřepu': { crouch: true, moving: true, lv: [0, -2] }, leh: { prone: true, moving: false }, 'plížení': { prone: true, moving: true, lv: [0, -0.9] } }, stav = STAVY[Q.get('s')] ? Q.get('s') : 'stoj';
+for(const w of WIDS) $('w').add(new Option(w, w, false, w === wid)); for(const s in STAVY) $('stav').add(new Option(s, s, false, s === stav));
+const go = ()=>{ location.search = '?w=' + $('w').value + '&s=' + encodeURIComponent($('stav').value) + '&h=' + hand; }; $('w').onchange = go; $('stav').onchange = go;
+let hand = ['L', 'G'].includes(Q.get('h')) ? Q.get('h') : 'R';      /* R / L = ruka, G = poloha zbraně */
+
+const r = new THREE.WebGLRenderer({ antialias: true }); r.toneMapping = THREE.ACESFilmicToneMapping; r.shadowMap.enabled = true; document.body.prepend(r.domElement);
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#556070');
+sc.add(new THREE.HemisphereLight('#cfd8dc', '#4a4030', 1.4)); const sun = new THREE.DirectionalLight('#ffe2b4', 3); sun.position.set(3, 5, 4); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sc.add(sun);
+const gr = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: '#6a6048' })); gr.receiveShadow = true; sc.add(gr);
+const cam = new THREE.PerspectiveCamera(30, 1, 0.02, 100);
+const size = ()=>{ const w = innerWidth - 340, h = innerHeight; r.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); }; size(); addEventListener('resize', size);
+
+/* kamera kolem bodu: úhly + vzdálenost */
+const tg = new THREE.Vector3(0, 1.1, 0); let az = 0.6, el = 0.25, dist = 3.2;
+const camSet = ()=>{ cam.position.set(tg.x + dist * Math.cos(el) * Math.sin(az), tg.y + dist * Math.sin(el), tg.z + dist * Math.cos(el) * Math.cos(az)); cam.lookAt(tg); };
+const cv = r.domElement; let drag = null; cv.oncontextmenu = e => e.preventDefault();
+cv.onpointerdown = e => { try { cv.setPointerCapture(e.pointerId); } catch(err){} if(e.button === 0 && !e.shiftKey && grab(e)) return; drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; };
+cv.onpointerup = ()=>{ drag = null; if(dragH){ dragH = null; build(); } };
+cv.onpointermove = e => { if(dragH){ aim(e); return; } if(!drag){ hover(e); return; } const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if(drag.pan){ const k = dist * 0.0012, rt = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1); tg.addScaledVector(rt, -dx * k).addScaledVector(up, dy * k); }
+  else { az -= dx * 0.008; el = Math.max(-1.5, Math.min(1.5, el + dy * 0.008)); } };
+cv.onwheel = e => { e.preventDefault(); dist = Math.max(0.15, Math.min(8, dist * Math.exp(e.deltaY * 0.0012))); };
+
+/* voják */
+const info = await loadViewmodel(wid).then(x => x.info);
+const root = new THREE.Group(), body = new THREE.Group(); root.add(body); const gun = buildGun3(wid); loadViewmodel(wid).then(x => { gun.clear(); gun.add(x.gunOnly.clone()); }); root.add(gun);
+root.userData = { body, gun }; root.rotation.y = Math.PI; sc.add(root); attachSoldier(root, 'us', Q.get('vs') || 'prsty_us', wid);
+const st = Object.assign({ moving: false, crouch: false, sprint: false, pitch: 0, alive: true, swim: false, info }, STAVY[stav]);
+if(st.lv){ root.updateMatrixWorld(true); st.vel = new THREE.Vector3(st.lv[0], 0, st.lv[1]).applyQuaternion(root.quaternion); }
+let rig = null;
+const G = ()=> globalThis.__GRIPW, F = ()=> globalThis.__FGRIP, tn = ()=> (rig && rig._ftn && rig._ftn[hand]) || hand;
+const cur = ()=> Object.assign({}, F()[tn()], (G()[wid] || {})[tn()]);
+const put = (key, i, val)=>{ const o = (G()[wid] || (G()[wid] = {})), t = o[tn()] || (o[tn()] = {}), base = F()[tn()];
+  if(i == null) t[key] = val; else { if(!Array.isArray(t[key])) t[key] = (Array.isArray(base[key]) ? base[key] : key === 'Thumb' ? [0, 0, 0, 0, 0] : [0, 0, 0]).slice(); t[key][i] = val; }
+  if(rig){ rig._fgr = null; rig._fgs = null; rig._fgc = {}; } };
+
+/* posuvníky: [nadpis, [[popis, klíč, index | null, od, do, krok, násobek pro zobrazení]]] */
+const FING = [['Ukazovák', 'Index'], ['Prostředník', 'Middle'], ['Prsteník', 'Ring'], ['Malíček', 'Pinky']];
+const SPEC = [
+  ['Kde ruka na zbrani drží (mm)', [['do strany', 'c', 0, -0.04, 0.04, 0.001, 1000], ['výš / níž', 'c', 1, -0.06, 0.06, 0.001, 1000], ['dopředu / dozadu', 'c', 2, -0.1, 0.1, 0.001, 1000], ['dlaň od zbraně', 'gap', null, -0.012, 0.02, 0.0005, 1000]]],
+  ['Natočení ruky (°)', [['kolem úchopu', 'wrap', null, -70, 70, 1, 1], ['náklon', 'tilt', null, -50, 50, 1, 1], ['pootočení v dlani', 'roll', null, -50, 50, 1, 1]]],
+  ['Roztažení prstů (°)', FING.map(([n, k], i) => [n, 'spread', i, -35, 35, 1, 1])],
+  ...FING.map(([n, k]) => [n + ' – ohnutí (°)', [['u dlaně', k, 0, -15, 110, 1, 1], ['prostřední kloub', k, 1, -15, 115, 1, 1], ['špička', k, 2, -15, 90, 1, 1]]]),
+  ['Palec', [['k ukazováku', 'thumbDir', 0, -1, 1, 0.02, 100], ['dopředu', 'thumbDir', 1, -1, 1, 0.02, 100], ['k zbrani', 'thumbDir', 2, -1, 1, 0.02, 100], ['ohnutí 1 (°)', 'Thumb', 3, -30, 80, 1, 1], ['ohnutí špičky (°)', 'Thumb', 4, -30, 80, 1, 1]]] ];
+/* poloha zbraně vůči tělu: zvlášť při nesení a při míření; mezi nimi se plynule přechází */
+const GSPEC = [['gunCarry', 'Zbraň při nesení (stoj, chůze, běh)'], ['gunAim', 'Zbraň při míření a střelbě']].flatMap(([k, t]) => [
+  [t + ' – posun (cm)', [['vpravo / vlevo', k, 'p', 0, -0.25, 0.25, 0.002, 100], ['nahoru / dolů', k, 'p', 1, -0.25, 0.25, 0.002, 100], ['dozadu / dopředu', k, 'p', 2, -0.3, 0.3, 0.002, 100]]],
+  [t + ' – natočení (°)', [['hlaveň nahoru / dolů', k, 'r', 0, -60, 60, 1, 1], ['hlaveň do strany', k, 'r', 1, -60, 60, 1, 1], ['náklon na bok', k, 'r', 2, -60, 60, 1, 1]]] ]);
+function buildGun(){
+  const box = $('sl'), o = G()[wid] || {}; $('tab').textContent = 'zbraň ' + wid + ' · poloha zbraně' + (o.gunCarry || o.gunAim ? ' · upraveno' : ' · výchozí');
+  for(const [title, rows] of GSPEC){ const h = document.createElement('h3'); h.textContent = title; box.appendChild(h);
+    for(const [name, k, pr, i, a, b, step, mul] of rows){ const val = (o[k] && o[k][pr] ? o[k][pr][i] : 0) || 0;
+      const l = document.createElement('label'), s = document.createElement('span'), inp = document.createElement('input'), out = document.createElement('span'); s.textContent = name; out.className = 'v';
+      inp.type = 'range'; inp.min = a; inp.max = b; inp.step = step; inp.value = val; const show = ()=>{ out.textContent = (+inp.value * mul).toFixed(mul === 100 ? 1 : 0); }; show();
+      inp.oninput = ()=>{ const w = G()[wid] || (G()[wid] = {}), g = w[k] || (w[k] = { p: [0, 0, 0], r: [0, 0, 0] }); g[pr][i] = +inp.value; show(); if(rig){ rig._fgr = null; rig._fgc = {}; } $('tab').textContent = 'zbraň ' + wid + ' · poloha zbraně · upraveno (neuloženo)'; };
+      l.append(s, inp, out); box.appendChild(l); } }
+}
+function build(){
+  const box = $('sl'); box.innerHTML = ''; mkHandles(); $('hR').className = hand === 'R' ? 'on' : ''; $('hL').className = hand === 'L' ? 'on' : ''; $('hG').className = hand === 'G' ? 'on' : '';
+  if(hand === 'G') return buildGun();
+  const c = cur();
+  $('tab').textContent = 'zbraň ' + wid + ' · tabulka ' + tn() + ((G()[wid] || {})[tn()] ? ' · upraveno' : ' · výchozí');
+  for(const [title, rows] of SPEC){ const h = document.createElement('h3'); h.textContent = title; box.appendChild(h);
+    for(const [name, key, i, a, b, step, mul] of rows){ let val = i == null ? c[key] : (c[key] || [])[i]; if(typeof val !== 'number') val = 0;
+      const l = document.createElement('label'), s = document.createElement('span'), inp = document.createElement('input'), o = document.createElement('span'); s.textContent = name; o.className = 'v';
+      inp.type = 'range'; inp.min = a; inp.max = b; inp.step = step; inp.value = val; const show = ()=>{ o.textContent = (+inp.value * mul).toFixed(mul === 1000 ? 1 : 0); }; show();
+      inp.oninput = ()=>{ put(key, i, +inp.value); show(); $('tab').textContent = 'zbraň ' + wid + ' · tabulka ' + tn() + ' · upraveno (neuloženo)'; };
+      l.append(s, inp, o); box.appendChild(l); } }
+}
+
+/* ---- klouby: body na kostech vybrané ruky (nebo na zbrani), které jdou tahat myší. Tažení jen přepisuje stejné hodnoty jako posuvníky:
+   v každém snímku se z rozdílu „kde bod je" × „kde je myš" spočítá oprava úhlu / posunu, takže bod za myší dojede i přes všechny pojistky v rigu. */
+const hGrp = new THREE.Group(); sc.add(hGrp);
+const dotGeo = new THREE.SphereGeometry(1, 14, 10), DEG = 180 / Math.PI, clamp = (v, a, b)=> Math.max(a, Math.min(b, v));
+const lineMat = new THREE.LineBasicMaterial({ color: '#ffe36a', depthTest: false, transparent: true, opacity: 0.8 });
+let HND = [], hLine = null, dragH = null, hot = null; const ray = new THREE.Raycaster(), TIP0 = $('tip').textContent;
+const wp = b => b.getWorldPosition(new THREE.Vector3());
+const sang = (u, v, ax)=>{ const a = u.clone().addScaledVector(ax, -u.dot(ax)), b = v.clone().addScaledVector(ax, -v.dot(ax)); return a.lengthSq() < 1e-9 || b.lengthSq() < 1e-9 ? 0 : Math.atan2(ax.dot(a.clone().cross(b)), a.dot(b)); };
+const setG = (k, pr, i, val)=>{ const w = G()[wid] || (G()[wid] = {}), g = w[k] || (w[k] = { p: [0, 0, 0], r: [0, 0, 0] }); g[pr][i] = val; if(rig){ rig._fgr = null; rig._fgc = {}; } };
+function mkHandles(){
+  for(const h of HND) hGrp.remove(h.dot); HND = []; if(hLine){ hGrp.remove(hLine); hLine.geometry.dispose(); hLine = null; } hot = null;
+  if(!rig || !$('kl').checked || !rig._fg) return;
+  const B = rig.bones, add = (col, o)=>{ o.dot = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: col, depthTest: false, transparent: true })); o.dot.renderOrder = 99; hGrp.add(o.dot); HND.push(o); };
+  if(hand === 'G'){
+    /* zbraň: bod uprostřed = posun, bod na ústí = natočení */
+    const gun = rig.gun; gun.updateWorldMatrix(true, true); const inv = new THREE.Matrix4().copy(gun.matrixWorld).invert(), bb = new THREE.Box3(), v = new THREE.Vector3();
+    gun.traverse(m => { if(!m.isMesh || !m.geometry.attributes.position) return; const pa = m.geometry.attributes.position, mm = new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld); for(let i = 0; i < pa.count; i += 5) bb.expandByPoint(v.fromBufferAttribute(pa, i).applyMatrix4(mm)); });
+    const Cg = new THREE.Vector3(0, 0, (bb.min.z + bb.max.z) / 2), Mg = new THREE.Vector3(0, 0, bb.min.z), key = ()=> st.firing ? 'gunAim' : 'gunCarry', H = rig.def.h || 1;
+    const val = (pr, i)=>{ const g = (G()[wid] || {})[key()]; return (g && g[pr] ? g[pr][i] : 0) || 0; };
+    add('#6ad0ff', { tip: 'zbraň – posun (ukládá se do „' + (st.firing ? 'při míření' : 'při nesení') + '")', pos: ()=> Cg.clone().applyMatrix4(gun.matrixWorld),
+      step: T => { const d = T.clone().sub(Cg.clone().applyMatrix4(gun.matrixWorld)).applyQuaternion(root.getWorldQuaternion(new THREE.Quaternion()).invert()).multiplyScalar(0.8 / H);
+        [d.x, d.y, d.z].forEach((x, i)=> setG(key(), 'p', i, clamp(val('p', i) + x, i < 2 ? -0.25 : -0.3, i < 2 ? 0.25 : 0.3))); } });
+    add('#ff9a5a', { tip: 'ústí – natočení zbraně', pos: ()=> Mg.clone().applyMatrix4(gun.matrixWorld), from: ()=> Cg.clone().applyMatrix4(gun.matrixWorld),
+      step: T => { const m = new THREE.Matrix4().copy(gun.matrixWorld).invert(), tl = T.clone().applyMatrix4(m).sub(Cg).normalize();
+        setG(key(), 'r', 0, clamp(val('r', 0) + Math.asin(clamp(tl.y, -1, 1)) * DEG * 0.6, -60, 60)); setG(key(), 'r', 1, clamp(val('r', 1) - Math.asin(clamp(tl.x, -1, 1)) * DEG * 0.6, -60, 60)); } });
+  } else {
+    const side = hand === 'R' ? 'Right' : 'Left', hd = B[side + 'Hand'], S = rig._fg[side]; if(!hd || !S) return;
+    const axes = ()=>{ const q = hd.getWorldQuaternion(new THREE.Quaternion()); return { x: S.x.clone().applyQuaternion(q), y: S.y.clone().applyQuaternion(q), z: S.z.clone().applyQuaternion(q), k: S.det }; };
+    const endOf = (b, prev)=>{ const e = b.children.find(c => c.isBone); return e ? wp(e) : wp(b).multiplyScalar(1.8).addScaledVector(wp(prev), -0.8); };
+    /* zápěstí = posun ruky po zbrani (hodnota c je v souřadnicích zbraně, měřítko zbraní 1,2) */
+    add('#6ad0ff', { tip: 'zápěstí – posun celé ruky po zbrani', pos: ()=> wp(hd), from: ()=> wp(B[side + 'ForeArm']),
+      step: T => { const m = new THREE.Matrix4().copy(rig.gun.matrixWorld).invert(), d = T.clone().applyMatrix4(m).sub(wp(hd).applyMatrix4(m)).multiplyScalar(0.8 / 1.2), c = cur().c || [0, 0, 0];
+        [d.x, d.y, d.z].forEach((x, i)=> put('c', i, clamp(c[i] + x, [-0.04, -0.06, -0.1][i], [0.04, 0.06, 0.1][i]))); } });
+    FING.forEach(([cz, f], fi)=>{ for(let j = 0; j < 3; j++){ const b = B[side + 'Hand' + f + (j + 1)], nx = B[side + 'Hand' + f + (j + 2)], pv = B[side + 'Hand' + f + j] || hd; if(!b) continue;
+      const end = ()=> nx ? wp(nx) : endOf(b, pv);
+      add(j === 2 ? '#ffffff' : '#ffe36a', { tip: cz.toLowerCase() + ' – ' + ['kloub u dlaně', 'prostřední kloub', 'špička'][j] + (j ? '' : ' (s Ctrl = roztažení do strany)'), pos: end, from: ()=> wp(b),
+        step: (T, ctrl)=>{ const A = axes(), P = wp(b), u = end().sub(P), v = T.clone().sub(P), c = cur();
+          if(ctrl && !j) put('spread', fi, clamp(((c.spread || [])[fi] || 0) + sang(u, v, A.z) * DEG * A.k * 0.7, -35, 35));
+          else put(f, j, clamp(((c[f] || [])[j] || 0) + sang(u, v, A.x) * DEG * A.k * 0.7, -15, [110, 115, 90][j])); } }); } });
+    /* palec: první bod = směr palce (u pravé ruky v osách úchopu na zbrani, u levé v osách ruky), další dva = ohnutí článků */
+    const t1 = B[side + 'HandThumb1'], t2 = B[side + 'HandThumb2'], t3 = B[side + 'HandThumb3'];
+    if(t1 && t2){
+      add('#ff9a5a', { tip: 'palec – směr', pos: ()=> wp(t2), from: ()=> wp(t1), step: T => { const A = axes(), bs = hand === 'R' && rig._fax && rig._fax.R ? rig._fax.R : [A.x, A.y, A.z], d = T.clone().sub(wp(t1)).normalize();
+        bs.forEach((a, i)=> put('thumbDir', i, +clamp(d.dot(a), -1, 1).toFixed(3))); } });
+      const bend = (b, pv, i, end)=> add(i === 4 ? '#ffffff' : '#ff9a5a', { tip: 'palec – ' + (i === 3 ? 'ohnutí' : 'špička'), pos: end, from: ()=> wp(b),
+        step: T => { const A = axes(), ax = wp(t2).sub(wp(t1)).normalize().cross(A.z).normalize(), P = wp(b), c = cur().Thumb || [0, 0, 0, 0, 0]; put('Thumb', i, clamp((c[i] || 0) - sang(end().sub(P), T.clone().sub(P), ax) * DEG * 0.7, -30, 80)); } });
+      if(t3){ bend(t2, t1, 3, ()=> wp(t3)); bend(t3, t2, 4, ()=> endOf(t3, t2)); } }
+  }
+  hLine = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(HND.length * 6), 3)), lineMat); hLine.renderOrder = 98; hLine.frustumCulled = false; hGrp.add(hLine);
+}
+function updHandles(){ if(!HND.length) return; const a = hLine.geometry.attributes.position;
+  HND.forEach((h, i)=>{ const p = h.pos(), f = h.from ? h.from() : p, on = h === hot || (dragH && dragH.h === h); h.dot.position.copy(p); h.dot.scale.setScalar(p.distanceTo(cam.position) * (on ? 0.0062 : 0.004)); a.setXYZ(i * 2, f.x, f.y, f.z); a.setXYZ(i * 2 + 1, p.x, p.y, p.z); }); a.needsUpdate = true; }
+const pickH = e => { const w = cv.clientWidth, h = cv.clientHeight, v = new THREE.Vector3(); let best = null, bd = 16;
+  for(const o of HND){ v.copy(o.dot.position).project(cam); if(v.z > 1) continue; const d = Math.hypot((v.x + 1) / 2 * w - e.clientX, (1 - v.y) / 2 * h - e.clientY); if(d < bd){ bd = d; best = o; } } return best; };
+const mray = e => { ray.setFromCamera(new THREE.Vector2(e.clientX / cv.clientWidth * 2 - 1, 1 - e.clientY / cv.clientHeight * 2), cam); return ray.ray; };
+function grab(e){ const h = HND.length ? pickH(e) : null; if(!h) return false; if(warm > 1.5) $('stop').checked = true;
+  dragH = { h, plane: new THREE.Plane().setFromNormalAndCoplanarPoint(cam.getWorldDirection(new THREE.Vector3()), h.dot.position), T: null, ctrl: e.ctrlKey }; return true; }
+function aim(e){ const T = mray(e).intersectPlane(dragH.plane, new THREE.Vector3()); if(T){ dragH.T = T; dragH.ctrl = e.ctrlKey; } }
+function hover(e){ const h = HND.length ? pickH(e) : null; if(h === hot) return; hot = h; cv.style.cursor = h ? 'grab' : ''; $('tip').textContent = h ? 'Táhni: ' + h.tip : TIP0; }
+$('kl').onchange = ()=>{ if($('kl').checked) $('stop').checked = true; mkHandles(); };
+window.__cam = cam; window.__ed = { view(a, e, d, bone){ az = a; el = e; if(bone && rig) look(bone, d); else dist = d; }, hnd: ()=> HND, cur: ()=> hand === 'G' ? (G()[wid] || {}) : cur() };
+const look = (bone, d)=>{ if(!rig) return; (rig.bones[bone] || rig.bones.Spine02).getWorldPosition(tg); dist = d; };
+$('hR').onclick = ()=>{ hand = 'R'; build(); look('RightHandMiddle1', 0.6); }; $('hL').onclick = ()=>{ hand = 'L'; build(); look('LeftHandMiddle1', 0.6); }; $('cB').onclick = ()=>{ look('Spine02', 3.2); };
+$('hG').onclick = ()=>{ hand = 'G'; build(); look('Spine02', 2.6); };
+$('pitch').oninput = ()=>{ st.pitch = +$('pitch').value; $('pitchV').textContent = Math.round(st.pitch * 57.3) + '°'; };
+$('aRel').onclick = ()=>{ if(rig){ $('stop').checked = false; rig.reload(2.4); } }; $('aThr').onclick = ()=>{ if(rig){ $('stop').checked = false; rig.throwNade(); } };
+const say = t => { $('msg').textContent = t; };
+$('save').onclick = async ()=>{ try { const res = await fetch('dev/save?kind=anim&name=uchop', { method: 'POST', body: JSON.stringify(G(), null, 1) }), o = await res.json(); if(!o.ok) throw new Error(o.error || res.status); say('Uloženo do anim/uchop.json.'); build(); } catch(e){ say('Nepodařilo se uložit: ' + e.message); } };
+$('reset').onclick = ()=>{ if(G()[wid]){ if(hand === 'G'){ delete G()[wid].gunCarry; delete G()[wid].gunAim; } else delete G()[wid][tn()]; if(!Object.keys(G()[wid]).length) delete G()[wid]; } if(rig){ rig._fgr = null; rig._fgs = null; rig._fgc = {}; } build(); say('Vráceno na výchozí (ještě neuloženo).'); };
+$('copy').onclick = ()=>{ const t = JSON.stringify({ [wid]: G()[wid] || {} }); navigator.clipboard.writeText(t).then(()=> say('Zkopírováno – můžeš vložit do chatu.'), ()=> say(t)); };
+
+let last = performance.now(), warm = 0;
+function frame(now){ requestAnimationFrame(frame); const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if(!rig && root.userData.rig){ rig = root.userData.rig; window.__rig = rig; }
+  if(rig){ const stop = $('stop').checked && warm > 1.5; rig.update(stop ? 0 : dt, st); warm += dt; if(dragH && dragH.T) dragH.h.step(dragH.T, dragH.ctrl); updHandles(); if(warm - dt <= 1.5 && warm > 1.5){ build(); $('h' + hand).onclick(); } }
+  camSet(); r.render(sc, cam); }
+requestAnimationFrame(frame); window.done = true;
+</script></body></html>

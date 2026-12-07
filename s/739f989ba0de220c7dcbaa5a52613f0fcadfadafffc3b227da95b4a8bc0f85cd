@@ -1,0 +1,14 @@
+// ikony vybavení na postavě (jednoduché SVG)
+const C = { ol:'#6b7a4a', ol2:'#4a5532', gr:'#8c8f7e', dk:'#2a2d24', bone:'#d8d2b8', red:'#b3322a', ye:'#d6b84a', wd:'#8a6a42', wd2:'#5e4629', st:'#9aa09a', st2:'#6d726c', or:'#e48a32', pr:'#7a4f8a', gn:'#3f7a45', rd:'#a8322b' };
+const svg = (b, vb='0 0 64 64') => `<svg viewBox="${vb}" xmlns="http://www.w3.org/2000/svg">${b}</svg>`;
+export const GEAR_ICON = {
+ helmet: svg(`<path d="M10 38C10 20 20 10 32 10s22 10 22 28z" fill="${C.ol}"/><path d="M6 38h52v5H6z" fill="${C.ol2}"/><path d="M14 34c4-14 12-20 18-20" stroke="${C.ol2}" stroke-width="2" fill="none"/>`),
+ hat: svg(`<path d="M6 42L32 8l26 34z" fill="#b9a56a"/><path d="M6 42h52l-4 4H10z" fill="#8c7a47"/><path d="M32 8L20 42M32 8l12 34M32 8v34" stroke="#8c7a47" stroke-width="1.4" fill="none"/><path d="M22 46c4 8 16 8 20 0" stroke="${C.wd2}" stroke-width="2" fill="none"/>`),
+ vest: svg(`<path d="M14 12l10 4h16l10-4 6 10-6 8v26H14V30l-6-8z" fill="${C.ol}"/><path d="M24 16l8 14 8-14" fill="none" stroke="${C.ol2}" stroke-width="2.5"/><rect x="17" y="38" width="9" height="12" rx="1.5" fill="${C.ol2}"/><rect x="28" y="38" width="9" height="12" rx="1.5" fill="${C.ol2}"/><rect x="39" y="38" width="8" height="12" rx="1.5" fill="${C.ol2}"/>`),
+ pack: svg(`<rect x="16" y="10" width="32" height="44" rx="7" fill="${C.ol}"/><rect x="20" y="30" width="24" height="18" rx="3" fill="${C.ol2}"/><path d="M22 10c0-6 4-7 10-7s10 1 10 7" fill="none" stroke="${C.ol2}" stroke-width="3"/><path d="M16 22c-6 0-8 6-8 14M48 22c6 0 8 6 8 14" stroke="${C.wd2}" stroke-width="3.5" fill="none"/><rect x="29" y="38" width="6" height="5" fill="${C.ye}"/>`),
+ pack2: svg(`<path d="M14 14c0-6 8-8 18-8s18 2 18 8v38c0 4-4 6-18 6s-18-2-18-6z" fill="${C.wd}"/><path d="M14 26h36" stroke="${C.wd2}" stroke-width="2.5"/><rect x="26" y="30" width="12" height="9" rx="2" fill="${C.wd2}"/><path d="M20 8c0-4 4-5 12-5s12 1 12 5" fill="none" stroke="${C.wd2}" stroke-width="3"/>`),
+ belt: svg(`<rect x="4" y="25" width="56" height="14" rx="3" fill="${C.wd2}"/><rect x="25" y="22" width="14" height="20" rx="3" fill="${C.st}"/><rect x="29" y="27" width="6" height="10" fill="${C.wd2}"/><rect x="8" y="22" width="9" height="20" rx="2" fill="${C.ol}"/><rect x="46" y="22" width="9" height="20" rx="2" fill="${C.ol}"/>`),
+ boots: svg(`<path d="M16 8h14v28l18 6c6 2 8 6 8 12H12V8z" fill="${C.dk}"/><path d="M12 50h44v6H12z" fill="#15170f"/><path d="M16 24h14" stroke="${C.st2}" stroke-width="1.5"/>`),
+ sandals: svg(`<path d="M10 44c4-6 14-8 26-6 10 2 16 4 18 8l-2 6H10z" fill="#3c3a33"/><path d="M20 40c4 4 12 4 16 0" stroke="#17160f" stroke-width="3" fill="none"/><path d="M14 52h40" stroke="#17160f" stroke-width="3"/>`),
+ lock: svg(`<rect x="20" y="28" width="24" height="20" rx="3" fill="none" stroke="${C.gr}" stroke-width="3"/><path d="M25 28v-6a7 7 0 0 1 14 0v6" fill="none" stroke="${C.gr}" stroke-width="3"/>`),
+};

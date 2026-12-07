@@ -1,0 +1,856 @@
+// ===================================================================
+//  DELTA 67 — hlavní menu (úvodní obrazovka)
+//  Kampaň · Multiplayer · Nastavení · Příručka · Ovládání · O hře · (v aplikaci) Konec
+//  Za menu dál krouží kamera nad řekou (game.js), takže je vidět živá mapa.
+//  V prohlížeči: Multiplayer otevře původní okno s jménem a stranou (#menu) na serveru, ze kterého je stránka.
+//  V aplikaci (exe): Multiplayer nabídne Založit hru (spustí server s nastavením) nebo Připojit se.
+//  ?host=adresa (připojení ke hře) nebo ?mp=1 menu přeskočí a jde rovnou do okna multiplayeru.
+// ===================================================================
+import * as A from './audio.js';
+import * as K from './keys.js';
+import { guideHtml, wireGuide } from './guide.js';
+
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const HOST = (()=>{ const h = params.get('host') || ''; return /^[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(h) ? (h.includes(':') ? h : h + ':8067') : ''; })();
+const INFO_URL = HOST ? `http://${HOST}/info` : '/info';
+const VER = 65;
+const APP = window.d67app || null;                                   // běží jako aplikace (exe)?
+// Tvorba (editory a scénář) je jen pro vývoj. Před vydáním pro hráče přepni na false a položka z menu zmizí.
+const DEV_TOOLS = true;
+const HOSTING = !!HOST && /^(127\.0\.0\.1|localhost):/.test(HOST);   // hraju na vlastním serveru na tomhle PC
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c=>({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const ls = { get:(k, d)=>{ try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set:(k, v)=>{ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+
+// ---------------------------------------------------------------- vzhled
+const css = `
+#mainmenu{position:fixed;inset:0;z-index:40;display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);pointer-events:auto;}
+#mainmenu::after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 70% 50%,transparent 45%,rgba(0,0,0,.4) 100%);z-index:0;}
+.mm-side{position:relative;z-index:1;display:flex;flex-direction:column;justify-content:center;gap:0;padding:36px 30px;background:linear-gradient(90deg,rgba(8,10,7,.95),rgba(8,10,7,.86));border-right:1px solid var(--line);overflow:auto;}
+.mm-title{font-family:var(--display);font-weight:800;font-size:clamp(60px,6.4vw,96px);line-height:.86;margin:6px 0 0;letter-spacing:.01em;text-shadow:0 3px 18px rgba(0,0,0,.6);}
+.mm-title span{color:var(--napalm);}
+.mm-tag{margin:12px 0 26px;max-width:36ch;color:var(--muted);font-size:13.5px;line-height:1.5;}
+.mm-nav{display:flex;flex-direction:column;gap:2px;counter-reset:mm;}
+.mm-nav button{position:relative;display:grid;grid-template-columns:34px 1fr auto;align-items:baseline;gap:0 12px;text-align:left;padding:11px 14px 11px 10px;
+  background:transparent;border:0;border-left:2px solid transparent;color:var(--fg);cursor:pointer;font:inherit;transition:background .15s,border-color .15s,padding .15s;}
+.mm-nav button::before{counter-increment:mm;content:counter(mm,decimal-leading-zero);font-family:var(--mono);font-size:11px;color:var(--muted);letter-spacing:.08em;}
+.mm-nav button b{font-family:var(--display);font-weight:800;font-size:27px;line-height:1;letter-spacing:.03em;text-transform:uppercase;}
+.mm-nav button small{grid-column:2/4;font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:var(--muted);margin-top:4px;}
+.mm-nav button em{font-style:normal;font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:#1a1206;background:var(--napalm);padding:2px 6px;align-self:center;}
+.mm-nav button:hover,.mm-nav button:focus-visible,.mm-nav button.on{background:linear-gradient(90deg,rgba(228,138,50,.16),rgba(228,138,50,0));border-left-color:var(--napalm);padding-left:16px;outline:none;}
+.mm-nav button:hover b,.mm-nav button:focus-visible b{color:#fff;}
+.mm-nav button.soon b{color:#cfc7ad;}
+.mm-nav button em.dev{background:#5e6b34;color:#eef2dc;}
+.mm-tools{display:flex;flex-direction:column;gap:8px;margin-top:12px;}
+.mm-tool{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center;padding:12px 14px;border:1px solid var(--line);background:rgba(0,0,0,.22);}
+.mm-tool h3{margin:0;font-size:22px;} .mm-tool p{grid-column:1/3;margin:0;font-size:13px;}
+.mm-tool .st{font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:#1a1206;background:var(--napalm);padding:2px 6px;}
+.mm-tool .btn:disabled{opacity:.45;cursor:default;}
+.mm-ideas{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.5;}
+.mm-nav .ok{color:#a9c77a;} .mm-nav .bad{color:#e0805f;}
+.mm-foot{margin-top:34px;font-family:var(--mono);font-size:11px;letter-spacing:.12em;color:#6f6c5c;text-transform:uppercase;}
+.mm-panel{position:relative;z-index:1;margin:22px;min-height:0;overflow:auto;background:rgba(12,15,10,.93);border:1px solid var(--line);padding:28px 34px 34px;backdrop-filter:blur(6px);}
+.mm-panel h2{font-family:var(--display);font-weight:800;font-size:52px;margin:4px 0 12px;line-height:1;}
+.mm-panel .lead{max-width:80ch;}
+.mm-news{margin:6px 0 0;padding:0 0 0 18px;max-width:92ch;} .mm-news li{color:var(--muted);font-size:14px;line-height:1.55;margin:5px 0;} .mm-news li b{color:var(--fg);}
+.mm-new{font-style:normal;font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:#1a1206;background:var(--napalm);padding:2px 6px;vertical-align:middle;}
+.mm-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:18px 28px;align-items:start;}
+.mm-cols > .mm-sec{margin-top:0;border-top:0;padding:16px 18px;background:rgba(0,0,0,.22);border:1px solid var(--line);}
+.mm-x{position:absolute;top:16px;right:18px;font-family:var(--mono);font-size:12px;letter-spacing:.1em;text-transform:uppercase;padding:7px 12px;background:transparent;border:1px solid var(--line);color:var(--fg);cursor:pointer;}
+.mm-x:hover{border-color:var(--napalm);}
+/* kampaň */
+.cp-head{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:end;}
+.cp-osa{width:100%;max-width:1100px;display:block;margin:14px 0 4px;border:1px solid var(--line);}
+.cp-chars{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px;margin:8px 0 6px;}
+.cp-chars div{padding:9px 11px;background:rgba(0,0,0,.25);border:1px solid var(--line);font-size:12.5px;color:var(--muted);line-height:1.4;} .cp-chars b{display:block;color:var(--fg);font-size:13.5px;margin-bottom:2px;}
+.cp-act{margin-top:26px;} .cp-act h3{font-size:30px;margin:0;} .cp-act h3 small{font-family:var(--mono);font-size:12px;letter-spacing:.1em;color:var(--muted);margin-left:10px;text-transform:none;}
+.cp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-top:10px;}
+.cp-m{display:flex;flex-direction:column;text-align:left;padding:0;background:rgba(0,0,0,.3);border:1px solid var(--line);color:var(--fg);cursor:pointer;font:inherit;}
+.cp-m:hover,.cp-m:focus-visible{border-color:var(--napalm);outline:none;} .cp-m img{width:100%;aspect-ratio:10/6.2;object-fit:cover;display:block;background:#1a1c16;}
+.cp-m .t{padding:10px 12px 12px;} .cp-m .t b{font-family:var(--display);font-weight:800;font-size:22px;letter-spacing:.02em;display:block;line-height:1.05;}
+.cp-m .t b span{color:var(--napalm);margin-right:6px;} .cp-m .t small{display:block;font-family:var(--mono);font-size:11px;color:var(--muted);margin:4px 0 6px;}
+.cp-m .t p{margin:0;font-size:13px;line-height:1.45;}
+.cp-det{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr);gap:24px;align-items:start;}
+.cp-det img{width:100%;border:1px solid var(--line);display:block;} .cp-det .nt{margin-top:8px;padding:8px 10px;border-left:2px solid var(--napalm);background:rgba(0,0,0,.25);font-size:13px;}
+.tl-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-top:8px;}
+.tl-tools .mm-tool{padding:18px 20px;align-content:start;} .tl-tools .mm-tool h3{font-size:30px;} .tl-tools .mm-tool p{font-size:14px;line-height:1.5;} .tl-tools .btn{grid-column:1/3;margin-top:10px;padding:11px;}
+.mm-tool .st.ok{background:#5e6b34;color:#eef2dc;}
+.mm-panel .keys{grid-template-columns:auto 1fr auto 1fr;gap:8px 18px;font-size:13px;max-width:1000px;}
+.mm-panel h3{font-family:var(--display);font-weight:800;font-size:26px;margin:0 0 4px;letter-spacing:.02em;text-transform:uppercase;}
+.mm-panel p{color:var(--muted);font-size:14px;line-height:1.55;margin:8px 0;}
+.mm-panel ol{margin:10px 0 0;padding:0;list-style:none;counter-reset:st;}
+.mm-panel ol li{counter-increment:st;display:grid;grid-template-columns:28px 1fr;gap:2px 10px;padding:9px 0;border-top:1px solid rgba(236,230,208,.1);font-size:14px;}
+.mm-panel ol li::before{content:counter(st);font-family:var(--display);font-weight:800;font-size:22px;color:var(--napalm);grid-row:1/3;}
+.mm-panel ol li small{color:var(--muted);font-size:12.5px;}
+.mm-panel .keys{margin-top:8px;}
+.mm-back{display:block;width:100%;margin-top:16px;}
+.mm-sec{padding:14px 0 4px;border-top:1px solid var(--line);margin-top:12px;}
+.mm-choice{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px;} @media (max-width:760px){ .mm-choice{grid-template-columns:1fr;} }
+.mm-choice button{display:grid;gap:10px;align-content:start;text-align:left;padding:26px 24px 20px;font:inherit;color:var(--fg);background:rgba(0,0,0,.3);border:1px solid var(--line);cursor:pointer;}
+.mm-choice button b{font-family:var(--display);font-size:46px;line-height:1;letter-spacing:.02em;} .mm-choice button span{font-size:14px;line-height:1.5;color:#cfc7ad;}
+.mm-choice button em{align-self:end;margin-top:auto;font-style:normal;font-family:var(--mono);font-size:12px;letter-spacing:.1em;text-transform:uppercase;padding:11px;text-align:center;border:1px solid var(--line);}
+.mm-choice button:hover,.mm-choice button:focus-visible{border-color:var(--napalm);outline:none;} .mm-choice button:hover em,.mm-choice button:focus-visible em{background:var(--napalm);color:#1a1206;border-color:var(--napalm);}
+.mm-net{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px;} .mm-net button{padding:9px 6px;font:inherit;font-family:var(--mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;background:transparent;color:var(--muted);border:1px solid var(--line);cursor:pointer;}
+.mm-net button[aria-pressed=true]{background:#d9cca0;border-color:#d9cca0;color:#15110a;} .mm-net button:focus-visible{outline:2px solid var(--napalm);outline-offset:1px;}
+.mm-netinfo{margin-top:10px;padding:12px 14px;min-height:96px;font-size:13px;line-height:1.55;color:#cfc7ad;background:rgba(0,0,0,.3);border:1px solid var(--line);} .mm-netinfo b{color:var(--fg);} .mm-netinfo b.adr{display:inline-block;margin:4px 8px 0 0;padding:3px 8px;font-family:var(--mono);font-size:14px;color:#15110a;background:var(--napalm);user-select:all;}
+.mm-netinfo small{display:block;margin-top:8px;font-size:11.5px;color:#8f8a74;}
+.mm-form{display:grid;grid-template-columns:150px 1fr;gap:8px 12px;align-items:center;margin-top:10px;font-size:13px;}
+.mm-form label{color:var(--muted);font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;}
+.mm-form label small{display:block;text-transform:none;letter-spacing:0;font-size:10.5px;color:#7d7a66;}
+.mm-form input[type=text],.mm-form select{width:100%;font:inherit;font-size:14px;padding:8px 10px;background:rgba(0,0,0,.4);border:1px solid var(--line);color:var(--fg);}
+.mm-form input[type=range]{width:100%;} .mm-form input[type=checkbox]{width:18px;height:18px;justify-self:start;}
+.mm-form .rng{display:grid;grid-template-columns:1fr 26px;gap:10px;align-items:center;} .mm-form .rng b{font-family:var(--mono);color:#fff;text-align:right;}
+.mm-form :is(input,select):focus{outline:2px solid var(--napalm);outline-offset:1px;}
+#menu .mm-menuback{display:inline-block;margin:0 0 12px;padding:6px 10px;font-size:11px;}
+.mm-join{margin-top:14px;padding:12px 14px 14px;border:1px solid var(--line);background:rgba(0,0,0,.22);}
+.mm-join label.f{margin-top:0;}
+.mm-joinrow{display:grid;grid-template-columns:1fr auto;gap:8px;}
+.mm-joinrow input{width:100%;font:inherit;font-size:14px;padding:9px 11px;background:rgba(0,0,0,.4);border:1px solid var(--line);color:var(--fg);}
+.mm-joinrow input:focus{outline:2px solid var(--napalm);outline-offset:1px;}
+.mm-join .btn,.mm-panel .btn{padding:9px 12px;}
+.mm-found{display:flex;flex-direction:column;gap:4px;margin-top:8px;}
+.mm-found button{text-align:left;font-family:var(--mono);font-size:12px;letter-spacing:.02em;text-transform:none;padding:8px 10px;}
+.mm-found button b{display:block;font-size:13px;color:#fff;}
+.mm-found button:hover{border-color:var(--napalm);}
+.mm-msg{margin-top:8px;font-family:var(--mono);font-size:12px;color:var(--muted);min-height:16px;white-space:pre-wrap;} .mm-msg.err{color:#e0805f;}
+.mm-srvs{display:flex;flex-direction:column;gap:6px;margin-top:8px;}
+.mm-srv{position:relative;display:grid;grid-template-columns:12px 1fr auto;gap:3px 10px;align-items:center;width:100%;padding:10px 12px;text-align:left;font:inherit;color:var(--fg);background:rgba(0,0,0,.28);border:1px solid var(--line);cursor:pointer;}
+.mm-srv:hover:not(:disabled){border-color:var(--napalm);background:rgba(228,138,50,.1);} .mm-srv:disabled{cursor:default;}
+.mm-srv b{font-size:14px;font-weight:600;} .mm-srv b .nm{font-weight:400;color:var(--muted);}
+.mm-srv small{grid-column:2/4;font-family:var(--mono);font-size:11px;color:var(--muted);}
+.mm-srv .go{font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--napalm);}
+.mm-srv .rm{position:absolute;right:6px;bottom:4px;font-size:14px;color:var(--muted);padding:0 4px;} .mm-srv .rm:hover{color:#e0805f;}
+.dot{width:10px;height:10px;border-radius:50%;background:#6f6c5c;align-self:center;}
+.dot.on{background:#7fc45a;box-shadow:0 0 6px #7fc45a;} .dot.off{background:#d4573a;} .dot.ver{background:#e0a030;} .dot.wait{background:#6f6c5c;animation:mmblink 1s infinite;} .dot.na{background:transparent;border:1px dashed #6f6c5c;}
+@keyframes mmblink{50%{opacity:.3}}
+.mm-srvadd{grid-template-columns:1fr 1fr auto;margin-top:2px;} .mm-srvadd input{font-size:13px;padding:8px 10px;}
+.mm-log{margin:8px 0 0;max-height:220px;overflow:auto;padding:8px 10px;background:rgba(0,0,0,.55);border:1px solid var(--line);font:11px/1.45 var(--mono);color:#cfc7ad;white-space:pre-wrap;}
+.mm-log .k{color:#f0a05a;}
+@media (max-width:860px){ #mainmenu{grid-template-columns:1fr;grid-template-rows:auto 1fr;overflow:auto;} .mm-side{padding:24px 18px;} .mm-panel{margin:10px;padding:20px 16px;} .mm-form{grid-template-columns:1fr;} .mm-panel .keys{grid-template-columns:auto 1fr;} .cp-det{grid-template-columns:1fr;} }
+/* okno multiplayeru a lobby přes celou obrazovku */
+#menu,#lobby{padding:18px;align-items:stretch;justify-items:stretch;}
+#menu > .card,#lobby > .card{width:100%;max-width:none;height:100%;max-height:none;overflow:auto;padding:26px 34px;}
+`;
+document.head.appendChild(Object.assign(document.createElement('style'), { textContent:css }));
+
+// ---------------------------------------------------------------- obsah
+const root = document.createElement('div');
+root.id = 'mainmenu';
+root.innerHTML = `
+  <div class="mm-side">
+    <div class="eyebrow">Jižní Vietnam · 1967</div>
+    <h1 class="mm-title">Delta <span>67</span></h1>
+    <p class="mm-tag">Džungle, rýžová pole, tunely a řeka, přes kterou se nedá jít potichu. Taktická hra pro partu kamarádů.</p>
+    <nav class="mm-nav" aria-label="Hlavní menu">
+      <button type="button" data-act="campaign" class="soon"><b>Kampaň</b><em>SCÉNÁŘ</em><small>20 misí: výcvik, nasazení, SOG, Tet</small></button>
+      <button type="button" data-act="mp"><b>Multiplayer</b><small id="mmSrv">${APP ? 'Založ hru nebo se připoj ke kamarádovi' : 'Hledám server…'}</small></button>
+      <button type="button" data-act="settings"><b>Nastavení</b><small>Grafika, zvuk a myš</small></button>
+      <button type="button" data-act="guide"><b>Příručka</b><em>NOVÉ</em><small>Jak se hraje: profese, vysílač, zásoby, pasti</small></button>
+      <button type="button" data-act="news"><b>Novinky</b><small>Co se změnilo ve verzi ${VER}</small></button>
+      <button type="button" data-act="keys"><b>Ovládání</b><small>Klávesy a pohyb</small></button>
+      <button type="button" data-act="about"><b>O hře</b><small>Co je hotové a co se chystá</small></button>
+      ${DEV_TOOLS ? '<button type="button" data-act="dev"><b>Tvorba</b><em class="dev">DEV</em><small>Editor map, editor misí, scénář kampaně</small></button>' : ''}
+      ${APP ? '<button type="button" data-act="quit"><b>Konec</b><small>Ukončit hru</small></button>' : ''}
+    </nav>
+    <div class="mm-foot">Verze ${VER} · prototyp</div>
+  </div>
+  <div class="mm-panel hidden" id="mmPanel" role="dialog" aria-live="polite"></div>`;
+document.body.appendChild(root);
+
+const panel = $('mmPanel');
+// v prohlížeči: když má server balík hry ke stažení, nabídnout ho v menu (aplikace se pak aktualizuje sama)
+if(!APP) fetch('/stahnout/info').then(r=>r.json()).then(i=>{ if(!i || !i.ok) return; const b = document.createElement('button'); b.type = 'button'; b.dataset.act = 'download';
+  b.innerHTML = `<b>Stáhnout hru</b><small>Aplikace pro Windows · ${Math.round(i.size/1e6)} MB · aktualizuje se sama</small>`; root.querySelector('.mm-nav button[data-act="about"]')?.before(b); }).catch(()=>{});
+// v54: aplikace (exe) – je na GitHubu novější verze? Nahoře v menu se objeví položka „Aktualizace“; klik stáhne jen změněné soubory
+// (podepsané vydání z veřejného repozitáře, app/vydani.cjs) a hra se sama spustí znovu. Vydává se souborem VYDAT-NA-GITHUB.bat.
+const ghUpd = { busy:false, done:false };
+async function checkUpdate(){
+  if(!APP?.updateCheck || ghUpd.busy || ghUpd.done) return;
+  const r = await APP.updateCheck().catch(()=>null); let b = root.querySelector('.mm-nav button[data-act="update"]');
+  const first = !ghUpd.checked; if(r && r.ok) ghUpd.checked = true;
+  if(!r || !r.ok || !r.newer){ b?.remove(); return; }
+  if(root.classList.contains('hidden')) updToast(r);      // v62: hráč je ve hře → oznámení na obrazovce (jednou na verzi)
+  if(!b){ b = document.createElement('button'); b.type = 'button'; b.dataset.act = 'update'; root.querySelector('.mm-nav')?.prepend(b); }
+  b.innerHTML = `<b style="color:var(--napalm)">Aktualizace</b><em>v${esc(r.ver)}</em><small>Nová verze hry je ke stažení · ${r.files} souborů, ${(r.bytes/1e6).toFixed(1).replace('.', ',')} MB · klikni a stáhne se sama</small>`;
+  // v62: hned po zapnutí hry (první kontrola, hráč je v menu) se nová verze stáhne sama. Stejnou verzi zkouší samo nejvýš jednou za 10 minut
+  // (kdyby se stažení nepovedlo, nesmí se hra točit dokola) – potom zůstává položka Aktualizace na kliknutí.
+  if(first && !root.classList.contains('hidden')){ const key = r.ver + '|' + (r.time || ''); let last = {}; try { last = JSON.parse(localStorage.getItem('d67autoUpd') || '{}'); } catch {}
+    if(last.key !== key || Date.now() - (last.t || 0) > 10*60*1000){ try { localStorage.setItem('d67autoUpd', JSON.stringify({ key, t:Date.now() })); } catch {} doUpdate(b); } }
+}
+// oznámení o nové verzi během hry: malý pruh nahoře, sám po chvíli zmizí; pro každou verzi jen jednou
+function updToast(r){
+  const key = r.ver + '|' + (r.time || ''); if(ghUpd.told === key) return; ghUpd.told = key;
+  let t = document.getElementById('mmUpdToast');
+  if(!t){ t = document.createElement('div'); t.id = 'mmUpdToast'; t.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:8000;padding:9px 16px;background:rgba(13,16,11,.9);border:1px solid #e48a32;color:#e9e4d0;font:600 13px "IBM Plex Mono",monospace;letter-spacing:.03em;pointer-events:none;transition:opacity .6s;text-align:center'; document.body.appendChild(t); }
+  t.innerHTML = `<span style="color:#e48a32">NOVÁ VERZE v${esc(r.ver)}</span> je ke stažení · po hře: hlavní menu → Aktualizace, nebo hru zapni znovu`;
+  t.style.opacity = '1'; clearTimeout(updToast.h); updToast.h = setTimeout(()=>{ t.style.opacity = '0'; }, 14000);
+}
+async function doUpdate(b){
+  if(ghUpd.busy || ghUpd.done || !APP?.update) return; ghUpd.busy = true; const sm = b.querySelector('small'); sm.textContent = 'Stahuji aktualizaci…';
+  APP.onUpdate?.(st=>{ sm.textContent = `Stahuji ${st.i}/${st.n} souborů · ${(st.done/1e6).toFixed(1).replace('.', ',')} z ${(st.total/1e6).toFixed(1).replace('.', ',')} MB`; });
+  const res = await APP.update('github').catch(e=>({ ok:false, error:String(e && e.message || e) }));
+  ghUpd.busy = false; ghUpd.done = !!(res.ok && res.restart);
+  sm.textContent = res.ok ? (res.restart ? `Hotovo – verze ${res.ver}. Hra se za chvilku sama spustí znovu.` : 'Hra už je aktuální.') : 'Nepovedlo se: ' + (res.error || '?') + ' · klikni a zkus to znovu';
+}
+if(APP?.updateCheck){ setTimeout(checkUpdate, 1200); setInterval(checkUpdate, 5*60*1000); }      // v62: i během hry (oznámení), každých 5 minut
+const MAPS = [{ id:'balang', name:'Brod u Ba Lang', note:'řeka, dvě vesnice, tunely, palebná základna' }, { id:'dev', name:'Dev mapa (zkušební rovina)', note:'plochá mapa na zkoušení, prvky se přidávají editorem i za běhu' }, { id:'mesto', name:'Phu Loc (město, rozestavěné)', note:'městská mapa ve výstavbě: domy s patrem, řeka a most; N = stavění, boti zatím neumí chodit ulicemi' }];
+const MODES = [{ id:'assault', name:'Útok a obrana', note:'US obsazuje cíle A, B, C, Vietcong je brání' }];
+// v60: okno Novinky – co se změnilo (public/novinky.json vyrábí tools/novinky.mjs z CTI-MNE.txt při vydání).
+// Po aktualizaci se otevře samo: v localStorage d67seenVer je verze, jejíž novinky už hráč viděl.
+const NEWS = { list:null, seen:ls.get('d67seenVer', 0) || 0 };
+const newsItem = t=>esc(t).replace(/^([A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ0-9][A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ0-9 ,\-]{2,}):/, '<b>$1:</b>');
+function newsHtml(){
+  const fresh = v=>NEWS.seen ? v > NEWS.seen : v === VER, upd = NEWS.seen < VER;
+  const body = !NEWS.list ? '<p>Načítám…</p>' : !NEWS.list.length ? '<p>Seznam změn u téhle verze chybí.</p>' : NEWS.list.map(s=>`
+    <h3 style="margin-top:22px">Verze ${s.ver}${fresh(s.ver) ? ' <em class="mm-new">NOVÉ</em>' : ''}</h3>
+    ${s.title ? `<p style="margin:0 0 4px">${esc(s.title)}</p>` : ''}
+    <ul class="mm-news">${s.items.map(t=>`<li>${newsItem(t)}</li>`).join('')}</ul>`).join('');
+  return `<div class="eyebrow">Novinky</div><h2>Co je <span style="color:var(--napalm)">nového</span></h2>
+    <p class="lead" style="margin:0">${upd ? `Hra se aktualizovala na <b>verzi ${VER}</b>. Tady je, co se změnilo.` : `Máš verzi ${VER}. Změny posledních verzí:`}</p>${body}`;
+}
+fetch('novinky.json', { cache:'no-store' }).then(r=>r.json()).then(j=>{ NEWS.list = Array.isArray(j.list) ? j.list : []; }).catch(()=>{ NEWS.list = []; }).then(()=>{
+  if(panel.dataset.kind === 'news'){ openPanel('news'); return; }
+  if(NEWS.seen >= VER || !NEWS.list.some(s=>s.ver === VER)) return;
+  if(root.classList.contains('hidden') || panel.dataset.kind) return;      // hráč už je jinde (rovnou do hry po změně nastavení) – ukáže se příště
+  openPanel('news');
+});
+const PANELS = {
+  news: ()=>{ const h = newsHtml(); if(NEWS.list && NEWS.seen < VER) setTimeout(()=>{ NEWS.seen = VER; ls.set('d67seenVer', VER); }, 0); return h; },
+  guide: ()=>guideHtml(),
+  campaign: ()=>`<div id="cpBox"><div class="eyebrow">Kampaň</div><h2>Načítám…</h2></div>`,
+  keys: ()=>`
+    <div class="eyebrow">Ovládání</div>
+    <h2>Klávesy</h2>
+    <p class="lead" style="margin:0 0 4px">Klávesy si změníš v <b>Nastavení → Ovládání</b>. Každá akce může mít dvě klávesy, jdou přiřadit i boční tlačítka myši.</p>
+    ${K.summaryHtml()}
+    <button type="button" class="btn" data-keys-set style="margin-top:14px;width:100%">Změnit klávesy</button>`,
+  about: ()=>`
+    <div class="eyebrow">O hře</div>
+    <h2>Delta <span style="color:var(--napalm)">67</span></h2>
+    <p>Taktická FPS z války ve Vietnamu. Hraje se s kamarády po síti (Radmin VPN nebo domácí síť) a s boty.</p>
+    <p><b style="color:var(--fg)">Hotové:</b> mapa Brod u Ba Lang, režim Dva břehy o šest cílů, devět profesí, vysílač a body, nástrahy, minomet, zvedání padlých, dodávky zásob vrtulníkem a po stezce, tunely, počasí a denní doba, lobby s hostitelem.</p>
+    <p>Jak to celé funguje, je v <b style="color:var(--fg)">Příručce</b> v hlavním menu.</p>
+    <p><b style="color:var(--fg)">Chystá se:</b> kampaň, další mapy a režimy, editor misí, vozidla.</p>`,
+  // vývojářské nástroje: zatím rozcestník, jednotlivé editory se sem napojí, až budou hotové
+  dev: ()=>`
+    <div class="eyebrow">Tvorba · jen pro vývoj</div>
+    <h2>Dílna <span style="color:var(--napalm)">Delta 67</span></h2>
+    <p class="lead">Nástroje na tvorbu map, misí a kampaně. Před vydáním pro hráče se celá sekce vypne (v <code>mainmenu.js</code> přepínač <code>DEV_TOOLS</code>). Ukládat rovnou do hry jde, když hra běží přes START.bat.</p>
+    <div class="tl-tools">
+      <div class="mm-tool"><h3>Editor map</h3><span class="st ok">PRVNÍ VERZE</span>
+        <p>Posun cílů, vesnic, základny a nástupů. Terén štětcem (zvednout, snížit, vyrovnat, vyhladit, voda), vykácení porostu, odebrání chýší a balvanů, nové chýše, balvany, pytle, bedny, sudy, kupky a studny. Uloží se do <code>public/maps/balang.json</code> a hra ho použije.</p>
+        <button type="button" class="btn primary" data-go="editor.html">Otevřít editor map</button><button type="button" class="btn" data-go="editor.html?map=dev">Editor dev mapy</button></div>
+      <div class="mm-tool"><h3>Editor misí</h3><span class="st ok">PRVNÍ VERZE</span>
+        <p>Start hráče, nepřátelé, spojenci a civilisté s hlídkovými trasami, předměty, cíle mise v pořadí a spouštěče („když hráč vstoupí sem: zpráva, posily, cíl, konec mise“). Hra mise zatím nespouští, to je další krok.</p>
+        <button type="button" class="btn primary" data-go="editor.html?tab=mission">Otevřít editor misí</button></div>
+      <div class="mm-tool"><h3>Scénář kampaně</h3><span class="st">ROZPRACOVANÝ</span>
+        <p>20 misí ve čtyřech dějstvích s mapkami, postavy a zbraně. U každé mise je tlačítko, které ji otevře v editoru misí.</p>
+        <button type="button" class="btn" data-open="campaign">Otevřít scénář</button></div>
+    </div>
+    <div class="mm-sec"><h3>Nápady na později</h3>
+      <ul class="mm-ideas">
+        <li>Vietcong kope tunely (motyka, bloky pod zemí, voda se rozlévá, utonutí)</li>
+        <li>Dlouhý mód ve stylu Reforgeru: velká mapa, zásoby, logistika, stavění</li>
+        <li>Vozidla a letectvo US (vrtulníky, tanky), třeba jako DLC</li>
+        <li>AI připraví mapu podle zadání, v editoru se doladí</li>
+      </ul></div>`,
+  // Multiplayer, první krok: připojit se, nebo vytvořit server
+  mpsel: ()=>`
+    <div class="eyebrow">Multiplayer</div>
+    <h2>Hrát s <span style="color:var(--napalm)">kamarády</span></h2>
+    <div class="mm-choice">
+      <button type="button" data-mpjoin><b>Připojit se</b><span>Seznam serverů – vyber si hru a jdi do boje. Jméno si změníš hned vedle seznamu.</span><em>Seznam serverů →</em></button>
+      <button type="button" data-open="mphost"><b>Vytvořit server</b><span>Hra poběží na tvém počítači a kamarádi se připojí k tobě: přes Radmin VPN, domácí síť nebo veřejnou adresu.</span><em>Nastavit hru →</em></button>
+    </div>`,
+  // Multiplayer, vytvořit server: název, jak se kamarádi připojí, boti a obtížnost (v aplikaci i mapa, čas a počasí)
+  mphost: ()=>{
+    let me = ''; try { me = localStorage.getItem('d67name') || ''; } catch {}
+    const h = ls.get('d67host', {}), name = h.name || (me ? me + ' – hra' : 'Delta 67');
+    const opt = (list, cur)=>list.map(o=>`<option value="${o.id}"${o.id === cur ? ' selected' : ''}>${esc(o.name)}</option>`).join('');
+    const sel = (v, cur, label)=>`<option value="${v}"${v === cur ? ' selected' : ''}>${label}</option>`;
+    const can = APP || LOCAL;
+    return `
+    <div class="eyebrow">Multiplayer · <a href="#" data-open="mpsel" style="color:inherit">zpět na výběr</a></div>
+    <h2>Vytvořit <span style="color:var(--napalm)">server</span></h2>
+    <div id="mmRunning"></div>
+    <div class="mm-cols" id="mmHostSec">
+    <div class="mm-sec">
+      <h3>Hra</h3>
+      <div class="mm-form">
+        <label>Typ serveru<small id="hTypeNote"></small></label><div class="mm-net" id="hType" role="group" aria-label="Typ serveru" style="grid-template-columns:1fr 1fr;margin:0"><button type="button" data-type="balang">Běžná hra</button><button type="button" data-type="dev">Dev server</button></div>
+        <label for="hMap">Mapa<small id="hMapNote"></small></label><select id="hMap">${opt(MAPS, h.map)}</select>
+        <label for="hName">Název serveru<small>uvidí ho ostatní v seznamu</small></label><input type="text" id="hName" maxlength="32" value="${esc(name)}">
+        <label for="hBots">Boti na tým<small>doplní prázdná místa, 0 = bez botů</small></label><div class="rng"><input type="range" id="hBots" min="0" max="8" step="1" value="${h.bots ?? 5}"><b id="hBotsV">${h.bots ?? 5}</b></div>
+        <label for="hDiff">Obtížnost botů</label><select id="hDiff">${sel('easy', h.diff, 'Lehká')}${sel('normal', h.diff || 'normal', 'Střední')}${sel('hard', h.diff, 'Těžká')}</select>
+        ${APP ? `<label for="hMode">Režim</label><select id="hMode">${opt(MODES, h.mode)}</select>
+        <label for="hRmin">Délka kola<small>v lobby jde změnit</small></label><select id="hRmin">${[10, 15, 20, 25, 30, 45, 60].map(m=>`<option value="${m}"${(h.rmin || 25) === m ? ' selected' : ''}>${m} min</option>`).join('')}</select>
+        <label for="hTod">Denní doba</label><select id="hTod">${sel('dawn', h.tod, 'Ráno, mlha')}${sel('day', h.tod || 'day', 'Den')}${sel('dusk', h.tod, 'Soumrak')}</select>
+        <label for="hWeather">Počasí</label><select id="hWeather">${sel('clear', h.weather || 'clear', 'Jasno')}${sel('rain', h.weather, 'Monzun')}</select>
+        <label for="hCheck">Kontrola zásahů<small>proti podvádění</small></label><input type="checkbox" id="hCheck"${h.hitcheck === false ? '' : ' checked'}>` : ''}
+      </div>
+      ${APP ? '' : '<p style="font-size:12px;margin:8px 0 0">Délku kola, denní dobu a počasí nastavíš potom v lobby.</p>'}
+    </div>
+    <div class="mm-sec">
+      <h3>Jak se kamarádi připojí</h3>
+      <div class="mm-net" id="hNet" role="group" aria-label="Způsob připojení">
+        <button type="button" data-net="radmin">Radmin VPN</button><button type="button" data-net="lan">Domácí síť</button><button type="button" data-net="public">Veřejná adresa</button><button type="button" data-net="other">Jinak</button>
+      </div>
+      <div class="mm-netinfo" id="hNetInfo"></div>
+      <button type="button" class="btn primary" id="hStart" style="margin-top:12px"${can ? '' : ' disabled'}>${APP ? 'Spustit server' : 'Vytvořit server a vstoupit'}</button>
+      <div class="mm-msg" id="hMsg">${can ? '' : 'Server jde vytvořit jen na počítači, kde hra běží: spusť u sebe START.bat (nebo aplikaci Delta 67) a otevři hru tam.'}</div>
+    </div>
+    </div>`;
+  },
+  // původní panel aplikace (servery + založení + připojení v jednom); od v52 ho nahrazují mpsel a mphost
+  mp: ()=>{
+    let me = ''; try { me = localStorage.getItem('d67name') || ''; } catch {}
+    const h = ls.get('d67host', {}), name = h.name || (me ? me + ' – hra' : 'Delta 67');
+    const opt = (list, cur)=>list.map(o=>`<option value="${o.id}"${o.id === cur ? ' selected' : ''}>${esc(o.name)}</option>`).join('');
+    const sel = (v, cur, label)=>`<option value="${v}"${v === cur ? ' selected' : ''}>${label}</option>`;
+    return `
+    <div class="eyebrow">Multiplayer</div>
+    <h2>Hrát s <span style="color:var(--napalm)">kamarády</span></h2>
+    <div id="mmRunning"></div>
+    <div class="mm-cols">
+    <div class="mm-sec">
+      <h3>Servery</h3>
+      <div class="mm-srvs" id="srvList"></div>
+      <div class="mm-msg" id="srvMsg"></div>
+    </div>
+    <div class="mm-sec" id="mmHostSec">
+      <h3>Založit hru</h3>
+      <p style="margin:0">Na tvém počítači se spustí server, kamarádi se připojí k tobě.</p>
+      <div class="mm-form">
+        <label for="hName">Název hry<small>uvidí ho ostatní ve vyhledávání</small></label><input type="text" id="hName" maxlength="32" value="${esc(name)}">
+        <label for="hMap">Mapa</label><select id="hMap">${opt(MAPS, h.map)}</select>
+        <label for="hMode">Režim</label><select id="hMode">${opt(MODES, h.mode)}</select>
+        <label for="hBots">Boti na tým<small>doplní prázdná místa v týmu</small></label><div class="rng"><input type="range" id="hBots" min="0" max="8" step="1" value="${h.bots ?? 5}"><b id="hBotsV">${h.bots ?? 5}</b></div>
+        <label for="hDiff">Obtížnost botů</label><select id="hDiff">${sel('easy', h.diff, 'Lehká')}${sel('normal', h.diff || 'normal', 'Střední')}${sel('hard', h.diff, 'Těžká')}</select>
+        <label for="hRmin">Délka kola<small>přidá se čas za splněné cíle; v lobby jde změnit</small></label><select id="hRmin">${[10, 15, 20, 25, 30, 45, 60].map(m=>`<option value="${m}"${(h.rmin || 25) === m ? ' selected' : ''}>${m} min</option>`).join('')}</select>
+        <label for="hTod">Denní doba</label><select id="hTod">${sel('dawn', h.tod, 'Ráno, mlha')}${sel('day', h.tod || 'day', 'Den')}${sel('dusk', h.tod, 'Soumrak')}</select>
+        <label for="hWeather">Počasí</label><select id="hWeather">${sel('clear', h.weather || 'clear', 'Jasno')}${sel('rain', h.weather, 'Monzun')}</select>
+        <label for="hCheck">Kontrola zásahů<small>proti podvádění</small></label><input type="checkbox" id="hCheck"${h.hitcheck === false ? '' : ' checked'}>
+      </div>
+      <p id="hNote" style="font-size:12px;margin:8px 0 0">${MAPS.length < 2 ? 'Další mapy a režimy přibydou.' : ''}</p>
+      <button type="button" class="btn primary" id="hStart" style="margin-top:10px">Spustit server</button>
+      <div class="mm-msg" id="hMsg"></div>
+    </div>
+    <div class="mm-sec">
+      <h3>Připojit se</h3>
+      <div class="mm-joinrow" style="margin-top:8px"><input id="jIp" maxlength="60" autocomplete="off" placeholder="adresa hostitele, třeba 26.123.45.67" aria-label="Adresa hostitele"><button type="button" class="btn" id="jGo">Připojit</button></div>
+      <button type="button" class="btn" id="jFind" style="width:100%;margin-top:8px">Vyhledat hry v síti (Radmin, domácí síť)</button>
+      <div class="mm-found" id="jFound"></div>
+      <div class="mm-msg" id="jMsg"></div>
+    </div>
+    </div>`;
+  },
+};
+
+// ---------------------------------------------------------------- připojení a vyhledání (společné pro panel i okno multiplayeru)
+const msgTo = el => (t, err)=>{ if(el){ el.textContent = t; el.classList.toggle('err', !!err); } };
+async function join(addr, msg, go){
+  addr = String(addr || '').trim().replace(/^[a-z]+:\/\//i, '').split('/')[0];
+  if(!/^[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(addr)){ msg('Tohle nevypadá jako adresa. Zadej ji třeba takhle: 26.123.45.67', true); return; }
+  const hp = addr.includes(':') ? addr : addr + ':8067';
+  msg(`Zkouším ${hp}…`);
+  let info = null;
+  try { const ctl = new AbortController(); setTimeout(()=>ctl.abort(), 4000); info = await fetch(`http://${hp}/info`, { signal:ctl.signal, cache:'no-store' }).then(r=>r.json()); } catch {}
+  if(!info || info.static){ msg('Na téhle adrese hra neodpovídá. Zkontroluj adresu, Radmin VPN a jestli má hostitel založenou hru.', true); return; }
+  ls.set('d67last', addr);
+  tick(1400);
+  location.href = `/?host=${encodeURIComponent(hp)}&mp=1${go ? '&go=1' : ''}`;      // go=1: po načtení rovnou načítací obrazovka a výběr strany
+}
+async function find(out, btn, msg){
+  out.textContent = ''; btn.disabled = true; msg('Hledám hry v síti…');
+  let list = []; try { list = await APP.findGames(); } catch {}
+  btn.disabled = false;
+  const others = list.filter(g=>!g.self);
+  msg(others.length ? `Nalezené hry: ${others.length}. Klikni a připojíš se.` : 'Žádnou cizí hru jsem nenašel. Má hostitel založenou hru, zapnutý Radmin a povolený firewall?', !others.length);
+  for(const g of others){
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn';
+    b.innerHTML = `<b>${esc(g.name || g.host || g.pc)}</b>${esc(g.ip)}:${g.port} · ${esc(g.pc)} · hráčů ${g.players} · ${g.lobby ? 'čeká se v lobby' : 'hra běží'}${g.ver != VER ? ' · jiná verze v' + esc(g.ver) : ''}`;
+    b.addEventListener('click', ()=>join(`${g.ip}:${g.port}`, msg, true));
+    out.append(b);
+  }
+}
+const lastAddr = ()=>{ const v = ls.get('d67last', ''); return typeof v === 'string' ? v : ''; };
+
+// ---------------------------------------------------------------- seznam serverů
+// Pevné servery (třeba Dev server) jsou v public/servers.json – stačí tam doplnit adresu.
+// Vlastní servery si každý hráč přidá tlačítkem „Přidat server“ (pamatuje si je prohlížeč / aplikace).
+// U každého se každých 5 s zjišťuje: běží / neběží, jiná verze, název, mapa, hráči, lobby nebo hra, odezva v ms.
+async function serverList(){
+  let base = []; try { base = await fetch('servers.json', { cache:'no-store' }).then(r=>r.json()); } catch {}
+  const mine = ls.get('d67servers', []);
+  return [...(Array.isArray(base) ? base : []).filter(s=>s && String(s.addr || '').trim()).map(s=>({ ...s, fixed:true })), ...(Array.isArray(mine) ? mine : [])];      // v54: pevný server bez adresy se neukazuje (dřív svítil jako „offline / bez adresy“ a pletl)
+}
+async function probe(addr){
+  const hp = addr.includes(':') ? addr : addr + ':8067', t0 = performance.now();
+  try { const ctl = new AbortController(); setTimeout(()=>ctl.abort(), 3000);
+    const i = await fetch(`http://${hp}/info`, { signal:ctl.signal, cache:'no-store' }).then(r=>r.json());
+    return i.static ? { ok:false } : { ok:true, ms:Math.round(performance.now() - t0), i };
+  } catch { return { ok:false }; }
+}
+function mountServers(box, msgEl){
+  if(!box) return;
+  const msg = msgTo(msgEl), state = new Map();
+  const validAddr = a => /^[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(a);
+  async function render(){
+    const list = await serverList();
+    box.textContent = '';
+    for(const s of list){
+      const st = state.get(s.addr), has = validAddr(s.addr || '');
+      const row = document.createElement('button'); row.type = 'button'; row.className = 'mm-srv';
+      const cls = !has ? 'na' : !st ? 'wait' : !st.ok ? 'off' : st.i.ver !== VER ? 'ver' : 'on';
+      const n = st?.ok ? (st.i.list || []).filter(p=>!p.bot).length : 0;
+      const sub = !has ? (s.note || 'adresa zatím není doplněná (public/servers.json)')
+        : !st ? `${s.addr} · zjišťuji…`
+        : !st.ok ? `${s.addr} · neběží`
+        : `${s.addr} · ${esc(st.i.map || '')} · hráčů ${n} · ${st.i.lobby ? 'lobby' : 'hra běží'} · ${st.ms} ms${st.i.ver !== VER ? ' · jiná verze v' + esc(st.i.ver) + (APP ? ' – klikni na server a dej Aktualizovat' : '') : ''}`;
+      row.innerHTML = `<i class="dot ${cls}"></i><b>${esc(s.name || s.addr)}${st?.ok && st.i.name && st.i.name !== s.name ? ' <span class="nm">· ' + esc(st.i.name) + '</span>' : ''}</b><span class="go">${cls === 'on' ? 'Připojit' : cls === 'off' ? 'Offline' : ''}</span><small>${sub}</small>`;
+      row.disabled = cls !== 'on' && cls !== 'ver';
+      row.addEventListener('click', ()=>join(s.addr, msg, true));
+      if(!s.fixed){ const x = document.createElement('span'); x.className = 'rm'; x.title = 'Odebrat'; x.textContent = '×';
+        x.addEventListener('click', e=>{ e.stopPropagation(); ls.set('d67servers', ls.get('d67servers', []).filter(o=>o.addr !== s.addr)); render(); }); row.append(x); }
+      box.append(row);
+    }
+    // přidat vlastní server
+    const add = document.createElement('div'); add.className = 'mm-joinrow mm-srvadd';
+    add.innerHTML = `<input maxlength="32" placeholder="název (třeba Pepův server)" aria-label="Název serveru"><input maxlength="60" placeholder="adresa (IP nebo doména)" aria-label="Adresa serveru"><button type="button" class="btn">Přidat server</button>`;
+    const [nm, ad, bt] = add.children;
+    for(const el of [nm, ad]) el.addEventListener('keydown', e=>e.stopPropagation());
+    bt.addEventListener('click', ()=>{ const a = ad.value.trim().replace(/^[a-z]+:\/\//i, '').split('/')[0];
+      if(!validAddr(a)){ msg('Adresa serveru: IP nebo doména, třeba 85.12.34.56 nebo hra.mojedomena.cz', true); return; }
+      const mine = ls.get('d67servers', []).filter(o=>o.addr !== a); mine.push({ name:nm.value.trim() || a, addr:a }); ls.set('d67servers', mine); msg(''); render(); poll(); });
+    box.append(add);
+  }
+  async function poll(){
+    if(!box.isConnected) return;
+    const list = await serverList();
+    await Promise.all(list.filter(s=>validAddr(s.addr || '')).map(async s=>{ state.set(s.addr, await probe(s.addr)); }));
+    if(box.isConnected && !box.contains(document.activeElement)) render();
+    setTimeout(poll, 5000);
+  }
+  render(); poll();
+}
+
+// výpis serveru: posledních pár desítek řádků, řádky kontroly zásahů zvýrazněné
+async function showLog(pre){
+  if(!APP || !pre.isConnected) return;
+  const st = await APP.status();
+  pre.innerHTML = st.log.length ? st.log.slice(-80).map(l=>`<span${/\[kontrola\]/.test(l) ? ' class="k"' : ''}>${esc(l)}</span>`).join('\n') : '(zatím nic)';
+  pre.scrollTop = pre.scrollHeight;
+  setTimeout(()=>showLog(pre), 2000);
+}
+
+// ---------------------------------------------------------------- ovládání menu
+let audioOn = false, fromMain = false;
+const tick = (f = 1100)=>{ if(audioOn) A.click(f, 0.035, 0.1); };
+root.addEventListener('pointerdown', ()=>{ if(!audioOn){ audioOn = true; A.initAudio(); } }, { capture:true });      // zvuk jde zapnout až po kliknutí (pravidlo prohlížečů)
+
+function showMain(){ root.classList.remove('hidden'); $('menu').classList.add('hidden'); closePanel(); setTimeout(()=>root.querySelector('.mm-nav button[data-act="mp"]')?.focus(), 0); pollServer(); }
+function showMultiplayer(){ root.classList.add('hidden'); closePanel(); $('menu').classList.remove('hidden'); }
+function openPanel(kind){
+  panel.innerHTML = `<button type="button" class="mm-x" data-close>Zavřít · Esc</button>` + PANELS[kind](); panel.classList.remove('hidden'); panel.dataset.kind = kind; panel.scrollTop = 0;
+  if(kind === 'campaign') renderCampaign();
+  if(kind === 'guide') wireGuide(panel, ()=>tick(1000));
+  for(const b of root.querySelectorAll('.mm-nav button')) b.classList.toggle('on', b.dataset.act === kind);
+  if(kind === 'mp') wireMp(); else if(kind === 'mphost') wireHost(); else (panel.querySelector('.mm-choice button') || panel.querySelector('[data-close]'))?.focus();
+}
+function closePanel(){ panel.classList.add('hidden'); panel.dataset.kind = ''; for(const b of root.querySelectorAll('.mm-nav button.on')) b.classList.remove('on'); }
+
+root.querySelector('.mm-nav').addEventListener('click', e=>{
+  const b = e.target.closest('button[data-act]'); if(!b) return;
+  tick(b.dataset.act === 'mp' ? 1400 : 1100);
+  const act = b.dataset.act;
+  if(act === 'mp' && HOST) showMultiplayer();                 // už připojený k hostiteli: rovnou seznam serverů
+  else if(act === 'mp'){ if(panel.dataset.kind === 'mpsel' || panel.dataset.kind === 'mphost') closePanel(); else { openPanel('mpsel'); b.classList.add('on'); } }      // jinak nejdřív volba: připojit se, nebo vytvořit server
+  else if(act === 'quit') APP?.quit();
+  else if(act === 'update') doUpdate(b);      // v54: stáhnout novou verzi z GitHubu
+  else if(act === 'download') location.href = '/stahnout';      // stránka s balíkem hry pro Windows (jen v prohlížeči)
+  else if(act === 'settings') openSettingsMain(b);      // otevře původní okno Nastavení nad hlavním menu
+  else if(panel.dataset.kind === act) closePanel();
+  else openPanel(act);
+});
+panel.addEventListener('click', e=>{
+  if(e.target.closest('[data-close]')){ tick(900); closePanel(); root.querySelector('.mm-nav button[data-act]')?.focus(); return; }
+  const go = e.target.closest('[data-go]'); if(go){ tick(1300); location.href = go.dataset.go; return; }
+  if(e.target.closest('[data-mpjoin]')){ tick(1400); showMultiplayer(); return; }
+  const op = e.target.closest('[data-open]'); if(op){ e.preventDefault(); tick(1100); openPanel(op.dataset.open); return; }
+  const ks = e.target.closest('[data-keys-set]'); if(ks){ tick(1100); openSettingsMain(ks); return; }
+  const m = e.target.closest('[data-mise]'); if(m){ tick(1000); renderCampaign(+m.dataset.mise); return; }
+  if(e.target.closest('[data-cpback]')){ tick(900); renderCampaign(); }
+});
+
+// ---------------------------------------------------------------- kampaň: přehled 20 misí s mapkami (public/kampan)
+let CAMP = null;
+async function renderCampaign(n){
+  const box = $('cpBox'); if(!box) return;
+  if(!CAMP) CAMP = await fetch('kampan/kampan.json').then(r=>r.json()).catch(()=>null);
+  if(!$('cpBox')) return;
+  if(!CAMP){ box.innerHTML = '<div class="eyebrow">Kampaň</div><h2>Kampaň</h2><p>Soubor kampan/kampan.json chybí – nahraj do složky public celou složku <code>kampan</code>.</p>'; return; }
+  const all = CAMP.acts.flatMap(a=>a.missions.map(m=>({ ...m, act:a })));
+  const img = m=>`kampan/mise${String(m.n).padStart(2, '0')}.jpg`;
+  if(n){
+    const m = all.find(x=>x.n === n); if(!m) return;
+    const prev = all.find(x=>x.n === n - 1), next = all.find(x=>x.n === n + 1);
+    box.innerHTML = `<div class="eyebrow">Kampaň · Dějství ${m.act.id} – ${esc(m.act.name)}</div>
+      <h2><span style="color:var(--napalm)">${m.n}.</span> ${esc(m.name)}</h2>
+      <div class="cp-det"><img src="${img(m)}" alt="Mapka mise ${m.n}"><div>
+        <p style="font-family:var(--mono);font-size:12px;letter-spacing:.06em">${esc(m.place)} · ${esc(m.len)}${m.kind ? ' · ' + esc(m.kind) : ''}</p>
+        <p style="color:var(--fg);font-size:15px">${esc(m.text)}</p>${m.notes.map(t=>`<div class="nt">${esc(t)}</div>`).join('')}
+        <p style="margin-top:14px" id="cpState">Stav: <b style="color:var(--fg)">scénář</b> – mise zatím není postavená v editoru.</p>
+        <button type="button" class="btn primary hidden" id="cpPlay" style="width:100%;margin:6px 0 0;padding:11px;font-size:14px" data-go="./?mission=mise${String(m.n).padStart(2, '0')}">▶ Hrát misi</button>
+        <div class="mm-joinrow" style="grid-template-columns:1fr 1fr;margin-top:10px">
+          <button type="button" class="btn" data-cpback>← Všechny mise</button>${DEV_TOOLS ? `<button type="button" class="btn primary" style="margin:0;font-size:13px;padding:10px" data-go="editor.html?tab=mission&campaign=${m.n}">Postavit v editoru misí</button>` : ''}</div>
+        <div class="mm-joinrow" style="grid-template-columns:1fr 1fr;margin-top:8px">${prev ? `<button type="button" class="btn" data-mise="${prev.n}">‹ ${prev.n}. ${esc(prev.name)}</button>` : '<span></span>'}${next ? `<button type="button" class="btn" data-mise="${next.n}">${next.n}. ${esc(next.name)} ›</button>` : ''}</div>
+      </div></div>`;
+    panel.scrollTop = 0;
+    // postavená mise (public/missions/miseNN.json) se dá rovnou hrát
+    fetch(`missions/mise${String(m.n).padStart(2, '0')}.json`, { cache:'no-store' }).then(r=>r.ok ? r.json() : null).then(d=>{
+      if(!d || !$('cpPlay')) return; $('cpPlay').classList.remove('hidden');
+      $('cpState').innerHTML = `Stav: <b style="color:#a9c77a">postavená v editoru</b> – ${d.units?.length || 0} jednotek, ${d.objectives?.length || 0} úkolů.`; }).catch(()=>{});
+    return;
+  }
+  box.innerHTML = `<div class="eyebrow">Kampaň · scénář · zatím se nedá hrát</div>
+    <div class="cp-head"><h2 style="margin-bottom:4px">${esc(CAMP.title).replace(':', ':<span style="color:var(--napalm)">')}</span></h2></div>
+    <p class="lead">${esc(CAMP.sub)}. Klikni na misi a uvidíš ji celou s mapkou.</p>
+    <img class="cp-osa" src="kampan/casova-osa.jpg" alt="Časová osa kampaně">
+    <div class="cp-act"><h3>Postavy</h3><div class="cp-chars">${CAMP.chars.map(c=>`<div><b>${esc(c.name)}</b>${esc(c.text)}</div>`).join('')}</div></div>
+    ${CAMP.acts.map(a=>`<div class="cp-act"><h3>Dějství ${a.id} · ${esc(a.name)}<small>${esc(a.when)} · mise ${a.missions[0].n}–${a.missions[a.missions.length - 1].n}</small></h3>
+      <div class="cp-grid">${a.missions.map(m=>`<button type="button" class="cp-m" data-mise="${m.n}"><img loading="lazy" src="${img(m)}" alt=""><span class="t"><b><span>${m.n}</span>${esc(m.name)}</b><small>${esc(m.place)} · ${esc(m.len)}</small><p>${esc(m.text)}</p></span></button>`).join('')}</div></div>`).join('')}`;
+}
+// po zavření Nastavení se vrátit do hlavního menu (game.js by jinak ukázal okno multiplayeru)
+// (game.js pošle událost d67:settingsClosed; dřív se po zavření omylem ukázalo i okno multiplayeru)
+addEventListener('d67:settingsClosed', ()=>{ closePanel(); root.querySelector('.mm-nav button[data-act="settings"]')?.focus(); });
+// hra se v pozadí ještě může načítat – okno Nastavení patří game.js, tak se na něj chvíli počká
+function openSettingsMain(btn){
+  closePanel();
+  if(window.__d67openSettings){ window.__d67openSettings('main'); return; }
+  const sm = btn.querySelector('small'), was = sm?.textContent; if(sm) sm.textContent = 'chvilku, hra se načítá…';
+  const t0 = performance.now(), iv = setInterval(()=>{
+    if(window.__d67openSettings || performance.now() - t0 > 20000){ clearInterval(iv); if(sm) sm.textContent = was;
+      if(window.__d67openSettings && !root.classList.contains('hidden')) window.__d67openSettings('main'); }
+  }, 150);
+}
+
+// panel Vytvořit server (v aplikaci spustí vlastní server, v prohlížeči nastaví ten, který na tomhle počítači už běží)
+async function wireHost(){
+  const bots = $('hBots'); bots.addEventListener('input', ()=>{ $('hBotsV').textContent = bots.value; });
+  // typ serveru: běžná hra (Brod u Ba Lang), nebo dev server (plochá zkušební mapa, editor za běhu přes F8)
+  { const box = $('hType'), map = $('hMap'), TN = { balang:'mapa Brod u Ba Lang, hra na cíle', dev:'plochá zkušební mapa, N = stavění ve hře, F6 = editor' };
+    // typ a mapa jdou spolu: Dev server = dev mapa, Běžná hra = ostatní mapy (zatím jen Brod u Ba Lang)
+    const show = ()=>{ const dev = map.value === 'dev' || map.value === 'mesto'; for(const b of box.querySelectorAll('button')) b.setAttribute('aria-pressed', String((b.dataset.type === 'dev') === dev));
+      $('hTypeNote').textContent = dev ? 'N = stavění ve hře, F6 = editor' : 'hra na cíle'; $('hMapNote').textContent = (MAPS.find(m=>m.id === map.value) || {}).note || ''; };
+    box.addEventListener('click', e=>{ const b = e.target.closest('[data-type]'); if(!b) return; map.value = b.dataset.type === 'dev' ? 'dev' : (MAPS.find(m=>m.id !== 'dev') || MAPS[0]).id; tick(900); show(); });
+    map.addEventListener('change', show); show(); }
+  const hMsg = msgTo($('hMsg')), netBox = $('hNet'), netInfo = $('hNetInfo');
+  for(const el of [$('hName')]) el.addEventListener('keydown', e=>e.stopPropagation());
+  let ips = [], port = APP ? 8067 : (+location.port || 80), net = ls.get('d67net', 'radmin');
+  try { const i = await fetch('/info', { cache:'no-store' }).then(r=>r.json()); ips = i.ips || []; if(!APP && i.port) port = i.port; } catch {}
+  if(!panel.contains(netBox)) return;      // panel se mezitím zavřel
+  const rad = ips.filter(a=>a.startsWith('26.')), lan = ips.filter(a=>/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a));
+  const adr = a => `<b class="adr">${esc(a)}:${port}</b>`;
+  const NET = {
+    radmin: ()=>rad.length ? `Kamarádi musí být s tebou ve stejné síti <b>Radmin VPN</b>. V seznamu serverů zadají adresu:<br>${rad.map(adr).join(' ')}` : 'Radmin VPN na tomhle počítači teď neběží. Zapni ho, vytvoř síť (nebo se připoj ke kamarádově) a otevři tohle okno znovu – ukážu ti adresu.',
+    lan: ()=>lan.length ? `Pro hráče ve stejné domácí síti nebo na stejné Wi-Fi. Zadají adresu:<br>${lan.map(adr).join(' ')}` : 'Nenašel jsem adresu v domácí síti. Je počítač připojený k routeru?',
+    public: ()=>`Bez VPN, přes internet. Na routeru nastav přesměrování portu <b>TCP ${port}</b> na tento počítač${lan[0] ? ' (' + esc(lan[0]) + ')' : ''} a kamarádům dej svou <b>veřejnou IP adresu</b> s portem, třeba 85.12.34.56:${port}. Veřejnou adresu najdeš v nastavení routeru. Bez přesměrování portu se nikdo nepřipojí.`,
+    other: ()=>`Jiná VPN (Hamachi, ZeroTier, Tailscale…): kamarádi zadají tvou adresu v té síti a port ${port}.${ips.length ? '<br>Adresy tohoto počítače: ' + ips.map(adr).join(' ') : ''}`,
+  };
+  const showNet = ()=>{ for(const b of netBox.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.net === net)); netInfo.innerHTML = NET[net]() + '<small>Když se kamarád nepřipojí, spusť jednou POVOLIT-FIREWALL.bat ve složce hry.</small>'; };
+  if(!NET[net]) net = 'radmin'; showNet();
+  netBox.addEventListener('click', e=>{ const b = e.target.closest('[data-net]'); if(!b) return; net = b.dataset.net; ls.set('d67net', net); tick(900); showNet(); });
+  if(APP){      // server už běží (třeba po návratu do menu): vstoupit, nebo vypnout
+    const st = await APP.status().catch(()=>null);
+    if(st?.running && panel.contains(netBox)){
+      $('mmRunning').innerHTML = `<div class="mm-join" style="margin-top:6px"><label class="f">Tvůj server běží</label><div style="font-size:14px">${esc(st.opts?.name || 'Delta 67')}</div>
+        <div class="mm-joinrow" style="grid-template-columns:1fr 1fr;margin-top:10px"><button type="button" class="btn primary" style="margin:0;font-size:13px;padding:10px" id="rIn">Vstoupit do hry</button><button type="button" class="btn" id="rStop">Vypnout server</button></div></div>`;
+      $('rIn').addEventListener('click', ()=>{ location.href = `/?host=127.0.0.1:${st.port}&mp=1&go=1`; });
+      $('rStop').addEventListener('click', async ()=>{ await APP.stop(); tick(700); openPanel('mphost'); });
+      $('mmHostSec').classList.add('hidden');
+    }
+  }
+  $('hStart').addEventListener('click', async ()=>{
+    const b = $('hStart'), label = b.textContent, o = { ...ls.get('d67host', {}), name:$('hName').value.trim() || 'Delta 67', bots:+bots.value, diff:$('hDiff').value };
+    o.map = $('hMap').value; if(APP) Object.assign(o, { mode:$('hMode').value, rmin:+$('hRmin').value, tod:$('hTod').value, weather:$('hWeather').value, hitcheck:$('hCheck').checked });
+    ls.set('d67host', o); b.disabled = true; b.textContent = APP ? 'Spouštím server…' : 'Nastavuji server…'; hMsg('');
+    if(APP){
+      const r = await APP.host(o).catch(e=>({ ok:false, error:String(e) }));
+      if(r.ok){ tick(1400); if(r.foreign) hMsg('Na tomhle počítači už server běží (třeba přes START.bat). Připojuji tě k němu.'); location.href = `/?host=127.0.0.1:${r.port}&mp=1&go=1`; return; }
+      b.disabled = false; b.textContent = label; hMsg(`${r.error || 'Server se nepodařilo spustit.'}${r.log?.length ? '\n' + r.log.join('\n') : ''}`, true); return;
+    }
+    let r = null; try { r = await fetch('/host-setup', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ name:o.name, bots:o.bots, diff:o.diff, map:o.map }) }).then(x=>x.ok ? x.json() : null); } catch {}
+    if(r?.ok){ tick(1400); location.href = '/?mp=1&go=1'; return; }
+    b.disabled = false; b.textContent = label; hMsg('Server nastavení nepřijal. Běží na tomhle počítači START.bat ve stejné verzi hry?', true);
+  });
+  setTimeout(()=>$('hName')?.focus(), 0);
+}
+
+// panel Multiplayer v aplikaci (původní, už se neotevírá)
+async function wireMp(){
+  const bots = $('hBots'); bots.addEventListener('input', ()=>{ $('hBotsV').textContent = bots.value; });
+  const hMsg = msgTo($('hMsg')), jMsg = msgTo($('jMsg')), ip = $('jIp');
+  mountServers($('srvList'), $('srvMsg'));
+  ip.value = lastAddr();
+  ip.addEventListener('keydown', e=>{ if(e.code === 'Enter' || e.code === 'NumpadEnter') join(ip.value, jMsg, true); e.stopPropagation(); });
+  $('jGo').addEventListener('click', ()=>join(ip.value, jMsg, true));
+  $('jFind').addEventListener('click', ()=>find($('jFound'), $('jFind'), jMsg));
+  // server už běží (třeba po návratu do menu): vstoupit, nebo vypnout
+  const st = await APP.status().catch(()=>null);
+  if(st?.running){
+    $('mmRunning').innerHTML = `<div class="mm-join" style="margin-top:6px"><label class="f">Tvůj server běží</label><div style="font-size:14px">${esc(st.opts?.name || 'Delta 67')}</div>
+      <div class="mm-joinrow" style="grid-template-columns:1fr 1fr;margin-top:10px"><button type="button" class="btn primary" style="margin:0;font-size:13px;padding:10px" id="rIn">Vstoupit do hry</button><button type="button" class="btn" id="rStop">Vypnout server</button></div></div>`;
+    $('rIn').addEventListener('click', ()=>{ location.href = `/?host=127.0.0.1:${st.port}&mp=1&go=1`; });
+    $('rStop').addEventListener('click', async ()=>{ await APP.stop(); tick(700); openPanel('mp'); });
+    $('mmHostSec').classList.add('hidden');
+  }
+  $('hStart').addEventListener('click', async ()=>{
+    const o = { name:$('hName').value.trim() || 'Delta 67', map:$('hMap').value, mode:$('hMode').value, bots:+bots.value, diff:$('hDiff').value, rmin:+$('hRmin').value, tod:$('hTod').value, weather:$('hWeather').value, hitcheck:$('hCheck').checked };
+    ls.set('d67host', o);
+    const b = $('hStart'); b.disabled = true; b.textContent = 'Spouštím server…'; hMsg('');
+    const r = await APP.host(o).catch(e=>({ ok:false, error:String(e) }));
+    if(r.ok){
+      tick(1400);
+      if(r.foreign) hMsg('Na tomhle počítači už server běží (třeba přes START.bat). Připojuji tě k němu.');
+      location.href = `/?host=127.0.0.1:${r.port}&mp=1&go=1`;
+      return;
+    }
+    b.disabled = false; b.textContent = 'Spustit server';
+    hMsg(`${r.error || 'Server se nepodařilo spustit.'}${r.log?.length ? '\n' + r.log.join('\n') : ''}`, true);
+  });
+  setTimeout(()=>$('hStart')?.focus(), 0);
+}
+
+// šipky nahoru/dolů projíždějí položky, Esc zavře panel nebo vrátí z multiplayeru do hlavního menu
+addEventListener('keydown', e=>{
+  const mainOn = !root.classList.contains('hidden'), settingsOn = !$('settings').classList.contains('hidden');
+  if(settingsOn) return;
+  if(mainOn && (e.code === 'ArrowDown' || e.code === 'ArrowUp') && !e.target.closest?.('.mm-panel')){
+    const items = [...root.querySelectorAll('.mm-nav button')], i = items.indexOf(document.activeElement);
+    const n = i < 0 ? 0 : (i + (e.code === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[n].focus(); tick(800); e.preventDefault();
+  } else if(e.code === 'Escape'){
+    if(mainOn && !panel.classList.contains('hidden')) closePanel();
+    else if(!mainOn && !$('menu').classList.contains('hidden') && $('hud').classList.contains('hidden')) showMain();      // jen dokud se nehraje
+  }
+});
+
+// návrat z okna multiplayeru
+{ const card = document.querySelector('#menu .card'), b = document.createElement('button');
+  b.type = 'button'; b.className = 'btn mm-menuback'; b.textContent = '← Hlavní menu';
+  b.addEventListener('click', ()=>{ tick(900); showMain(); });
+  card?.prepend(b); }
+
+// ---------------------------------------------------------------- okno multiplayeru: seznam serverů → načítací obrazovka → výběr strany
+// Seznam: server, ze kterého je stránka (START.bat) nebo ke kterému jsem připojený, pevné servery z public/servers.json (Dev server),
+// vlastní přidané servery a v aplikaci i hry nalezené v síti. Klik vybere, dvojklik nebo „Připojit“ připojí.
+const G = ()=>window.__d67 || {};
+const validAddr = a => /^[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(a || '');
+const fullAddr = a => a.includes(':') ? a : a + ':8067';
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+const sameAddr = (a, b)=>{ const n = x=>fullAddr(String(x)).replace(/^(localhost|\[::1\])(?=:)/, '127.0.0.1'); return n(a) === n(b); };
+const TIPS = [
+  'Ctrl a C jsou dřep, Z je leh. Vleže zbraň míň kope a boti tě hůř vidí.',
+  'Nálož zvedneš tím, že k ní dojdeš. U cíle drž F. Odjištěná tiká jako budík – obránce ji zneškodní držením F.',
+  'S dokumenty se nedá sprintovat. Když nosič padne, leží na zemi 20 s a obránce je dotykem vrátí.',
+  'Q a E jsou výklony. Vykoukni zpoza stromu a tělo zůstane kryté.',
+  'Granátník: M79 střílí obloukem, miř podle čárek 50 / 100 / 140 m. Za B-40 nikdy nestůj – plamen popálí.',
+  'Kdo dřepí v křoví a nehýbe se, toho bot často nenajde ani zblízka. Výstřel tě prozradí.',
+  'Medik ošetří spoluhráče držením F. Kulometčík stejně podává munici.',
+  'Klávesa M ukáže mapu, Tab skóre, I inventář. V bedně na základně doplníš dýmovnice a obvazy.',
+  'Vietcong může do tunelů. Vchod je ve svahu u základny a poklopy jsou ve vesnicích.',
+];
+{
+  const table = $('sbTable'), detail = $('sbDetail'), go = $('sbGo'), msg = msgTo($('sbMsg'));
+  const state = new Map();      // klíč řádku → { ok, ms, i } (odpověď /info)
+  let rows = [], sel = String(ls.get('d67sel', '') || ''), found = [], appSrv = null, pollT2 = 0, curStatic = false, autoGo = params.get('go') === '1';
+  const stOf = r => r ? state.get(r.key) : null;
+  async function build(){
+    const out = [], taken = [];
+    const push = r => { if(r.addr && taken.some(a=>sameAddr(a, r.addr))) return; if(r.addr) taken.push(r.addr); out.push(r); };
+    if(HOST) push({ key:'cur', cur:true, addr:HOST, name:HOSTING ? 'Tvůj server' : 'Hostitel', tag:HOSTING ? 'TVŮJ' : 'PŘIPOJENO' });
+    else if(!APP && !curStatic) push({ key:'cur', cur:true, addr:location.host, name:LOCAL ? 'Tenhle počítač' : 'Tenhle server', tag:LOCAL ? 'MÍSTNÍ' : 'PŘIPOJENO' });
+    if(APP && !HOST && appSrv) push({ key:'app', addr:`127.0.0.1:${appSrv.port}`, name:appSrv.opts?.name || 'Tvůj server', tag:'TVŮJ' });
+    for(const s of await serverList()){
+      const a = String(s.addr || '').trim();
+      if(!validAddr(a)){ out.push({ key:'na:' + (s.name || ''), name:s.name || 'Server', note:s.note || 'adresa zatím není doplněná (public/servers.json)', na:true, fixed:true }); continue; }
+      push({ key:'s:' + fullAddr(a), addr:a, name:s.name || a, fixed:!!s.fixed, mine:!s.fixed, tag:s.fixed ? 'STÁLÝ' : '' });
+    }
+    for(const g of found) push({ key:'f:' + g.ip + ':' + g.port, addr:`${g.ip}:${g.port}`, name:g.name || g.host || g.pc, tag:'V SÍTI' });
+    rows = out;
+    if(!rows.some(r=>r.key === sel)) sel = (rows.find(r=>r.cur) || rows.find(r=>stOf(r)?.ok) || rows[0] || {}).key || '';
+  }
+  const humans = i => (i.list || []).filter(p=>!p.bot).length, botsN = i => (i.list || []).filter(p=>p.bot).length;
+  function stateText(r){
+    const st = stOf(r);
+    if(r.na) return ['na', 'bez adresy']; if(!st) return ['wait', 'zjišťuji…']; if(!st.ok) return ['off', 'offline'];
+    if(st.i.ver !== VER) return ['ver', `jiná verze v${st.i.ver ?? '?'}`];
+    return ['on', st.i.mission ? 'mise' : st.i.lobby ? (st.i.startIn > 0 ? 'začíná…' : 'lobby') : 'hra běží'];
+  }
+  function render(){
+    const keep = table.scrollTop;
+    table.textContent = '';
+    const h = document.createElement('div'); h.className = 'sbrow h'; h.innerHTML = '<span></span><span>Server</span><span>Mapa</span><span>Hráči</span><span>Stav</span><span>Odezva</span><span></span>'; table.append(h);
+    if(!rows.length){ const e = document.createElement('div'); e.className = 'sbempty'; e.textContent = 'V seznamu není žádný server. Přidej adresu hostitele dole, nebo spusť START.bat a obnov stránku.'; table.append(e); }
+    for(const r of rows){
+      const st = stOf(r), [cls, txt] = stateText(r), i = st?.ok ? st.i : null;
+      const row = document.createElement('div'); row.className = 'sbrow' + (r.key === sel ? ' sel' : '') + (cls === 'off' || cls === 'na' ? ' off' : ''); row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(r.key === sel)); row.dataset.key = r.key;
+      row.innerHTML = `<i class="dot ${cls}"></i><span><b>${esc(i?.name || r.name)}${r.tag ? `<span class="tag">${r.tag}</span>` : ''}</b><small>${esc(r.na ? r.note : i?.name && i.name !== r.name ? r.name + ' · ' + r.addr : r.addr)}</small></span>`
+        + `<span>${i ? esc(i.map || '') : '–'}</span><span class="mono">${i ? `${humans(i)} ${humans(i) === 1 ? 'hráč' : humans(i) >= 2 && humans(i) <= 4 ? 'hráči' : 'hráčů'}${botsN(i) ? ' +' + botsN(i) + ' b.' : ''}` : '–'}</span><span class="mono">${txt}</span><span class="mono">${st?.ok ? st.ms + ' ms' : '–'}</span>`
+        + (r.mine ? '<span class="rm" title="Odebrat ze seznamu">×</span>' : '<span></span>');
+      row.addEventListener('click', e=>{
+        if(e.target.classList.contains('rm')){ ls.set('d67servers', ls.get('d67servers', []).filter(o=>!sameAddr(o.addr, r.addr))); refresh(); return; }
+        select(r.key); });
+      row.addEventListener('dblclick', ()=>{ select(r.key); connect(); });
+      table.append(row);
+    }
+    table.scrollTop = keep;
+    const on = rows.filter(r=>stOf(r)?.ok).length; $('sbCount').textContent = rows.length ? `běží ${on} z ${rows.filter(r=>!r.na).length}` : '';
+    renderDetail();
+  }
+  const upd = { busy:false, done:false, msg:'' };      // stav aktualizace z hostitele (v53)
+  function renderDetail(){
+    const r = rows.find(x=>x.key === sel), st = stOf(r), i = st?.ok ? st.i : null;
+    go.disabled = !i; go.textContent = !r ? 'Vyber server' : !i ? (r.na ? 'Server nemá adresu' : st ? 'Server neběží' : 'Zjišťuji…') : i.lobby ? 'Připojit · do lobby' : 'Připojit · do hry';
+    if(!r){ detail.innerHTML = '<div style="color:var(--muted)">Vyber server v seznamu vlevo.</div>'; return; }
+    if(!i){ detail.innerHTML = `<h3>${esc(r.name)}</h3><div class="ad">${esc(r.addr || '')}</div><div style="color:var(--muted)">${r.na ? esc(r.note) : st ? 'Server neodpovídá. Běží u hostitele hra? Je zapnutý Radmin VPN a povolený firewall?' : 'Zjišťuji stav…'}</div>`; return; }
+    const side = t => (i.list || []).filter(p=>p.team === t).sort((a, b)=>(a.bot - b.bot) || a.id - b.id).map(p=>`<div class="${p.bot ? 'bot' : ''}">${esc(p.name)}${p.bot ? ' · bot' : p.id === i.host ? ' · hostitel' : ''}</div>`).join('') || '<div class="bot">nikdo</div>';
+    detail.innerHTML = `<h3>${esc(i.name || r.name)}</h3><div class="ad">${esc(r.cur && !HOST ? location.host : fullAddr(r.addr))}</div>
+      <dl><dt>Mapa</dt><dd>${esc(i.map || '?')}</dd><dt>Režim</dt><dd>${i.mission ? 'Mise: ' + esc(i.mission) : 'Útok a obrana – 6 cílů'}</dd>
+      <dt>Stav</dt><dd>${i.lobby ? (i.startIn > 0 ? `lobby, hra začíná za ${Math.ceil(i.startIn/1000)} s` : 'lobby, čeká se na start') : 'hra běží, nastoupíš rovnou do boje'}</dd>
+      <dt>Hráči</dt><dd>${humans(i)} · botů ${botsN(i)} · odezva ${st.ms} ms</dd></dl>
+      <div class="sbpl"><div><h4 class="us">US ARMY · útočí</h4><div>${side('us')}</div></div><div><h4 class="vc">VIETCONG · brání</h4><div>${side('vc')}</div></div></div>
+      ${i.ver !== VER ? `<div class="warn">Jiná verze hry: server má v${esc(i.ver ?? '?')}, ty v${VER}. ${APP?.update && +i.ver > VER ? (upd.msg ? esc(upd.msg) : 'Stáhni si ji rovnou odsud – stahují se jen změněné soubory a hra se pak sama spustí znovu.') + (upd.busy || upd.done ? '' : '<br><button class="btn" id="sbUpd" style="margin-top:8px">Aktualizovat hru na v' + esc(i.ver) + '</button>')
+        : +i.ver < VER ? 'Hostitel má starší verzi – ať si hru aktualizuje.' : 'Vezmi si od hostitele stejnou verzi (AKTUALIZOVAT.bat vedle exe), jinak hra nemusí fungovat.'}</div>` : ''}`;
+    // v53: aktualizace přímo z hostitele (exe) – podepsané vydání, jen změněné soubory, potom se hra spustí znovu
+    $('sbUpd')?.addEventListener('click', async ()=>{
+      upd.busy = true; upd.msg = 'Stahuji aktualizaci…'; renderDetail();
+      APP.onUpdate?.(st=>{ upd.msg = `Stahuji aktualizaci: ${st.i}/${st.n} souborů · ${(st.done/1e6).toFixed(1)} z ${(st.total/1e6).toFixed(1)} MB`; const w = detail.querySelector('.warn'); if(w) w.textContent = 'Jiná verze hry. ' + upd.msg; });
+      const res = await APP.update(r.cur && !HOST ? location.host : fullAddr(r.addr)).catch(e=>({ ok:false, error:String(e && e.message || e) }));
+      upd.busy = false; upd.done = !!(res.ok && res.restart);
+      upd.msg = res.ok ? (res.restart ? `Hotovo – verze ${res.ver}, hra se za chvilku sama spustí znovu.` : 'Server nemá novější podepsané vydání, než už máš. Hostitel ať spustí AKTUALIZACE-PRO-KAMARADY.bat.') : 'Aktualizace se nepovedla: ' + (res.error || '?');
+      renderDetail();
+    });
+  }
+  function select(k){ if(sel !== k){ sel = k; ls.set('d67sel', k); tick(900); } render(); }
+  async function pollAll(){
+    clearTimeout(pollT2);
+    if($('menu').classList.contains('hidden')){ pollT2 = setTimeout(pollAll, 2500); return; }
+    if(APP && !HOST) appSrv = await APP.status().then(s=>s.running ? s : null).catch(()=>null);
+    if(!HOST && !APP){ const t0 = performance.now(); try { const i = await fetch('/info', { cache:'no-store' }).then(r=>r.json()); curStatic = !!i.static; if(!curStatic) state.set('cur', { ok:true, ms:Math.round(performance.now() - t0), i }); } catch { state.set('cur', { ok:false }); } }
+    await build();
+    await Promise.all(rows.filter(r=>r.addr && !(r.cur && !HOST)).map(async r=>{ state.set(r.key, await probe(r.addr)); }));
+    if(!rows.some(r=>r.key === sel) || !sel) await build();
+    render();
+    if(autoGo){ const c = rows.find(r=>r.cur); if(c && stOf(c)?.ok){ autoGo = false; sel = 'cur'; enterGame(); } else if(c && stOf(c)){ autoGo = false; msg('Hostitel neodpovídá. Zkus to znovu tlačítkem Připojit.', true); } }
+    pollT2 = setTimeout(pollAll, 4000);
+  }
+  const refresh = ()=>{ msg(''); pollAll(); };
+  function connect(){
+    const r = rows.find(x=>x.key === sel), st = stOf(r);
+    if(!r){ msg('Vyber server v seznamu.', true); return; }
+    if(!st?.ok){ msg('Tenhle server teď neběží.', true); return; }
+    try { localStorage.setItem('d67name', $('name').value.trim().slice(0, 18)); } catch {}
+    tick(1400);
+    if(r.cur) enterGame(); else join(r.addr, msg, true);
+  }
+  go.addEventListener('click', connect);
+  $('sbRefresh').addEventListener('click', ()=>{ tick(900); refresh(); });
+  table.addEventListener('keydown', e=>{
+    const i = rows.findIndex(r=>r.key === sel);
+    if(e.code === 'ArrowDown' || e.code === 'ArrowUp'){ const n = rows[Math.max(0, Math.min(rows.length - 1, i + (e.code === 'ArrowDown' ? 1 : -1)))]; if(n) select(n.key); e.preventDefault(); e.stopPropagation(); }
+    else if(e.code === 'Enter' || e.code === 'NumpadEnter'){ connect(); e.preventDefault(); }
+  });
+  const addName = $('sbAddName'), addAddr = $('sbAddAddr'), clean = v => String(v || '').trim().replace(/^[a-z]+:\/\//i, '').split('/')[0];
+  for(const el of [addName, addAddr, $('name')]) el.addEventListener('keydown', e=>{ e.stopPropagation(); if(el === addAddr && (e.code === 'Enter' || e.code === 'NumpadEnter')) join(addAddr.value, msg, true); });
+  $('sbAdd').addEventListener('click', ()=>{ const a = clean(addAddr.value);
+    if(!validAddr(a)){ msg('Adresa serveru: IP nebo doména, třeba 26.123.45.67 nebo hra.mojedomena.cz', true); return; }
+    const mine = ls.get('d67servers', []).filter(o=>!sameAddr(o.addr, a)); mine.push({ name:addName.value.trim() || a, addr:a }); ls.set('d67servers', mine);
+    addName.value = addAddr.value = ''; sel = 's:' + fullAddr(a); ls.set('d67sel', sel); refresh(); });
+  $('sbDirect').addEventListener('click', ()=>join(addAddr.value, msg, true));
+  addAddr.value = lastAddr() && !HOST ? lastAddr() : '';
+  if(APP){ const f = $('sbFind'); f.hidden = false; f.addEventListener('click', async ()=>{ f.disabled = true; msg('Hledám hry v síti…'); let l = []; try { l = await APP.findGames(); } catch {} f.disabled = false; found = l.filter(g=>!g.self); msg(found.length ? `V síti nalezeno her: ${found.length}.` : 'V síti jsem žádnou cizí hru nenašel.', !found.length); pollAll(); }); }
+  // aplikace: vlastní server (výpis, vypnutí), odpojení od hostitele
+  { const x = $('sbExtra');
+    if(HOSTING && APP){ x.innerHTML = `<div class="mm-joinrow" style="grid-template-columns:1fr 1fr;margin-top:10px"><button type="button" class="btn" id="hvLog">Výpis serveru</button><button type="button" class="btn" id="hvStop">Vypnout server</button></div><pre class="mm-log hidden" id="hvPre"></pre>`;
+      $('hvStop').addEventListener('click', async ()=>{ await APP.stop(); location.href = '/'; });
+      $('hvLog').addEventListener('click', ()=>{ const pre = $('hvPre'); pre.classList.toggle('hidden'); if(!pre.classList.contains('hidden')) showLog(pre); }); }
+    else if(HOST){ x.innerHTML = `<button type="button" class="btn" id="hvLeave" style="width:100%;margin-top:8px">Odpojit od hostitele</button>`; $('hvLeave').addEventListener('click', ()=>{ location.href = '/?mp=1'; }); }
+  }
+
+  // ---- načítací obrazovka mapy (než jsou modely a textury v paměti a spojení navázané), potom výběr strany
+  const scr = $('loadscr'), tsel = $('teamsel');
+  let loadT = 0, tipT = 0, inFlow = false;
+  const hideFlow = ()=>{ clearInterval(loadT); clearInterval(tipT); scr.classList.add('hidden'); tsel.classList.add('hidden'); inFlow = false; };
+  function backToList(){ hideFlow(); if(params.get('go')){ params.delete('go'); history.replaceState(null, '', location.pathname + '?' + params.toString()); } table.focus(); }
+  function enterGame(){
+    if(inFlow) return; inFlow = true; msg('');
+    const g = G(), i = stOf(rows.find(r=>r.cur))?.i || {}, t0 = performance.now();
+    $('lsSrv').textContent = (i.name || (HOST ? 'Hostitel ' + HOST : 'Místní hra')) + (i.lobby ? ' · lobby' : ' · hra běží');
+    $('lsMap').textContent = i.map || g.map?.name || 'Mapa';
+    $('lsMode').textContent = i.mission ? 'Mise: ' + i.mission : 'Dva břehy · obě strany útočí i brání, obě mají omezené posily';
+    const KL = { cap:'obsadit', bomb:'donést nálož a odpálit', docs:'ukrást dokumenty a odnést' };
+    $('lsObj').innerHTML = (g.map?.objectives || []).map(o=>`<div class="${o.team}"><b>${esc(o.id)}</b>${esc(o.name)} <small>· ${o.team === 'us' ? 'USA' : 'Vietcong'}: ${KL[o.kind] || ''}</small></div>`).join('');
+    let tip = Math.floor(Math.random()*TIPS.length); const nextTip = ()=>{ $('lsTip').textContent = TIPS[tip++ % TIPS.length]; }; nextTip(); tipT = setInterval(nextTip, 4500);
+    try { const mc = g.mapCanvas?.(), c = $('lsCanvas'); if(mc){ const x = c.getContext('2d'); x.drawImage(mc, 0, 0, c.width, c.height);
+      const P = v => (v + mc.half)/(mc.half*2)*c.width; x.font = '700 15px "IBM Plex Mono", monospace'; x.textAlign = 'center'; x.textBaseline = 'middle';
+      for(const o of g.map.objectives){ const px = P(o.x), pz = P(o.z); x.beginPath(); x.arc(px, pz, 12, 0, 7); x.fillStyle = o.team === 'us' ? '#d9cca0' : '#e48a32'; x.fill(); x.lineWidth = 2; x.strokeStyle = '#14160f'; x.stroke(); x.fillStyle = '#14160f'; x.fillText(o.id, px, pz + 1); } } } catch {}
+    $('lsFill').style.width = '0%'; scr.classList.remove('hidden'); tsel.classList.add('hidden'); $('lsBack').focus();
+    loadT = setInterval(()=>{
+      const pct = Math.max(0, Math.min(100, g.loadPct?.() ?? 100)), ws = g.wsState?.() ?? 1, el = performance.now() - t0;
+      $('lsFill').style.width = Math.min(pct, el/22) + '%';
+      $('lsText').textContent = ws === 3 || (ws !== 1 && el > 12000) ? 'Server neodpovídá. Vrať se zpět a zkus to znovu.' : ws !== 1 ? 'Navazuji spojení se serverem…' : pct < 100 ? `Načítám modely a textury… ${pct} %` : 'Hotovo';
+      if(pct >= 100 && ws === 1 && el > 2200){ clearInterval(loadT); clearInterval(tipT); showTeams(); }
+    }, 120);
+  }
+  async function showTeams(){
+    // v56: menu běží na džungli; když je server na jiné mapě, načte se před výběrem strany (stejná adresa s go=1)
+    if(window.__d67menuMap){ const u = new URL(location.href); u.searchParams.set('mp', '1'); u.searchParams.set('go', '1'); location.replace(u.toString()); return; }
+    let i = null; try { i = await fetch(INFO_URL, { cache:'no-store' }).then(r=>r.json()); } catch {}
+    if(i?.mission){ pick('auto'); return; }
+    // v53: nové načtení kvůli nastavení grafiky – rovnou zpět do zápasu na stejnou stranu (jen krátce po načtení, ne při ručním obnovení stránky)
+    { const rj = params.get('rejoin'); let t = 0; try { t = +sessionStorage.getItem('d67rejoin') || 0; sessionStorage.removeItem('d67rejoin'); } catch {}
+      if(rj){ params.delete('rejoin'); params.delete('go'); history.replaceState(null, '', location.pathname + '?' + params.toString()); }
+      if((rj === 'us' || rj === 'vc') && Date.now() - t < 90000){ pick(rj); return; } }      // běžící mise: hraje se na straně hráče, není co vybírat
+    const cnt = t => { const l = (i?.list || []).filter(p=>p.team === t), h = l.filter(p=>!p.bot); return `${h.length ? 'Hráči: ' + h.map(p=>esc(p.name)).join(', ') : 'Zatím žádný hráč'}<br>botů ${l.length - h.length}`; };
+    $('tsUS').innerHTML = cnt('us'); $('tsVC').innerHTML = cnt('vc');
+    $('tsSrv').textContent = (i?.name || $('lsSrv').textContent.split(' · ')[0]) + ' · ' + (i?.map || '') + (i?.lobby ? ' · lobby' : ' · hra běží');
+    $('tsNote').textContent = i?.lobby ? 'Stranu můžeš v lobby ještě změnit. Profesi a vzhled si vybereš tam.' : 'Stranu změníš i za hry v pauze (Esc). Profesi vybereš tamtéž.';
+    scr.classList.add('hidden'); tsel.classList.remove('hidden'); tsel.querySelector('.tscard').focus();
+  }
+  function pick(team){
+    const ok = G().startPlaying?.({ team });
+    if(!ok){ $('tsNote').textContent = 'Server není připojený. Vrať se na seznam serverů a zkus to znovu.'; if(tsel.classList.contains('hidden')) backToList(); return; }
+    tick(1400); hideFlow();
+  }
+  for(const b of tsel.querySelectorAll('[data-team]')) b.addEventListener('click', ()=>pick(b.dataset.team));
+  $('tsBack').addEventListener('click', backToList); $('lsBack').addEventListener('click', backToList);
+  addEventListener('keydown', e=>{ if(e.code === 'Escape' && inFlow){ e.stopImmediatePropagation(); backToList(); } }, true);
+  pollAll();
+}
+
+// ---------------------------------------------------------------- stav serveru u položky Multiplayer
+let pollT = 0;
+function pollServer(){
+  clearTimeout(pollT);
+  if(root.classList.contains('hidden')) return;
+  const el = $('mmSrv');
+  if(APP && !HOST){      // aplikace mimo hru: jen jestli běží vlastní server
+    APP.status().then(st=>{ el.className = st.running ? 'ok' : ''; el.textContent = st.running ? `Tvůj server běží · ${st.opts?.name || 'Delta 67'}` : 'Založ hru nebo se připoj ke kamarádovi'; })
+      .catch(()=>{}).finally(()=>{ pollT = setTimeout(pollServer, 3000); });
+    return;
+  }
+  fetch(INFO_URL, { cache:'no-store' }).then(r=>r.json()).then(i=>{
+    const n = (i.list || []).filter(p=>!p.bot).length;
+    el.className = 'ok';
+    el.textContent = i.static ? 'Hra z vlastního disku · připojíš se k hostiteli'
+      : i.ver !== VER ? `Server běží, ale jiná verze (v${i.ver ?? '?'})`
+      : (i.name ? i.name + ' · ' : '') + (i.lobby ? `lobby · ${n ? 'hráčů ' + n : 'zatím nikdo'}` : `hra běží · hráčů ${n}`);
+    if(i.ver !== VER && !i.static) el.className = 'bad';
+  }).catch(()=>{ el.className = 'bad'; el.textContent = HOST ? 'Hostitel neodpovídá' : 'Server neodpovídá · spusť START.bat'; })
+    .finally(()=>{ pollT = setTimeout(pollServer, 3000); });
+}
+
+// ---------------------------------------------------------------- start
+if(params.get('mission')) root.classList.add('hidden');      // mise: místo menu briefing (missionui.js)
+else if(HOST || params.get('mp') === '1') showMultiplayer(); else showMain();

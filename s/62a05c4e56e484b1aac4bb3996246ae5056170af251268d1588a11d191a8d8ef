@@ -1,0 +1,50 @@
+{
+ "format": 1, "kind": "mission", "id": "mise03", "title": "První hlídka", "map": "balang", "campaign": 3,
+ "desc": "Rutinní hlídka po stezce, zvědavé děti u brodu, pak přepadení u brodu.",
+ "briefing": "Léto 1967, ráno na Firebase Kilo. Seržant Coleman vede družstvo na rutinní hlídku džunglí k brodu přes řeku a zpátky. Je to tvoje první hlídka.\n\nDrž se u Colemana, dívej se do korun a do křoví, ne pod nohy. U brodu se prý občas objevují místní – na civilisty se nestřílí.",
+ "tod": "dawn", "weather": "clear",
+ "player": { "team": "us", "cls": "rifle", "x": -118, "z": -46, "yaw": -0.48 },
+ "units": [
+  { "id": "coleman", "name": "Coleman", "team": "us", "x": -121, "z": -44, "count": 1, "behavior": "follow", "cls": "rifle", "spawn": "start", "patrol": [] },
+  { "id": "russo", "name": "Russo", "team": "us", "x": -122, "z": -48, "count": 1, "behavior": "follow", "cls": "mg", "spawn": "start", "patrol": [] },
+  { "id": "doc", "name": "Doc", "team": "us", "x": -124, "z": -45, "count": 1, "behavior": "follow", "cls": "medic", "spawn": "start", "patrol": [] },
+  { "id": "miller", "name": "Miller", "team": "us", "x": -124, "z": -49, "count": 1, "behavior": "follow", "cls": "rifle", "spawn": "start", "patrol": [] },
+  { "id": "deti", "name": "Dítě", "team": "civ", "x": -32, "z": -130, "count": 2, "behavior": "civ", "cls": "rifle", "spawn": "start", "patrol": [] },
+  { "id": "prepad1", "name": "", "team": "vc", "x": 26, "z": -118, "count": 3, "behavior": "ambush", "cls": "rifle", "spawn": "trigger", "patrol": [] },
+  { "id": "prepad2", "name": "", "team": "vc", "x": 22, "z": -136, "count": 2, "behavior": "ambush", "cls": "rifle", "spawn": "trigger", "patrol": [] },
+  { "id": "obchvat", "name": "", "team": "vc", "x": -50, "z": -160, "count": 2, "behavior": "attack", "cls": "rifle", "spawn": "trigger", "patrol": [] }
+ ],
+ "items": [],
+ "objectives": [
+  { "id": "o1", "type": "reach", "text": "Projdi s družstvem džunglí ke stezce u brodu", "x": -72, "z": -118, "r": 12, "shown": true },
+  { "id": "o2", "type": "reach", "text": "Prohlédni brod", "x": -27, "z": -125, "r": 7, "shown": false },
+  { "id": "o3", "type": "kill", "text": "Odraž přepadení", "target": null, "shown": false },
+  { "id": "o4", "type": "reach", "text": "Vrať se na Firebase Kilo", "x": -140, "z": -56, "r": 14, "shown": false }
+ ],
+ "triggers": [
+  { "id": "t1", "name": "Start", "x": -118, "z": -46, "r": 6, "who": "player", "once": true, "actions": [
+    { "do": "msg", "text": "Coleman: Rutinní hlídka k brodu a zpátky. Rozestupy, žádné žvanění." },
+    { "do": "msg", "text": "Russo: Rutinní… Vsadím se, že zase zmokneme.", "wait": 5 },
+    { "do": "msg", "text": "Coleman: Novaku, jdi napřed. Oči do korun a do křoví.", "wait": 10 } ] },
+  { "id": "t2", "name": "Džungle", "x": -92, "z": -92, "r": 14, "who": "player", "once": true, "actions": [
+    { "do": "msg", "text": "Doc: Slyšíte to? … Nic. Jen ptáci." },
+    { "do": "msg", "text": "Russo: Ptáci, co nosí sandály z pneumatik.", "wait": 4 } ] },
+  { "id": "t3", "name": "Děti u brodu", "x": -45, "z": -124, "r": 13, "who": "player", "once": true, "actions": [
+    { "do": "msg", "text": "Russo: Hele, děcka u vody. Neboj, maličká, máme čokoládu." },
+    { "do": "msg", "text": "Coleman: Nestřílet! Jsou to jen děti. Novaku, mrkni na brod.", "wait": 4 } ] },
+  { "id": "t4", "name": "Přepadení", "x": -27, "z": -125, "r": 8, "who": "player", "once": true, "actions": [
+    { "do": "msg", "text": "Doc: Kam ty děti tak najednou zmizely?" },
+    { "do": "spawn", "unit": "prepad1" },
+    { "do": "spawn", "unit": "prepad2" },
+    { "do": "kill", "unit": "miller", "wait": 2.5 },
+    { "do": "msg", "text": "Russo: KONTAKT! Druhý břeh!", "wait": 2.6 },
+    { "do": "msg", "text": "Doc: Miller je zasažený! … Je mrtvý.", "wait": 6 },
+    { "do": "objective", "obj": "o3", "state": "show", "wait": 7 },
+    { "do": "msg", "text": "Coleman: Do krytu! Nevidíš je – střílej na záblesky v křoví!", "wait": 8 },
+    { "do": "spawn", "unit": "obchvat", "wait": 22 },
+    { "do": "msg", "text": "Coleman: Zleva z džungle! Obcházejí nás!", "wait": 23 } ] },
+  { "id": "t5", "name": "Návrat", "x": -140, "z": -56, "r": 14, "who": "player", "once": true, "after": "o3", "actions": [
+    { "do": "msg", "text": "Coleman: Millera vezeme domů. Dobrá práce, Novaku. Tohle byla tvoje první." },
+    { "do": "win", "text": "Družstvo se vrátilo na Firebase Kilo. Miller padl u brodu – první padlý z čety.", "wait": 4 } ] }
+ ]
+}

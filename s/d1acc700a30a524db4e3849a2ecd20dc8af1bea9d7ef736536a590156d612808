@@ -1,0 +1,45 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#888}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+const P = new URLSearchParams(location.search), id = P.get('id') || 'm16';
+if(P.get('fp')){ window.__fp = { [id]: JSON.parse(P.get('fp')) }; }
+const { loadViewmodel } = await import('./weapons.js');
+const W = innerWidth, H = innerHeight;
+const r = new THREE.WebGLRenderer({ antialias:true }); r.setSize(W, H); document.body.appendChild(r.domElement);
+r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.0; r.autoClear = false; r.setScissorTest(true);
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#6f7378');
+sc.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture;
+sc.add(new THREE.HemisphereLight('#dfe6e4', '#3a3628', 1.7)); const d = new THREE.DirectionalLight('#ffe2b4', 1.6); d.position.set(-1, 2, 1); sc.add(d);
+const g2 = new THREE.Group(); g2.scale.setScalar(0.7); sc.add(g2);
+const res = await loadViewmodel(id); const inner = res.inner.clone(); g2.add(inner);
+if(P.get('mag')){ const f = inner.getObjectByName('fpL'); if(f && f.userData.p1){ f.position.fromArray(f.userData.p1); f.quaternion.fromArray(f.userData.q1); } }
+if(P.get('mag')){ const a = inner.getObjectByName('armL'), b = inner.getObjectByName('armLmag'); if(a && b){ a.visible = false; b.visible = true; } }
+if(P.get('lpos')){ const a = inner.getObjectByName('armL'); a.position.set(...P.get('lpos').split(',').map(Number)); }
+const SY = P.get('sy') ? +P.get('sy')*1.2 : res.sightY; const hip = res.info.vmHip ? new THREE.Vector3(...res.info.vmHip) : new THREE.Vector3(0.13, -0.145, -0.3), ads = new THREE.Vector3(0, -SY*0.7, res.info.adsZ ?? -0.2);
+const fpc = new THREE.PerspectiveCamera(55, (W/3)/(H/2)*1.0, 0.01, 10);
+const info = res.info, K = 1.2*0.7;
+const c = P.get('c') ? P.get('c').split(',').map(Number) : [0, -0.03, -0.08], R = +(P.get('r') || 0.26);     // střed a poloviční výška ortho pohledů (souřadnice modelu)
+const oc = (dir, up)=>{ const o = new THREE.OrthographicCamera(-R*K*(W/3)/(H/2), R*K*(W/3)/(H/2), R*K, -R*K, 0.01, 10); const ct = new THREE.Vector3(...c).multiplyScalar(K); o.position.copy(ct).addScaledVector(new THREE.Vector3(...dir).normalize(), 3); o.up.set(...up); o.lookAt(ct); return o; };
+const views = [
+  ['hip', fpc, hip], ['ads', fpc, ads], ['low', fpc, new THREE.Vector3(0.10, -0.02, -0.42)],
+  ['right', oc([1, 0, 0], [0, 1, 0])], ['left', oc([-1, 0, 0], [0, 1, 0])], ['top', oc([0, 1, 0], [0, 0, -1])],
+  ['bottom', oc([0, -1, 0], [0, 0, -1])], ['back', oc([0, 0, 1], [0, 1, 0])], ['front', oc([0, 0, -1], [0, 1, 0])],
+];
+const sel = (P.get('v') || 'hip,ads,low,right,left,top').split(',');
+await new Promise(r=>setTimeout(r, 1500));
+sel.forEach((name, i)=>{
+  const v = views.find(v=>v[0] === name), x = (i % 3) * W/3, y = H - (Math.floor(i/3) + 1) * H/2;
+  r.setViewport(x, y, W/3, H/2); r.setScissor(x, y, W/3, H/2); r.clear();
+  if(v[2]){ g2.position.copy(v[2]); } else g2.position.set(0, 0, 0);
+  { const on = name === 'ads' && !P.get('noirons'), ir = inner.getObjectByName('irons'); if(ir){ ir.visible = on || !!P.get('both'); inner.traverse(o=>{ if(o.name === 'ironHide') o.visible = !on; }); } g2.rotation.x = name === 'ads' ? (res.info.adsPitch || 0) : 0; }
+  g2.updateMatrixWorld(true); r.render(sc, v[1]);
+});
+if(P.get('cross')){ const o = document.createElement('canvas'); o.width = W; o.height = H; o.style.cssText = 'position:absolute;left:0;top:0'; document.body.appendChild(o); const c = o.getContext('2d'); c.strokeStyle = '#ff2020'; c.lineWidth = 1;
+  sel.forEach((name, i)=>{ const cx = (i % 3) * W/3 + W/6, cy = Math.floor(i/3) * H/2 + H/4; c.beginPath(); c.moveTo(cx-40, cy); c.lineTo(cx-4, cy); c.moveTo(cx+4, cy); c.lineTo(cx+40, cy); c.moveTo(cx, cy-40); c.lineTo(cx, cy-4); c.moveTo(cx, cy+4); c.lineTo(cx, cy+40); c.stroke(); }); }
+window.__prof = (bz = 0.004, band = 0.014)=>{ const G = res.gunOnly; G.updateMatrixWorld(true); const inv = G.matrixWorld.clone().invert(), v = new THREE.Vector3(), B = new Map(), Y = res.info.sightY;
+  G.traverse(o=>{ if(!o.isMesh) return; const m = inv.clone().multiply(o.matrixWorld), p = o.geometry.attributes.position; for(let i=0;i<p.count;i++){ v.fromBufferAttribute(p, i).applyMatrix4(m); const k = Math.round(v.z/bz); let e = B.get(k); if(!e){ e = { c:-9, a:-9, w:0 }; B.set(k, e); } if(Math.abs(v.x) < 0.0035 && v.y > e.c) e.c = v.y; if(v.y > e.a) e.a = v.y; if(v.y > Y - band && Math.abs(v.x) > e.w) e.w = Math.abs(v.x); } });
+  return 'Y=' + Y + ' ' + [...B.keys()].sort((a, b)=>a - b).map(k=>{ const e = B.get(k); return (k*bz).toFixed(3) + ':' + (e.c*1000).toFixed(0) + '/' + (e.a*1000).toFixed(0) + '/' + (e.w*1000).toFixed(0); }).join(' '); };
+window.done = true;
+</script></body></html>

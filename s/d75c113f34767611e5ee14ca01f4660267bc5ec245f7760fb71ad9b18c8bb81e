@@ -1,0 +1,3 @@
+// Most pro ukázku: three.webgpu.js + to, co mají jen WebGL sestavy (moduly hry je importují).
+export * from './three.webgpu.js';
+export { ShaderChunk, ShaderLib, UniformsLib, UniformsUtils, WebGLCubeRenderTarget, WebGLRenderer, WebGLUtils } from './three.module.js';

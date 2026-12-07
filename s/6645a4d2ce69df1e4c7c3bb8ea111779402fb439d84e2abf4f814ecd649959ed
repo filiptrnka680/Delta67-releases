@@ -1,0 +1,230 @@
+// ===================================================================
+//  DELTA 67 — mise u hráče: briefing, úkoly na obrazovce, značky cílů, zprávy z rádia, předměty, konec mise
+//  Spouští se adresou ?mission=<název> (soubor public/missions/<název>.json) nebo ?mission=draft (rozpracovaná mise z editoru).
+//  Server (mission.js) posílá zprávy { t:'mis', k:'start' | 'obj' | 'done' | 'new' | 'msg' | 'item' | 'end' }.
+// ===================================================================
+import { CLASSES, WEAPONS, TEAMS } from './map.js';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c=>({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const ls = { get:(k, d)=>{ try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } } };
+const TOD = { dawn:'ráno, mlha', day:'den', dusk:'soumrak', night:'noc (zatím jako soumrak)' };
+const ITEM_COL = { ammo:'#4f5a2e', medkit:'#e8e4da', radio:'#3d4426', docs:'#c9b27a', explosive:'#7a3a22', rice:'#cdbb8c' };
+
+export function createMissionUI(G){
+  const params = new URLSearchParams(location.search);
+  const want = params.get('mission'), fromEditor = params.get('from') === 'editor' || want === 'draft';
+  const S = { on:false, def:null, list:[], title:'', team:'us', items:new Map(), over:false, msgQ:[], msgT:0, t0:0 };
+
+  // ---------------------------------------------------------------- vzhled
+  const css = `
+  body.mission #scorebar, body.mission #objbar, body.mission #capmsg, body.mission #swUS, body.mission #swVC { display:none !important; }
+  body.mission #pause .teams, body.mission #loadoutPause { display:none !important; }      /* v misi se strana ani výstroj nemění */
+  #misBrief,#misEnd{position:fixed;inset:0;z-index:60;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 40%,rgba(10,12,8,.72),rgba(4,5,3,.94));padding:20px;overflow:auto;}
+  #misBrief .card,#misEnd .card{width:min(880px,100%);background:rgba(14,17,12,.95);border:1px solid var(--line);padding:30px 36px 32px;}
+  #misBrief h1,#misEnd h1{font-family:var(--display);font-weight:800;font-size:clamp(40px,6vw,64px);line-height:.95;margin:6px 0 14px;letter-spacing:.01em;}
+  #misBrief h1 span{color:var(--napalm);}
+  #misBrief .brief{font-size:15px;line-height:1.6;color:#e2dcc6;white-space:pre-wrap;max-width:72ch;border-left:2px solid var(--napalm);padding:4px 0 4px 14px;margin:0 0 16px;}
+  #misBrief .meta{display:flex;flex-wrap:wrap;gap:8px 18px;font-family:var(--mono);font-size:12px;letter-spacing:.06em;color:var(--muted);margin-bottom:14px;}
+  #misBrief .meta b{color:var(--fg);font-weight:500;}
+  #misBrief ol{margin:0 0 18px;padding-left:22px;font-size:14px;line-height:1.7;}
+  #misBrief .warn{color:#e0a060;font-size:13px;margin:0 0 12px;}
+  .mis-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;} .mis-btns .btn{padding:11px 18px;font-size:13px;}
+  #misEnd h1.win{color:#a9c77a;} #misEnd h1.lose{color:#d4573a;}
+  #misEnd p{font-size:15px;color:#e2dcc6;margin:0 0 8px;}
+  #misMsg{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:5;max-width:min(760px,80vw);text-align:center;pointer-events:none;
+    font-size:16px;line-height:1.45;color:#f1ead0;text-shadow:0 1px 3px #000,0 0 12px rgba(0,0,0,.8);transition:opacity .4s;}
+  #misMsg.warn{color:#f08060;} #misMsg small{display:block;font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:var(--napalm);margin-bottom:3px;}
+  #misMarks{position:fixed;inset:0;pointer-events:none;z-index:4;}
+  #misMarks div{position:absolute;transform:translate(-50%,-100%);text-align:center;font-family:var(--mono);font-size:11px;color:#f1ead0;text-shadow:0 1px 2px #000;white-space:nowrap;}
+  #misMarks i{display:block;margin:0 auto 2px;width:14px;height:14px;transform:rotate(45deg);border:2px solid #ffd23a;background:rgba(255,210,58,.25);}
+  #misMarks div.edge i{border-color:#ffb020;}
+  #objective .mo{display:grid;grid-template-columns:16px 1fr;gap:6px;align-items:start;margin-top:3px;font-size:12.5px;}
+  #objective .mo i{font-style:normal;color:#ffd23a;} #objective .mo.done{color:#8f8b78;text-decoration:line-through;} #objective .mo.done i{color:#a9c77a;}
+  #objective .mo u{display:block;height:3px;background:rgba(255,255,255,.15);margin-top:3px;text-decoration:none;} #objective .mo u b{display:block;height:100%;background:#ffd23a;}
+  `;
+  document.head.appendChild(Object.assign(document.createElement('style'), { textContent:css }));
+  const marks = Object.assign(document.createElement('div'), { id:'misMarks' }); document.body.appendChild(marks);
+  const msgEl = Object.assign(document.createElement('div'), { id:'misMsg' }); document.body.appendChild(msgEl);
+
+  // ---------------------------------------------------------------- zadání mise a briefing
+  async function loadDef(){
+    if(want === 'draft') return ls.get('d67ed_mission', null);
+    if(!/^[a-z0-9_-]+$/i.test(want)) return null;
+    return fetch(`./missions/${want}.json`, { cache:'no-store' }).then(r=>r.ok ? r.json() : null).catch(()=>null);
+  }
+  function briefing(def){
+    const box = document.createElement('div'); box.id = 'misBrief';
+    if(!def){
+      box.innerHTML = `<div class="card"><div class="eyebrow">Mise</div><h1>Mise nenalezena</h1><p>Soubor <code>public/missions/${esc(want)}.json</code> neexistuje. V editoru misí ji ulož (Uložit), nebo ji spusť tlačítkem Vyzkoušet.</p>
+        <div class="mis-btns"><button class="btn" data-go="editor.html?tab=mission">Editor misí</button><button class="btn" data-go="./">Hlavní menu</button></div></div>`;
+    } else {
+      const team = def.player?.team === 'vc' ? 'vc' : 'us', cls = CLASSES[def.player?.cls] || CLASSES.rifle, w = WEAPONS[cls.w[team]];
+      const shown = (def.objectives || []).filter((o, i)=>o.shown || i === 0);
+      const dirtyMap = fromEditor && ls.get('d67ed_dirty', false);
+      box.innerHTML = `<div class="card">
+        <div class="eyebrow">${def.campaign ? `Kampaň · mise ${def.campaign}` : 'Mise'}${fromEditor ? ' · zkouška z editoru' : ''}</div>
+        <h1>${esc(def.title || 'Mise')}</h1>
+        <div class="meta"><span>Strana <b>${team === 'us' ? 'US Army' : 'Vietcong'}</b></span><span>Profese <b>${esc(cls.name)} · ${esc(w?.name || '')}</b></span><span>Denní doba <b>${TOD[def.tod] || 'den'}</b></span><span>Počasí <b>${def.weather === 'rain' ? 'monzun' : 'jasno'}</b></span></div>
+        ${def.briefing ? `<p class="brief">${esc(def.briefing)}</p>` : ''}
+        ${shown.length ? `<div class="eyebrow" style="margin-bottom:4px">Úkoly</div><ol>${shown.map(o=>`<li>${esc(o.text || 'Úkol')}</li>`).join('')}</ol>` : '<p class="warn">Mise nemá žádný cíl – skončí jen spouštěčem „Mise splněna“, nebo když padneš.</p>'}
+        ${dirtyMap ? '<p class="warn">V editoru máš neuložené úpravy mapy – ve hře se neprojeví, dokud mapu neuložíš a nerestartuješ server.</p>' : ''}
+        <p class="warn" id="misJoinNote" style="display:none"></p>
+        <div class="mis-btns"><button class="btn primary" id="misGo" disabled>Načítám…</button>${fromEditor ? '<button class="btn" data-go="editor.html?tab=mission">← Zpět do editoru</button>' : ''}<button class="btn" data-go="./">Hlavní menu</button></div>
+      </div>`;
+    }
+    box.addEventListener('click', e=>{ const g = e.target.closest('[data-go]'); if(g) location.href = g.dataset.go; });
+    document.body.appendChild(box);
+    if(!def) return;
+    G.applyEnv(def.tod === 'night' ? 'dusk' : def.tod || 'day', def.weather === 'rain' ? 'rain' : 'clear');
+    const go = $('misGo');
+    const ready = setInterval(()=>{ if(G.wsReady()){ go.disabled = false; go.textContent = 'Do akce'; clearInterval(ready); } }, 250);
+    go.addEventListener('click', ()=>{
+      const team = def.player?.team === 'vc' ? 'vc' : 'us', cls = CLASSES[def.player?.cls] ? def.player.cls : 'rifle';
+      G.loadout[team].cls = cls; G.loadout[team].w = CLASSES[cls].w[team];
+      let name = ''; try { name = localStorage.getItem('d67name') || ''; } catch {}
+      if(G.startPlaying({ mission:def, team, name:name || 'Novak' })){ box.remove(); }
+    });
+    setTimeout(()=>go.focus(), 0);
+  }
+
+  // ---------------------------------------------------------------- úkoly, zprávy, předměty
+  function objectiveHud(){
+    const el = $('objective'); if(!el) return;
+    el.innerHTML = `<small>MISE · ${esc(S.title).toUpperCase()}</small>` + (S.list.length ? S.list.map((o, i)=>`<div class="mo${o.state === 'done' ? ' done' : ''}"><i>${o.state === 'done' ? '✓' : '◆'}</i><span>${esc(o.text)}${o.p != null && o.state !== 'done' ? `<u><b style="width:${Math.round(Math.min(1, o.p)*100)}%"></b></u>` : ''}</span></div>`).join('') : '<div class="mo"><i>◆</i><span>Žádný úkol</span></div>');
+  }
+  function say(text, opts = {}){ S.msgQ.push({ text, ...opts }); if(!S.msgT) nextMsg(); }
+  function nextMsg(){
+    const m = S.msgQ.shift(); if(!m){ msgEl.style.opacity = 0; S.msgT = 0; return; }
+    // „Coleman: text“ → jméno nahoře malým písmem (jako rádio v CoD)
+    const k = m.text.indexOf(':'), who = k > 0 && k < 24 ? m.text.slice(0, k) : m.tag || '';
+    msgEl.innerHTML = (who ? `<small>${esc(who.toUpperCase())}</small>` : '') + esc(k > 0 && k < 24 ? m.text.slice(k + 1).trim() : m.text);
+    msgEl.className = m.warn ? 'warn' : ''; msgEl.style.opacity = 1;
+    let dur = Math.min(8000, 2300 + m.text.length*48); if(S.msgQ.length) dur = Math.max(1700, dur*0.6);      // když čekají další zprávy, zkrátit (ať „KONTAKT!“ nepřijde pozdě)
+    S.msgT = setTimeout(nextMsg, dur);
+  }
+  const itemGroup = new G.THREE.Group(); G.scene.add(itemGroup);
+  function setItems(list){
+    for(const c of [...itemGroup.children]) itemGroup.remove(c); S.items.clear();
+    for(const it of list || []){ if(it.gone) continue;
+      const T = G.THREE, g = new T.Group(), col = ITEM_COL[it.type] || '#888', m = new T.MeshLambertMaterial({ color:col, emissive:col, emissiveIntensity:0.12 });
+      const dims = { ammo:[0.6, 0.32, 0.36], medkit:[0.4, 0.22, 0.3], radio:[0.36, 0.5, 0.24], docs:[0.34, 0.06, 0.26], explosive:[0.42, 0.24, 0.24], rice:[0.5, 0.42, 0.4] }[it.type] || [0.4, 0.3, 0.3];
+      const b = new T.Mesh(new T.BoxGeometry(...dims), m); b.position.y = dims[1]/2; b.castShadow = true; g.add(b);
+      if(it.type === 'radio'){ const a = new T.Mesh(new T.CylinderGeometry(0.008, 0.008, 0.8), new T.MeshLambertMaterial({ color:'#222' })); a.position.set(0.12, dims[1] + 0.4, 0); g.add(a); }
+      if(it.type === 'medkit'){ const r = new T.Mesh(new T.BoxGeometry(0.2, 0.01, 0.06), new T.MeshBasicMaterial({ color:'#c22' })), r2 = r.clone(); r.position.y = r2.position.y = dims[1] + 0.006; r2.rotation.y = Math.PI/2; g.add(r, r2); }
+      const y = Math.max(G.map.surface(it.x, it.z).y, G.map.height(it.x, it.z)); g.position.set(it.x, y, it.z); g.rotation.y = (it.x*7.1 + it.z*3.3) % 6.28;
+      itemGroup.add(g); S.items.set(it.id, g);
+    }
+  }
+
+  function start(m){
+    S.on = true; S.over = false; S.title = m.title; S.team = m.team; S.list = m.list || []; S.t0 = performance.now(); S.scenes = m.scenes || []; cineStop();
+    document.body.classList.add('mission'); G.objView.group.visible = false;
+    setItems(m.items); objectiveHud();
+    const first = S.list.find(o=>o.state === 'active');
+    if(first) setTimeout(()=>say('Úkol: ' + first.text, { tag:'Nový úkol' }), 600);
+    $('misEnd')?.remove();
+  }
+  function end(m){
+    S.over = true;
+    if(document.pointerLockElement) document.exitPointerLock();
+    const hidePause = ()=>$('pause')?.classList.add('hidden'); setTimeout(hidePause, 60); setTimeout(hidePause, 400);      // okno pauzy pod výsledkem mise nepatří
+    const t = m.time || 0, box = document.createElement('div'); box.id = 'misEnd';
+    box.innerHTML = `<div class="card"><div class="eyebrow">${esc(S.title)} · ${Math.floor(t/60)}:${String(t%60).padStart(2, '0')}</div>
+      <h1 class="${m.win ? 'win' : 'lose'}">${m.win ? 'Mise splněna' : 'Mise neúspěšná'}</h1><p>${esc(m.text || '')}</p>
+      <div class="eyebrow" style="margin:14px 0 4px">Úkoly</div>${S.list.map(o=>`<div style="font-size:14px;color:${o.state === 'done' ? '#a9c77a' : '#bdb49a'}">${o.state === 'done' ? '✓' : '✗'} ${esc(o.text)}</div>`).join('')}
+      <div class="mis-btns" style="margin-top:18px"><button class="btn primary" id="misAgain">Hrát znovu</button>${fromEditor ? '<button class="btn" data-go="editor.html?tab=mission">← Zpět do editoru</button>' : ''}<button class="btn" data-go="./">Hlavní menu</button></div></div>`;
+    box.addEventListener('click', e=>{ const g = e.target.closest('[data-go]'); if(g) location.href = g.dataset.go; if(e.target.id === 'misAgain') location.reload(); });
+    setTimeout(()=>document.body.appendChild(box), m.win ? 1800 : 2600);
+    G.A.click(m.win ? 1300 : 300, 0.2, 0.5);
+  }
+  function onMsg(m){
+    if(m.k === 'start') return start(m);
+    if(!S.on) return;
+    if(m.k === 'obj'){ S.list = m.list; objectiveHud(); }
+    else if(m.k === 'done'){ say(m.text, { tag:'Splněno' }); G.A.click(1200, 0.12, 0.25); setTimeout(()=>G.A.click(1600, 0.12, 0.2), 120);
+      setTimeout(()=>{ const nx = S.list.find(o=>o.state === 'active'); if(nx && !S.over) say('Úkol: ' + nx.text, { tag:'Nový úkol' }); }, 300); }
+    else if(m.k === 'new'){ say('Úkol: ' + m.text, { tag:'Nový úkol' }); G.A.click(900, 0.1, 0.2); }
+    else if(m.k === 'msg'){ say(m.text, { warn:m.warn }); G.A.click(700, 0.05, 0.12); }
+    else if(m.k === 'item'){ const g = S.items.get(m.id); if(g && m.gone){ itemGroup.remove(g); S.items.delete(m.id); } if(m.text) say(m.text); }
+    else if(m.k === 'scene') cinePlay(m.id);
+    else if(m.k === 'end'){ cineStop(); end(m); }
+  }
+
+  // ---------------------------------------------------------------- značky cílů na obrazovce (kosočtverec + vzdálenost)
+  const v = new G.THREE.Vector3(), pool = [];
+  function frame(){
+    msgEl.style.visibility = $('pause')?.classList.contains('hidden') === false ? 'hidden' : '';
+    if(!S.on){ marks.style.display = 'none'; return; }
+    G.objView.group.visible = false;
+    const act = G.isPlaying() && G.me.alive && !S.over ? S.list.filter(o=>o.state === 'active' && o.x != null) : [];
+    marks.style.display = act.length ? '' : 'none';
+    while(pool.length < act.length){ const d = document.createElement('div'); d.innerHTML = '<i></i><span></span>'; marks.appendChild(d); pool.push(d); }
+    pool.forEach((d, i)=>{ d.style.display = i < act.length ? '' : 'none'; });
+    const W = innerWidth, H = innerHeight;
+    act.forEach((o, i)=>{
+      const d = pool[i], y = G.map.height(o.x, o.z) + 2.2;
+      v.set(o.x, y, o.z).applyMatrix4(G.camera.matrixWorldInverse); const behind = v.z > 0;
+      v.set(o.x, y, o.z).project(G.camera);
+      let sx = (v.x + 1)/2*W, sy = (1 - v.y)/2*H;
+      if(behind){ sx = W - sx; sy = H - 40; }
+      const edge = behind || sx < 30 || sx > W - 30 || sy < 60 || sy > H - 40;
+      sx = Math.max(30, Math.min(W - 30, sx)); sy = Math.max(60, Math.min(H - 40, sy));
+      d.style.left = sx + 'px'; d.style.top = sy + 'px'; d.className = edge ? 'edge' : '';
+      const dist = Math.hypot(G.me.pos.x - o.x, G.me.pos.z - o.z);
+      d.lastChild.textContent = dist < (o.r || 4) && (o.type === 'reach' || o.type === 'hold') ? '' : `${Math.round(dist)} m`;
+    });
+  }
+
+  // spoluhráč, který se připojí do běžící mise přes Multiplayer, dostane od serveru zprávu start; úvodní briefing tu není
+  function roster(m){ if(m.mission && !S.on && !want){ /* počká na zprávu start */ } }
+
+  if(want){
+    // hlavní menu a okno multiplayeru se nezobrazí, místo nich briefing mise
+    document.body.classList.add('mission');
+    loadDef().then(def=>briefing(def));
+  }
+  // ---------------------------------------------------------------- scény: záběry kamery, titulky, dabing
+  // Scéna = řada záběrů. Kamera stojí / obíhá / přibližuje se kolem místa (hráč, jednotka, cíl, bod), dole běží titulek a hraje nahrávka.
+  // Během scény hráč nehraje (server ho na tu dobu skryje před nepřáteli); mezerník nebo Enter přeskočí záběr.
+  let cine = null, cineEl = null, cineAudio = null;
+  const _cp = new G.THREE.Vector3(), _ct = new G.THREE.Vector3();
+  function cineDom(){
+    if(cineEl) return cineEl;
+    cineEl = document.createElement('div'); cineEl.id = 'cine';
+    cineEl.style.cssText = 'position:fixed;inset:0;z-index:60;pointer-events:none;display:none;font-family:"IBM Plex Sans","Segoe UI",Arial,sans-serif';
+    cineEl.innerHTML = '<div style="position:absolute;left:0;right:0;top:0;height:11vh;background:#000"></div><div style="position:absolute;left:0;right:0;bottom:0;height:11vh;background:#000"></div>'
+      + '<div id="cineSub" style="position:absolute;left:8vw;right:8vw;bottom:13vh;text-align:center;color:#f1ecd8;font-size:clamp(16px,2.2vw,28px);line-height:1.35;text-shadow:0 2px 6px #000,0 0 2px #000"></div>'
+      + '<div style="position:absolute;right:18px;bottom:3.5vh;color:#8d8a78;font:12px monospace;letter-spacing:.08em">MEZERNÍK = DALŠÍ ZÁBĚR</div>';
+    document.body.appendChild(cineEl); return cineEl;
+  }
+  function cineShot(i){
+    const h = cine.sc.shots[i]; cine.i = i; cine.t = 0;
+    const base = h.p ? { x:h.p[0], z:h.p[1] } : { x:G.me.pos.x, z:G.me.pos.z };
+    cine.c = { x:base.x, z:base.z, y:G.map.height(base.x, base.z) + 1.2 };
+    const sub = $('cineSub'); if(sub) sub.innerHTML = h.text ? (h.who ? '<b style="color:#e48a32;font-weight:600">' + esc(h.who) + ':</b> ' : '') + esc(h.text) : '';
+    try { cineAudio?.pause(); } catch {} cineAudio = null;
+    if(h.audio){ try { cineAudio = new Audio('./missions/audio/' + encodeURIComponent(h.audio)); cineAudio.volume = 1; cineAudio.play().catch(()=>{}); } catch {} }
+  }
+  function cinePlay(id){
+    const sc = (S.scenes || []).find(x=>x.id === id); if(!sc || !sc.shots.length || S.over) return;
+    cine = { sc, i:0, t:0, last:performance.now() }; cineDom().style.display = 'block'; document.body.classList.add('cine');
+    G.sendMsg({ t:'cine', on:1 }); cineShot(0);
+  }
+  function cineStop(){
+    if(!cine) return; cine = null; if(cineEl) cineEl.style.display = 'none'; document.body.classList.remove('cine');
+    try { cineAudio?.pause(); } catch {} cineAudio = null; G.sendMsg({ t:'cine', on:0 });
+  }
+  function cineNext(){ if(!cine) return; if(cine.i + 1 < cine.sc.shots.length) cineShot(cine.i + 1); else cineStop(); }
+  function cineFrame(){
+    if(!cine) return; const now = performance.now(), dt = Math.min(0.1, (now - cine.last)/1000); cine.last = now; cine.t += dt;
+    const h = cine.sc.shots[cine.i], k = Math.min(1, cine.t/h.dur), e = k*k*(3 - 2*k);
+    const ang = (h.angle + (h.move === 'orbit' ? 40*e : 0))*Math.PI/180, dist = h.dist*(h.move === 'push' ? 1 - 0.35*e : 1), c = cine.c;
+    _cp.set(c.x + Math.sin(ang)*dist, 0, c.z + Math.cos(ang)*dist); _cp.y = Math.max(G.map.height(_cp.x, _cp.z) + 0.4, c.y - 1.2 + h.height);
+    _ct.set(c.x, c.y, c.z); G.camera.position.copy(_cp); G.camera.lookAt(_ct);
+    if(cine.t >= h.dur) cineNext();
+  }
+  addEventListener('keydown', e=>{ if(cine && (e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter')){ e.preventDefault(); e.stopImmediatePropagation(); cineNext(); } }, true);
+  { const st = document.createElement('style'); st.textContent = 'body.cine #hud,body.cine #cross,body.cine #misObj,body.cine #misMarks{visibility:hidden!important}'; document.head.appendChild(st); }
+  return { onMsg, frame, cineFrame, get cine(){ return !!cine; }, roster, objectiveHud, get on(){ return S.on; } };
+}

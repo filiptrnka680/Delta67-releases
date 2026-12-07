@@ -1,0 +1,25 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#888}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<script type="module">
+// kontrola řezu zásobníku: zbraně se zásobníkem vytaženým dolů, pohled zdola zboku
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { loadViewmodel } from './weapons.js';
+const r = new THREE.WebGLRenderer({ antialias:true }); r.setSize(innerWidth, innerHeight); document.body.appendChild(r.domElement);
+r.toneMapping = THREE.ACESFilmicToneMapping;
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#6f7378');
+sc.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture;
+sc.add(new THREE.HemisphereLight('#dfe6e4','#3a3628',1.2)); const d = new THREE.DirectionalLight('#ffe2b4', 2.2); d.position.set(-1,-1,1.5); sc.add(d);
+const ids = (new URLSearchParams(location.search).get('g') || 'm16,ak47,m14,m3a1,k50m').split(','), W = innerWidth/innerHeight;
+const cams = []; let n = 0;
+ids.forEach((id, i)=>{
+  const g = new THREE.Group(); g.position.set((i - (ids.length-1)/2)*0.55, 0, 0); g.rotation.set(-0.5, 0.9, 0); sc.add(g);
+  loadViewmodel(id).then(res=>{ const inner = res.inner.clone(); inner.traverse(o=>{ if(o.name === 'armL' || o.name === 'armR' || o.name?.startsWith('fp')) o.visible = false; });
+    const mag = inner.getObjectByName('mag'); if(mag) mag.position.set(0, -0.09, 0.03);
+    inner.traverse(o=>{ if(o.isMesh && o.material?.name?.includes('arm')) o.visible = false; });
+    g.add(inner); if(++n === ids.length) setTimeout(()=>{ r.render(sc, cam); window.done = true; }, 600); });
+});
+const cam = new THREE.PerspectiveCamera(30, W, 0.01, 10); cam.position.set(0, -0.25, 1.9); cam.lookAt(0, -0.05, 0);
+if(new URLSearchParams(location.search).get('close')){ sc.children.filter(o=>o.isGroup).forEach(g=>{ g.position.set(0,0,0); g.rotation.set(0.9, 1.25, 0); });
+  fetch('models/' + ids[0] + '_meshy.json').then(r=>r.json()).then(i=>{ const mb = i.magBox, c = new THREE.Vector3(0, mb.y*1.2, (mb.z0+mb.z1)/2*1.2).applyEuler(new THREE.Euler(0.9, 1.25, 0)); cam.position.copy(c).add(new THREE.Vector3(0.12, -0.32, 0.42)); cam.lookAt(c.x, c.y - 0.04, c.z); }); }
+</script></body></html>

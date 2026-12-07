@@ -1,0 +1,26 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#888}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<script type="module">
+// zkouška animace ošetřování z vlastního pohledu: ?id=m16&team=us&ks=0.05,0.2,0.4,0.6,0.8,0.97&long=1&P={...}
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+const P = new URLSearchParams(location.search), id = P.get('id') || 'm16', team = P.get('team') || 'us';
+const { loadViewmodel } = await import('./weapons.js'); const { createHealRig } = await import('./healfp.js');
+const W = innerWidth, H = innerHeight, ks = (P.get('ks') || '0.05,0.2,0.4,0.6,0.8,0.97').split(',').map(Number), cols = Math.min(3, ks.length), rows = Math.ceil(ks.length/cols);
+const r = new THREE.WebGLRenderer({ antialias:true }); r.setSize(W, H); document.body.appendChild(r.domElement);
+r.toneMapping = THREE.ACESFilmicToneMapping; r.autoClear = false; r.setScissorTest(true);
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#5d6b52');
+sc.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture;
+sc.add(new THREE.HemisphereLight('#dfe6e4', '#3a3628', 1.7)); const d = new THREE.DirectionalLight('#ffe2b4', 1.6); d.position.set(-1, 2, 1); sc.add(d);
+const res = await loadViewmodel(id, team); const inner = res.inner;
+const fl = inner.getObjectByName('fpL'), fr = inner.getObjectByName('fpR');
+const mL = fl.children[0], mR = fr.children[0];
+{ const g = mL.geometry; g.computeBoundingBox(); const g2 = mR.geometry; g2.computeBoundingBox(); console.log('GEO L', JSON.stringify([g.boundingBox.min.toArray(), g.boundingBox.max.toArray(), mL.userData.elbow, mL.userData.elbowR]), 'R', JSON.stringify([g2.boundingBox.min.toArray(), g2.boundingBox.max.toArray(), mR.userData.elbow]), 'inner.scale', inner.scale.x); }
+const rig = createHealRig(mL, mR, 0.7*inner.scale.x, P.get('P') ? JSON.parse(P.get('P')) : {}); sc.add(rig.group);
+const cam = new THREE.PerspectiveCamera(55, (W/cols)/(H/rows), 0.01, 10);
+await new Promise(r=>setTimeout(r, 1200));
+ks.forEach((k, i)=>{ const x = (i % cols)*W/cols, y = H - (Math.floor(i/cols) + 1)*H/rows;
+  r.setViewport(x, y, W/cols, H/rows); r.setScissor(x, y, W/cols, H/rows); r.clear();
+  rig.update(k, k*(P.get('long') ? 3.4 : 1.7), P.get('show') ? +P.get('show') : Math.min(1, k/0.1, (1 - k)/0.06), !!P.get('long')); sc.updateMatrixWorld(true); r.render(sc, cam); });
+window.done = true;
+</script></body></html>

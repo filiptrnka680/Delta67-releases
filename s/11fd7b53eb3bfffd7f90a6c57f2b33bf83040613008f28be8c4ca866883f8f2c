@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<title>Delta 67 – naše mapa: WebGL vs WebGPU</title>
+<script>
+  // Režim se vybírá adresou (?r=gl / gls / gpu). Podle něj se nastaví, kterou verzi three.js dostanou moduly hry (gfx.js, world.js…).
+  //  gl  = hra jak je dnes: three.js r160, WebGL, naše vlastní shadery (vítr, terén, voda, mizení trávy)
+  //  gls = totéž r160 WebGL, ale ve stejném rozsahu jako WebGPU ukázka (listí bez větru, bez oblohy) – férové porovnání
+  //  gpu = three.js 0.187 WebGPU; terén a voda převedené do TSL (jazyk shaderů pro WebGPU), listí bez větru, bez oblohy
+  window.R = ['gl', 'gls', 'gpu'].includes(new URLSearchParams(location.search).get('r')) ? new URLSearchParams(location.search).get('r') : 'gls';
+  const im = document.createElement('script'); im.type = 'importmap';
+  im.textContent = JSON.stringify({ imports:{ three:R === 'gpu' ? './vendor-webgpu/three-most.js' : './vendor/three.module.min.js', 'three/addons/':'./vendor/addons/' } });
+  document.currentScript.after(im);
+</script>
+<style>
+  html,body{margin:0;height:100%;background:#0d0f0b;color:#e8e2cc;font:13px system-ui,sans-serif;overflow:hidden;}
+  canvas{display:block;}
+  #ui{position:fixed;left:12px;top:12px;width:430px;padding:14px 16px;background:rgba(8,10,7,.86);border:1px solid #3b3a2c;z-index:2;}
+  h1{margin:0 0 4px;font-size:18px;} h1 span{color:#e98a35;}
+  .sub{color:#9a927c;font-size:11.5px;margin-bottom:8px;}
+  .row{display:flex;gap:6px;margin:6px 0;flex-wrap:wrap;}
+  button{font:inherit;background:#1e2018;color:#e8e2cc;border:1px solid #4a4836;padding:6px 10px;cursor:pointer;}
+  button.on{background:#e98a35;color:#111;border-color:#e98a35;font-weight:600;} button:disabled{opacity:.4;cursor:default;}
+  .lbl{font-size:10.5px;color:#9a927c;text-transform:uppercase;letter-spacing:.08em;margin-top:8px;}
+  #stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px;font:600 15px ui-monospace,monospace;}
+  #stats div span{display:block;font:10px system-ui;color:#9a927c;text-transform:uppercase;}
+  .ok{color:#9be07a;} .bad{color:#f07a3c;}
+  #desc{margin-top:6px;font-size:12px;color:#cfc6a8;}
+  table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px;} td,th{padding:3px 4px;border-bottom:1px solid #2c2b20;text-align:right;} th:first-child,td:first-child{text-align:left;}
+  #msg{margin-top:8px;font-size:12px;color:#f0c74a;min-height:16px;}
+  #hide{position:absolute;right:8px;top:8px;padding:2px 8px;}
+</style>
+</head>
+<body>
+<div id="ui">
+  <button id="hide" title="Skrýt / ukázat panel">–</button>
+  <h1>Naše mapa: <span>WebGL vs WebGPU</span></h1>
+  <div class="sub">Skutečná mapa Ba Lang z naší hry – terén, džungle, chýše, základna, tunely – stejná trasa kamery. Bez vojáků, zbraně, post-efektů a sítě.</div>
+  <div class="lbl">Technologie</div>
+  <div class="row">
+    <button data-r="gl" title="three.js r160, WebGL, naše shadery">Hra dnes (WebGL)</button>
+    <button data-r="gls" title="three.js r160, WebGL, stejný rozsah jako WebGPU ukázka">WebGL (jako WebGPU ukázka)</button>
+    <button data-r="gpu" title="three.js 0.187, WebGPU, bez našich shaderů">WebGPU</button>
+  </div>
+  <div id="desc"></div>
+  <div class="lbl">Pohled</div>
+  <div class="row"><button data-v="walk">Hráč v džungli</button><button data-v="fly">Přelet nad mapou (jako menu)</button><button data-v="free">Volná kamera</button></div>
+  <div id="freeHint" class="sub" style="display:none;margin:2px 0 0">Táhni myší = rozhlížení · W A S D = pohyb · Q / E = dolů / nahoru · Shift = rychle. Pohled zůstane stejný i po přepnutí technologie – ideální na porovnání.</div>
+  <div id="stats"><div><span>FPS</span><b id="sF">–</b></div><div><span>Procesor ms</span><b id="sC">–</b></div><div><span>Volání</span><b id="sD">–</b></div><div><span>Trojúh.</span><b id="sT">–</b></div></div>
+  <div class="row" style="margin-top:10px"><button id="bench">▶ Změřit všechny tři (asi 1,5 min)</button><button id="clear">Smazat výsledky</button></div>
+  <div id="msg">Načítám mapu…</div>
+  <table id="tab"></table>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import * as G from './gfx.js';
+import * as W from './world.js';
+import { upgradeTerrain, upgradeStructures } from './terrain2.js';
+import { createMap, setMapEdits, MAP_HALF, GRID_STEP, GRID_N } from './map.js';
+import { batchStatic } from './batch.js';
+const R = window.R, $ = id=>document.getElementById(id), P = new URLSearchParams(location.search);
+let V = ['fly', 'free'].includes(P.get('v')) ? P.get('v') : 'walk';
+const NAME = { gl:'Hra dnes (WebGL)', gls:'WebGL (jako WebGPU ukázka)', gpu:'WebGPU' };
+$('desc').textContent = {
+  gl:'Přesně jak hra kreslí dnes: three.js r160, WebGL, s našimi shadery (vítr v listí, terén ze 4 textur, voda, mizení trávy v dálce).',
+  gls:'Stará technologie (WebGL) ve stejném rozsahu jako WebGPU ukázka: terén a voda naše, listí bez větru, bez oblohy a mizení trávy. Férové srovnání s WebGPU.',
+  gpu:'Nové three.js 0.187 s WebGPU. Terén (4 textury podle mapy) a vodu jsem pro ukázku převedl do TSL – nového jazyka shaderů. Vítr v listí, obloha a mizení trávy převedené nejsou.',
+}[R];
+document.querySelectorAll('[data-r]').forEach(b=>{ b.classList.toggle('on', b.dataset.r === R); b.onclick = ()=>{ const u = new URL(location.href); u.searchParams.set('r', b.dataset.r); u.searchParams.delete('auto'); location.href = u; }; });
+$('hide').onclick = ()=>{ const h = $('ui').dataset.h !== '1'; $('ui').dataset.h = h ? '1' : ''; for(const el of $('ui').children) if(el.id !== 'hide' && el.tagName !== 'H1') el.style.display = h ? 'none' : ''; $('hide').textContent = h ? '+' : '–'; };
+
+// ---------------------------------------------------------------- renderer
+let renderer, isGPU = false;
+if(R === 'gpu'){
+  if(!navigator.gpu){ $('msg').innerHTML = '<span class="bad">Tenhle prohlížeč WebGPU nemá.</span>'; throw new Error('bez WebGPU'); }
+  renderer = new THREE.WebGPURenderer({ antialias:false }); await renderer.init(); isGPU = !!renderer.backend?.isWebGPUBackend;
+} else renderer = new THREE.WebGLRenderer({ antialias:false, powerPreference:'high-performance' });
+renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.86;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// ---------------------------------------------------------------- svět (stejné funkce jako hra)
+const Q = { label:'Ultra', pr:1, shadows:true, shadowSize:2048, veg:1, vegDist:2.2, mist:4, bloom:false, rays:false, smaa:false };
+const edits = await fetch('./maps/balang.json', { cache:'no-store' }).then(r=>r.ok ? r.json() : null).catch(()=>null);
+setMapEdits(edits);
+const map = createMap();
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(G.FOG_COLOR, G.FOG_DENSITY); scene.background = G.FOG_COLOR.clone();
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 900); camera.rotation.order = 'YXZ'; scene.add(camera);
+const TEX0 = W.buildTextures();
+let sky = null; if(R === 'gl'){ sky = G.buildSky2(); scene.add(sky); }
+scene.add(new THREE.HemisphereLight('#c3ccc6', '#6a5638', 1.75));
+const sun = new THREE.DirectionalLight(G.SUN_COLOR, 3.4); sun.castShadow = true; sun.shadow.mapSize.set(Q.shadowSize, Q.shadowSize);
+Object.assign(sun.shadow.camera, { left:-45, right:45, top:45, bottom:-45, near:1, far:400 }); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.06;
+scene.add(sun, sun.target);
+const terrain = upgradeTerrain(W.buildTerrain(map), map); scene.add(terrain);
+const water = G.buildWater2(map); scene.add(water);
+const vegetation = G.buildVegetation2(map, Q, true, { cull:true }); scene.add(vegetation);
+const structures = W.buildStructures(map, 'high'); scene.add(structures); upgradeStructures(structures, TEX0);
+const tunnels = W.buildTunnels(map); tunnels.visible = false; scene.add(tunnels); upgradeStructures(tunnels, TEX0);
+
+// bez našich shaderů: vlastní úpravy materiálů pryč, ShaderMaterial (voda, obloha) → obyčejný materiál
+const plainMat = new Map();
+function simplify(root){
+  if(R === 'gpu') portTSL();
+  root.traverse(o=>{
+    if(o.isInstancedMesh && o.onBeforeShadow !== THREE.Object3D.prototype.onBeforeShadow){ o.onBeforeShadow = THREE.Object3D.prototype.onBeforeShadow; o.onAfterShadow = THREE.Object3D.prototype.onAfterShadow; }      // WebGPU je nevolá – ať mají oba stejně
+    if(!o.isMesh && !o.isPoints && !o.isLine) return;
+    const fix = m=>{
+      if(!m) return m;
+      if(m.isShaderMaterial && m.uniforms?.uLevel && R === 'gls') return m;      // naše voda – ve WebGL zůstává
+      if(m.isNodeMaterial) return m;
+      if(o === terrain && R === 'gls') return m;      // náš terén – ve WebGL zůstává
+      if(m.isShaderMaterial){ if(!plainMat.has(m)) plainMat.set(m, new THREE.MeshLambertMaterial({ color:o === sky ? G.FOG_COLOR : 0x45503a, transparent:!!m.transparent, opacity:m.transparent ? 0.85 : 1, side:m.side })); return plainMat.get(m); }
+      if(m.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile){ m.onBeforeCompile = THREE.Material.prototype.onBeforeCompile; m.customProgramCacheKey = THREE.Material.prototype.customProgramCacheKey; m.needsUpdate = true; }
+      return m;
+    };
+    o.material = Array.isArray(o.material) ? o.material.map(fix) : fix(o.material);
+  });
+}
+// terén bez našeho shaderu by byl bílý (barvy dává až shader ze 4 textur) – náhradní barvy z vah povrchů (tráva, listí, hlína, bahno, skála)
+function plainTerrain(){
+  const g = terrain.geometry, sp = g.attributes.splat, tint = g.attributes.color; if(!sp) return;
+  const C = [[0.30, 0.36, 0.17], [0.31, 0.26, 0.16], [0.42, 0.33, 0.22], [0.26, 0.21, 0.14], [0.38, 0.36, 0.32]];      // tráva, listí, hlína, bahno, skála (lineární barvy)
+  const n = sp.count, col = new Float32Array(n*3);
+  for(let i = 0; i < n; i++){
+    const w = [Math.max(0, 1 - sp.getX(i) - sp.getY(i) - sp.getZ(i) - sp.getW(i)), sp.getX(i), sp.getY(i), sp.getZ(i), sp.getW(i)];
+    for(let c = 0; c < 3; c++){ let v = 0; for(let k = 0; k < 5; k++) v += w[k]*C[k][c]; col[i*3 + c] = v*tint.array[i*3 + c]; }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  terrain.material = new THREE.MeshStandardMaterial({ vertexColors:true, roughness:0.92, metalness:0 });
+}
+// ---- převod do TSL (jen WebGPU): terén a voda – ukázka, jak by vypadal přepis našich shaderů
+let TSL = null; if(R === 'gpu') TSL = await import('./vendor-webgpu/three.tsl.js');
+const ported = new Set();
+function portTSL(){
+  const { Fn, texture, attribute, positionWorld, cameraPosition, uniform, vec2, vec3, vec4, float, normalize, dot, max, pow, mix, smoothstep, reflect, clamp, fract, sin, floor, time } = TSL;
+  const SUN = vec3(G.SUN_DIR.x, G.SUN_DIR.y, G.SUN_DIR.z);
+  if(!ported.has(terrain)){
+    ported.add(terrain);
+    const U = terrain.userData.U, sp = attribute('splat', 'vec4'), tint = attribute('color', 'vec3'), wp = positionWorld.xz;
+    const cG = texture(U.tGrassC.value, wp.div(4)).rgb, cL = texture(U.tLitC.value, wp.div(3.4).add(0.37)).rgb, cD = texture(U.tDirtC.value, wp.div(5)).rgb, cM = texture(U.tMudC.value, wp.div(4.6)).rgb, cR = texture(U.tRockC.value, wp.div(7)).rgb;
+    const mac = clamp(texture(U.tGrassC.value, wp.div(71).add(0.13)).g.mul(1.6).add(texture(U.tLitC.value, wp.div(53)).r.mul(0.9)), 0, 1.6);      // makro variace proti opakování
+    const wG = max(float(0), float(1).sub(sp.x).sub(sp.y).sub(sp.z).sub(sp.w));
+    const col = cG.mul(mac.mul(0.32).add(0.72)).mul(wG).add(cL.mul(sp.x)).add(cD.mul(sp.y)).add(cM.mul(sp.z)).add(cR.mul(sp.w)).mul(tint);
+    const m = new THREE.MeshStandardNodeMaterial({ roughness:0.92, metalness:0 }); m.colorNode = col;
+    terrain.material = m;
+  }
+  scene.traverse(o=>{
+    const w = o.material; if(!o.isMesh || !w?.isShaderMaterial || !w.uniforms?.uLevel || ported.has(o)) return;
+    ported.add(o);
+    // výška terénu pro hloubku vody (poloviční přesnost – ta jde ve WebGPU vyhlazovat)
+    const ht = w.uniforms.uHeight.value, src = ht.image.data, half = new Uint16Array(src.length); for(let i = 0; i < src.length; i++) half[i] = THREE.DataUtils.toHalfFloat(src[i]);
+    const hTex = new THREE.DataTexture(half, ht.image.width, ht.image.height, THREE.RedFormat, THREE.HalfFloatType); hTex.magFilter = hTex.minFilter = THREE.LinearFilter; hTex.needsUpdate = true;
+    const { uLevel, uDeep, uShallow, uSky, uHor, uSunCol, uRefl } = w.uniforms;
+    const MH = MAP_HALF, GS = GRID_STEP, GN = GRID_N;
+    const hsh = p=>fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
+    const nse = p=>{ const i = floor(p), f = fract(p), u = f.mul(f).mul(f.mul(-2).add(3)); return mix(mix(hsh(i), hsh(i.add(vec2(1, 0))), u.x), mix(hsh(i.add(vec2(0, 1))), hsh(i.add(vec2(1, 1))), u.x), u.y); };
+    const wv = p=>nse(p.mul(0.45).add(vec2(0, time.mul(0.22)))).mul(0.55).add(nse(p.mul(1.3).sub(vec2(time.mul(0.15), time.mul(0.35)))).mul(0.3)).add(nse(p.mul(3.7).add(time.mul(0.6))).mul(0.15));
+    const col = Fn(()=>{
+      const W = positionWorld, p = W.xz;
+      const huv = vec2(W.x.add(MH).div(GS).add(0.5).div(GN), W.z.add(MH).div(GS).add(0.5).div(GN));
+      const depth = max(float(uLevel.value).sub(texture(hTex, huv).r), 0);
+      const c0 = wv(p), cx = wv(p.add(vec2(0.12, 0))), cz = wv(p.add(vec2(0, 0.12)));
+      const N = normalize(vec3(c0.sub(cx).mul(1.6), 1, c0.sub(cz).mul(1.6)));
+      const V = normalize(cameraPosition.sub(W));
+      const fres = pow(float(1).sub(max(dot(N, V), 0)), 5).mul(0.62).add(0.04).mul(uRefl.value);
+      const Rf = reflect(V.negate(), N);
+      let sky = mix(vec3(uHor.value.r, uHor.value.g, uHor.value.b), vec3(uSky.value.r, uSky.value.g, uSky.value.b), clamp(Rf.y.mul(1.4), 0, 1));
+      const sunC = vec3(uSunCol.value.r, uSunCol.value.g, uSunCol.value.b);
+      sky = mix(sky, sunC.mul(1.6), pow(max(dot(normalize(Rf), SUN), 0), 9).mul(0.6));
+      const body = mix(vec3(uShallow.value.r, uShallow.value.g, uShallow.value.b), vec3(uDeep.value.r, uDeep.value.g, uDeep.value.b), smoothstep(0, 1.6, depth));
+      let c = mix(body, sky, fres).add(sunC.mul(pow(max(dot(Rf, SUN), 0), 220).mul(4 * uRefl.value)));
+      const shore = float(1).sub(smoothstep(0, 0.22, depth));
+      c = mix(c, vec3(0.42, 0.38, 0.28), shore.mul(0.35).mul(nse(p.mul(3).add(time.mul(0.3))).mul(0.4).add(0.6)));
+      const a = max(mix(0, 0.94, smoothstep(0, 0.35, depth)), fres.mul(smoothstep(0, 0.05, depth)));
+      return vec4(c, a);
+    })();
+    const m = new THREE.MeshBasicNodeMaterial({ transparent:true, depthWrite:false }); m.colorNode = col.rgb; m.opacityNode = col.a;
+    o.material = m;
+  });
+}
+if(R !== 'gl') simplify(scene);
+
+// po načtení modelů (GLTF nahrazují náhradní tvary) se sloučí statické objekty – jako hra od v51
+const tLoad = performance.now();
+let ready = false;
+setTimeout(()=>{
+  if(R !== 'gl') simplify(scene);      // co se mezitím načetlo
+  const a = batchStatic(structures, { cell:48 }), b = batchStatic(tunnels, { cell:48 });
+  ready = true; $('msg').textContent = `Načteno (${((performance.now() - tLoad)/1000).toFixed(1)} s), sloučeno ${a.removed + b.removed} dílů.`;
+  if(P.get('auto')) startBench();
+}, 9000);
+
+// ---------------------------------------------------------------- kamera
+const H = (x, z)=>map.height(x, z);
+// volná kamera: poloha se pamatuje (sessionStorage), takže po přepnutí technologie je pohled stejný
+const FK = 'd67wgpuCam', keys = {};
+let fc = null; try { fc = JSON.parse(sessionStorage.getItem(FK)); } catch {}
+addEventListener('keydown', e=>{ keys[e.code] = true; }); addEventListener('keyup', e=>{ keys[e.code] = false; });
+let drag = false;
+renderer.domElement.addEventListener('mousedown', e=>{ drag = true; if(V !== 'free'){ freeFromCam(); showView('free'); } });
+addEventListener('mouseup', ()=>drag = false);
+addEventListener('mousemove', e=>{ if(!(e.buttons & 1)) drag = false; if(!drag || V !== 'free') return; fc.yaw -= e.movementX*0.003; fc.pitch = Math.max(-1.5, Math.min(1.5, fc.pitch - e.movementY*0.003)); });
+function freeFromCam(){ if(camera.position.lengthSq() < 1){ const v = V; V = 'walk'; placeCam(0); V = v; }      // začátek: místo, kde začíná procházka (ne v řece)
+  const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ'); fc = { x:camera.position.x, y:camera.position.y, z:camera.position.z, yaw:e.y, pitch:e.x }; }
+let fcSave = 0;
+function freeCam(dt){
+  if(!fc) freeFromCam();
+  const sp = (keys.ShiftLeft || keys.ShiftRight ? 40 : 8)*dt, f = new THREE.Vector3(-Math.sin(fc.yaw), 0, -Math.cos(fc.yaw)), r = new THREE.Vector3(Math.cos(fc.yaw), 0, -Math.sin(fc.yaw));
+  const mv = new THREE.Vector3(); if(keys.KeyW) mv.add(f); if(keys.KeyS) mv.sub(f); if(keys.KeyD) mv.add(r); if(keys.KeyA) mv.sub(r);
+  if(mv.lengthSq()){ mv.normalize().multiplyScalar(sp); fc.x += mv.x; fc.z += mv.z; }
+  if(keys.KeyE) fc.y += sp; if(keys.KeyQ) fc.y -= sp;
+  fc.y = Math.max(fc.y, H(fc.x, fc.z) + 0.5);
+  camera.position.set(fc.x, fc.y, fc.z); camera.rotation.set(fc.pitch, fc.yaw, 0, 'YXZ');
+  if(performance.now() - fcSave > 300){ fcSave = performance.now(); sessionStorage.setItem(FK, JSON.stringify(fc)); }
+}
+let lastDt = 0;
+function placeCam(t){
+  if(V === 'free') freeCam(lastDt);
+  else if(V === 'walk'){
+    const a = t*0.06, r = 70, x = Math.cos(a)*r, z = Math.sin(a)*r;
+    camera.position.set(x, Math.max(H(x, z), G.WATER_Y ?? 0) + 1.7, z);
+    camera.rotation.set(-0.04, -a + Math.PI, 0);
+  } else {
+    const a = t*0.05, x = Math.cos(a)*150, z = Math.sin(a)*150;
+    camera.position.set(x, 55, z); camera.lookAt(0, 8, 0);
+  }
+  sun.position.copy(camera.position).add(new THREE.Vector3(G.SUN_DIR?.x ?? 0.5, G.SUN_DIR?.y ?? 0.8, G.SUN_DIR?.z ?? 0.3).normalize().multiplyScalar(150));
+  sun.target.position.copy(camera.position);
+  if(sky) sky.position.copy(camera.position);
+}
+function showView(v){ if(v === 'free' && V !== 'free' && !fc) freeFromCam(); V = v; $('freeHint').style.display = v === 'free' ? '' : 'none'; document.querySelectorAll('[data-v]').forEach(b=>b.classList.toggle('on', b.dataset.v === v)); const u = new URL(location.href); u.searchParams.set('v', v); history.replaceState(null, '', u); }
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick = ()=>{ if(!bench) showView(b.dataset.v); });
+showView(V);
+addEventListener('resize', ()=>{ renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); });
+
+// ---------------------------------------------------------------- výsledky
+const KEY = 'd67wgpuHra';
+const loadRes = ()=>{ try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
+function table(){
+  const res = loadRes(), f = (v, d = 0)=>v == null ? '–' : v.toFixed(d);
+  let h = '<tr><th></th><th>Hráč: FPS / CPU ms</th><th>Přelet: FPS / CPU ms</th></tr>';
+  for(const r of ['gl', 'gls', 'gpu']){ const x = res[r] || {}; h += `<tr><td>${NAME[r]}</td>${['walk', 'fly'].map(v=>`<td>${x[v] ? f(x[v].fps) + ' / ' + f(x[v].cpu, 1) : '–'}</td>`).join('')}</tr>`; }
+  const a = res.gls, b = res.gpu;
+  if(a && b) h += `<tr><td><b>WebGPU proti WebGL bez shaderů</b></td>${['walk', 'fly'].map(v=>{ const k = b[v].fps/a[v].fps; return `<td><b class="${k >= 1.05 ? 'ok' : k <= 0.95 ? 'bad' : ''}">${k >= 1 ? k.toFixed(2) + '× rychlejší' : (1/k).toFixed(2) + '× pomalejší'}</b></td>`; }).join('')}</tr>`;
+  $('tab').innerHTML = h;
+}
+table();
+$('clear').onclick = ()=>{ localStorage.removeItem(KEY); table(); };
+let bench = null;
+$('bench').onclick = ()=>{ if(!ready) return; localStorage.removeItem(KEY); startBench(); };
+function startBench(){ if(R === 'gpu' && !isGPU) return; if(V === 'free') showView('walk'); bench = { list:['walk', 'fly'], i:0, t0:0, phase:'warm', frames:0, cpu:0, res:{} }; showView('walk'); $('bench').disabled = true; }
+
+// ---------------------------------------------------------------- smyčka
+let last = performance.now(), t = 0, fN = 0, fT = 0, cAcc = 0;
+const cull = vegetation.userData.cull;
+renderer.setAnimationLoop(()=>{
+  const now = performance.now(), dt = Math.min(0.05, (now - last)/1000); last = now; t += dt; lastDt = dt;
+  const c0 = performance.now();
+  G.shared2 && (G.shared2.time.value = now/1000); W.shared && (W.shared.time.value = now/1000);
+  placeCam(bench ? (bench.phase === 'meas' ? (now - bench.t0)/1000 : 0) : t);
+  cull?.update(camera, sun);
+  renderer.render(scene, camera);
+  const cpu = performance.now() - c0;
+  fN++; fT += dt; cAcc += cpu;
+  if(fT >= 0.5){ const inf = renderer.info.render; $('sF').textContent = Math.round(fN/fT); $('sC').textContent = (cAcc/fN).toFixed(1); $('sD').textContent = inf.drawCalls ?? inf.calls; $('sT').textContent = ((inf.triangles || 0)/1e6).toFixed(1) + ' M'; fN = 0; fT = 0; cAcc = 0; }
+  if(bench){
+    const b = bench;
+    if(!b.t0) b.t0 = now;
+    else if(b.phase === 'warm' && now - b.t0 > 3000){ b.phase = 'meas'; b.t0 = now; b.frames = 0; b.cpu = 0; }
+    else if(b.phase === 'meas'){ b.frames++; b.cpu += cpu;
+      if(now - b.t0 > 12000){ b.res[b.list[b.i]] = { fps:b.frames/((now - b.t0)/1000), cpu:b.cpu/b.frames }; b.i++;
+        if(b.i < b.list.length){ showView(b.list[b.i]); b.phase = 'warm'; b.t0 = 0; }
+        else { const all = loadRes(); all[R] = b.res; localStorage.setItem(KEY, JSON.stringify(all)); bench = null; table(); $('bench').disabled = false;
+          const next = ['gl', 'gls', 'gpu'].find(r=>!all[r]);
+          if(next){ const u = new URL(location.href); u.searchParams.set('r', next); u.searchParams.set('auto', '1'); location.href = u; return; }
+          $('msg').textContent = 'Hotovo – výsledky jsou v tabulce.'; } }
+    }
+    if(bench) $('msg').textContent = `Měřím: ${NAME[R]} · ${b.list[b.i] === 'walk' ? 'hráč v džungli' : 'přelet'} – nic nemačkej`;
+  }
+});
+</script>
+</body>
+</html>

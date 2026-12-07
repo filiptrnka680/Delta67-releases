@@ -1,0 +1,305 @@
+// ===================================================================
+//  DELTA 67 — polní příručka (návod ke hře)
+//  Otevírá se z hlavního menu (Příručka) a z pauzy. Čísla se berou z pravidel v map.js, takže po změně pravidel sedí sama.
+//  Obrázky jsou v public/guide/*.jpg – když některý chybí, kapitola se zobrazí bez něj.
+// ===================================================================
+import { CLASSES, clsName, clsDesc, CLS_LIMITED, clsLimit, CLS_ITEMS, ITEMS, TX, MORTAR, HEAL, REVIVE, DELIV, TRAPS, US_TICKETS, VC_TICKETS, ROUND_TIME, OBJ, OBJ_TIME, OBJ_RADIUS, AMMO_K, MODE_NAME, NADE, WEAPONS } from './map.js';
+import * as K from './keys.js';
+
+const min = s => { const m = s/60; return (Number.isInteger(m) ? m : m.toFixed(1).replace('.', ',')) + ' min'; };
+const rng = a => `${Math.round(a[0]/60)}–${Math.round(a[1]/60)} min`;
+const fig = (file, cap) => `<figure class="gd-fig"><img src="guide/${file}.jpg" alt="" loading="lazy" onerror="this.parentNode.remove()"><figcaption>${cap}</figcaption></figure>`;
+const ico = id => `<img class="gd-ico" src="icons/${id}.png" alt="" onerror="this.remove()">`;
+const item = (id, n) => `<span class="gd-item">${ico(id)}${n != null ? n + '× ' : ''}${ITEMS[id] ? ITEMS[id].name : id}</span>`;
+const pack = o => Object.entries(o).map(([k, n])=>item(k, n)).join(' ');
+const tbl = (head, rows) => `<div class="gd-tw"><table class="gd-t"><thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+const key = k => `<kbd>${k}</kbd>`;
+const wname = id => WEAPONS[id] ? WEAPONS[id].name : id;
+
+const CHAPTERS = [
+  { id:'zaklady', t:'Základy a výhra', s:'Režim, posily, čas', html:()=>`
+    <p class="gd-lead">Režim <b>${MODE_NAME}</b>: řeka dělí mapu na dva břehy. Američané drží západ se základnou Firebase Kilo, Vietcong východ s vesnicí Ba Lang, táborem a tunely. <b>Obě strany zároveň útočí i brání</b> – každá má tři cíle na cizím břehu a tři vlastní, které si hlídá.</p>
+    ${fig('hud', 'Nahoře lišta cílů: vlevo ÚTOK (co máš splnit), vpravo OBRANA (co bráníš). Uprostřed posily obou stran a čas. Vlevo stav vysílače a jeho body.')}
+    <h4>Jak se vyhrává</h4>
+    ${tbl(['Strana', 'Vyhraje, když'], [
+      ['USA', `splní cíle A, B a C, <b>nebo</b> Vietcongu dojdou posily`],
+      ['Vietcong', `splní cíle D, E a F, <b>nebo</b> Američanům dojdou posily, <b>nebo</b> vyprší čas`]])}
+    <h4>Posily a čas</h4>
+    <ul>
+      <li>Každá strana začíná se <b>${US_TICKETS} posilami</b>. Každá smrt jednu ubere. Když medik padlého zvedne, posila se vrátí.</li>
+      <li>Kolo trvá výchozích <b>${min(ROUND_TIME)}</b>. Hostitel délku mění při zakládání hry nebo v lobby před Startem (10 až 60 minut). Čas hraje pro Vietcong – Američané musí cíle splnit, nebo ho vykrvácet.</li>
+      <li>Splněný cíl Američanů jim přidá čas (3,5 minuty) a posily. Splněný cíl Vietcongu Američanům posily <b>vezme</b>.</li>
+      <li>Američané nastupují ve vlnách po 10 vteřinách. Vietcong nastupuje jednotlivě, o to pomaleji, o kolik cílů už přišel.</li>
+    </ul>
+    <h4>Proč se vyplatí hrát spolu</h4>
+    <p>Bez <b>ženisty</b> (sapéra) nepoběží vysílač. Bez vysílače <b>radista</b> nezavolá minomet a nikdo nenastoupí u <b>medika</b>. Bez medika se nikdo nevyléčí a nezvedne. Zásoby jsou jen na začátku – další se musí dovézt, koupit u vysílače, nebo vzít padlým.</p>` },
+
+  { id:'cile', t:'Cíle', s:'Obsadit, nálož, dokumenty', html:()=>`
+    <p class="gd-lead">Šest cílů, každý se plní jinak. Tři útočíš, tři bráníš.</p>
+    ${tbl(['Cíl', 'Kdo útočí', 'Úkol'], [
+      ['<b>A</b> Sklad rýže (Ba Lang)', 'USA', 'obsadit'], ['<b>B</b> Minometné postavení', 'USA', 'nálož'], ['<b>C</b> Vysílačka', 'USA', 'dokumenty – šifrovací kniha'],
+      ['<b>D</b> Ap Thanh', 'Vietcong', 'obsadit'], ['<b>E</b> Vrtulník na základně', 'Vietcong', 'nálož'], ['<b>F</b> Polní velitelství', 'Vietcong', 'dokumenty – mapy']])}
+    <h4>Obsadit</h4>
+    <p>Stůj do <b>${OBJ_RADIUS} m</b> od cíle. Ukazatel se plní, když je vás u cíle víc než obránců. Sám ho naplníš asi za ${OBJ_TIME} vteřin, ve víc lidech rychleji.</p>
+    <h4>Nálož</h4>
+    <ul>
+      <li>Nálož má na mapě červenou značku. Zvedneš ji tím, že k ní dojdeš.</li>
+      <li>U cíle drž ${key('F')} <b>${OBJ.plant} s</b>. Pak běží <b>${OBJ.fuse} s</b> do výbuchu.</li>
+      <li>Obránce ji zneškodní držením ${key('F')} <b>${OBJ.defuse} s</b>. Za ${OBJ.bombBack} s pak přijde nová.</li>
+      <li>Padlý nosič nálož upustí a zvedne ji kdokoli z jeho strany.</li>
+    </ul>
+    <h4>Dokumenty</h4>
+    <ul>
+      <li>U cíle drž ${key('F')} <b>${OBJ.take} s</b>, pak je odnes na místo předání (značka na mapě). S dokumenty nejde sprintovat.</li>
+      <li>Upuštěné leží ${OBJ.docsGround} s. Obránce je dotykem vrátí, útočník je může zvednout znovu.</li>
+    </ul>` },
+
+  { id:'profese', t:'Profese', s:'Kdo co umí a kolik jich smí být', html:()=>{
+    const rows = Object.keys(CLASSES).map(k=>{ const c = CLASSES[k], same = clsName(k, 'us') === clsName(k, 'vc');
+      const d = clsDesc(k, 'us') === clsDesc(k, 'vc') ? clsDesc(k, 'us') : `<b>USA:</b> ${clsDesc(k, 'us')}<br><b>VC:</b> ${clsDesc(k, 'vc')}`;
+      return [`<b>${same ? clsName(k, 'us') : clsName(k, 'us') + ' / ' + clsName(k, 'vc')}</b>${CLS_LIMITED.includes(k) ? '<br><span class="gd-tag">omezená</span>' : ''}`, `${wname(c.w.us)}<br>${wname(c.w.vc)}`, d]; });
+    return `
+    <p class="gd-lead">Profesi si vybíráš v lobby nebo v pauze (${key('Esc')}). Změna platí od dalšího nástupu.</p>
+    ${fig('profese', 'Výběr profese v pauze. Omezená profese ukazuje, kolik míst je volných.')}
+    ${tbl(['Profese', 'Zbraň USA / VC', 'Co umí'], rows)}
+    <h4>Omezení počtu</h4>
+    <p>Granátník, odstřelovač, ženista / sapér a radista jsou <b>omezené</b>: na stranu smí být jeden na každé čtyři hráče (nejméně jeden). Při osmi hráčích na straně tedy dva. Když je místo plné, nastoupíš jako střelec a hra ti to napíše.</p>
+    <p>Lidé mají přednost před boty – bot ti klíčovou roli uvolní. Boti si sami hlídají, aby v týmu byl ženista, medik a radista.</p>`; } },
+
+  { id:'vysilac', t:'Vysílač a body', s:'Srdce celé strany', html:()=>`
+    <p class="gd-lead">Každá strana má jeden vysílač – vysoký stožár <b>na cizím břehu řeky</b>. Dokud neběží, nejde volat minomet, nastupovat u medika ani nakupovat.</p>
+    ${fig('vysilac', 'Vysílač po zapnutí: na stožáru svítí světlo, vlevo nahoře přibývají body.')}
+    <h4>Zapnutí</h4>
+    <ul>
+      <li>Zapnout ho umí <b>jen ženista (USA) nebo sapér (VC)</b>: u paty stožáru drž ${key('F')} <b>${TX.act} s</b>.</li>
+      <li>Stav vidíš celou dobu vlevo nahoře, včetně toho, jestli běží vysílač nepřítele.</li>
+    </ul>
+    <h4>Body</h4>
+    <ul>
+      <li>Běžící vysílač dává <b>1 bod za ${Math.round(1/TX.rate)} vteřin</b>, nejvýš ${TX.cap} bodů.</li>
+      <li>Body jsou společné pro celou stranu.</li>
+    </ul>
+    ${tbl(['Za co', 'Cena'], [['Minometná palba (radista)', `${TX.mortar} bodů`], ['Nástup padlého u medika', `${TX.spawn} bod`],
+      ...Object.entries(TX.shop).map(([k, c])=>[`${item(k)} u vysílače`, `${c} ${c === 1 ? 'bod' : c < 5 ? 'body' : 'bodů'}`])])}
+    ${fig('obchod', 'U běžícího vysílače klávesou F otevřeš výdej za body. Nástrahy a nálože dostane jen ženista / sapér.')}
+    <h4>Zničení</h4>
+    <ul>
+      <li>Vysílač vydrží <b>${TX.hp}</b> poškození a jde ničit <b>až po zapnutí</b>. Granáty, M79, B-40 i minomet mu ubírají podle vzdálenosti výbuchu – čím blíž, tím víc. Jedna rána ho nesundá.</li>
+      <li><b>Nálož C-4 nebo svazek TNT položený u paty ho zničí najednou.</b> Nálože se nedají házet, jen pokládat.</li>
+      <li>Zničený vysílač je pryč <b>do konce kola</b> a znovu zapnout nejde. Nasbírané body zůstanou a dají se dál utrácet, nové už nepřibudou.</li>
+    </ul>` },
+
+  { id:'zasoby', t:'Zásoby', s:'Výbava, bedny, prohledávání', html:()=>`
+    <p class="gd-lead">Zásob je málo a každá smrt je zmenšuje. Plnou výbavu dostaneš jen jednou za kolo.</p>
+    <h4>Co dostaneš při nástupu</h4>
+    <ul>
+      <li><b>První nástup v kole:</b> plná výbava profese a plné zásobníky.</li>
+      <li><b>Každý další nástup:</b> jen <b>polovina</b> munice, obvazů, granátů a nástrah (zaokrouhleno nahoru). Nástroje – roznětka, dalekohled, svítilna – máš vždycky.</li>
+      <li>Po zvednutí medikem ti zůstane, co jsi měl.</li>
+    </ul>
+    ${fig('inventar', `Inventář (${key('I')}, zavřeš ho i klávesou Esc). Věci z batohu si přetáhni na rychlé sloty 3–5.`)}
+    <h4>Kde brát další</h4>
+    ${tbl(['Zdroj', 'Co v něm je', 'Kdo'], [
+      ['Bedna na základně (USA) / v tunelu (VC)', 'Munice vždy. Ostatní jen to, co přivezla dodávka.', 'vlastní strana'],
+      ['Vysílač', 'Obvazy, lékárničky, kouřové, nástrahy – za body.', 'vlastní strana, vysílač musí běžet'],
+      ['Padlý voják', 'Obvazy, lékárničky, kouřové a nástrahy, které měl u sebe. Jeho zbraň.', 'kdokoli, i nepřítel'],
+      ['Vrak vrtulníku, padlý nosič', 'Náklad dodávky.', 'kdokoli'],
+      ['Kulometčík', `Munici: stoupni si k němu, on drží ${key('F')}.`, 'vlastní strana']])}
+    ${fig('bedna', 'Bedna na základně po příletu vrtulníku. Bez dodávky je v ní jen munice.')}
+    <h4>Prohledávání padlých</h4>
+    <ul>
+      <li>Dojdi k tělu a stiskni ${key('F')}. Otevře se jeho výbava – kliknutím si věc vezmeš.</li>
+      <li>Tělo jde prohledat <b>4 minuty</b>, pak zmizí.</li>
+      <li><b>Nástrahy a nálože unese jen ženista / sapér</b> – i ty ukořistěné od nepřítele, a může je použít.</li>
+      <li>Vyplatí se vracet k vlastním padlým: obvazy medika jinak propadnou nepříteli.</li>
+    </ul>
+    ${fig('prohledani', 'Prohledání vraku vrtulníku za Vietcong. Stejně vypadá výbava padlého vojáka. Nálože si střelec vzít nemůže.')}` },
+
+  { id:'dodavky', t:'Vrtulník a stezka', s:'Dodávky zásob během kola', html:()=>`
+    <p class="gd-lead">Během kola přicházejí nové zásoby: Američanům je vozí <b>vrtulník</b>, Vietcongu je nosí <b>nosiči po Ho Či Minově stezce</b>. Obojí se dá zastavit a vybrat.</p>
+    <ul>
+      <li>První dodávka přijde <b>${rng(DELIV.first)}</b> po začátku kola, další vždy po <b>${rng(DELIV.every)}</b>.</li>
+      <li><b>Radista se to dozví ${Math.round(DELIV.warn/60)} minuty předem</b> i s trasou. Nikdo jiný hlášení nedostane – řekni to ostatním.</li>
+      <li><b>Odposlech:</b> radista zachytí i dodávku nepřítele, ale jen když jeho straně běží vysílač.</li>
+    </ul>
+    <h4>Vrtulník (USA)</h4>
+    ${fig('vrtulnik_let', 'Zásobovací vrtulník přilétá nad základnu.')}
+    ${fig('vrtulnik', 'Přistává na ploše vyznačené bílými kameny vedle heliportu. Tady stojí půl minuty a je nejzranitelnější.')}
+    <ul>
+      <li>Tři možné trasy: ze severu přes Ap Thanh, od řeky přes most, z jihu kolem brodu.</li>
+      <li>Na zemi stojí <b>${DELIV.heli.ground} s</b> a zásoby vyloží do bedny na základně: ${pack(DELIV.us)}.</li>
+      <li><b>Jde sestřelit jen raketou B-40</b> – vydrží jednu, druhá ho sundá. Kulky mu neublíží. Poškozený kouří.</li>
+      <li>Letí v něm <b>posádka</b>: dva piloti a v obou dveřích <b>palubní střelec s M60</b>. Střílejí po Vietcongu na dohled do 120 m; z letu jsou nepřesní. Kdo po vrtulníku střílí, toho si střelec všimne a pošle po něm dlouhou dávku.</li>
+      <li>Po sestřelu zůstane <b>vrak</b>, který ${key('F')} vybere <b>kdokoli</b>. Sestřelený před přistáním má v sobě celou dodávku.</li>
+    </ul>
+    ${fig('vrak', 'Vrak sestřeleného vrtulníku. Kouří, takže ho najdou obě strany.')}
+    <h4>Stezka (Vietcong)</h4>
+    ${fig('nosic', 'Nosiči s krosnami: pytel rýže a bedna na zádech. Brání se puškou, ale jdou po známé trase.')}
+    <ul>
+      <li>${DELIV.porters} nosiči jdou do Ba Lang jednou ze tří cest: ze severu podél řeky, z jihu od brodu, z východu kolem tábora.</li>
+      <li>Dohromady nesou: ${pack(DELIV.vc)}. Co donesou, přibude v bedně v tunelu.</li>
+      <li><b>Padlý nosič nechá náklad u těla.</b> Vybere ho kdokoli. Nosič znovu nenastoupí, Vietcong za něj posilu neztrácí.</li>
+      <li>Vietcong se na konci dozví, kolik nosičů došlo.</li>
+    </ul>` },
+
+  { id:'medik', t:'Léčení a zvedání', s:'Medik, obvazy, nástup u medika', html:()=>`
+    <p class="gd-lead">Zdraví se samo nevrací. Léčí jen medik a platí za to obvazy.</p>
+    <h4>Ošetření</h4>
+    <ul>
+      <li>Medik drží ${key('F')} u zraněného spolubojovníka (do ${String(HEAL.range).replace('.', ',')} m), nebo léčí sám sebe.</li>
+      <li><b>Každých ${HEAL.per} zdraví stojí jeden obvaz.</b> Bez obvazů léčit nejde.</li>
+      <li>Medik začíná s ${CLS_ITEMS.medic.us.bandage} obvazy, po další smrti jen s polovinou. Další jsou v dodávce, u vysílače a u padlých.</li>
+      <li>Obvaz nebo lékárnička z rychlého slotu: zbraň sjede dolů a voják si obváže předloktí. Během toho nestřílíš a jdeš pomalu; střelba, sprint nebo zásah ošetření přeruší. Ostatní to na tobě vidí.</li>
+    </ul>
+    <h4>Zvednutí padlého</h4>
+    ${fig('zvednuti', 'Medik u padlého spolubojovníka: drž F, dokud nápověda nedojde na 100 %.')}
+    <ul>
+      <li>Padlý, který má medika do <b>${REVIVE.near} m</b>, čeká až <b>${REVIVE.wait} s</b> místo nástupu. Na obrazovce vidí, kdo k němu jde.</li>
+      <li>Medik u těla drží ${key('F')} <b>${REVIVE.time} s</b>. Stojí to jednu <b>lékárničku</b>.</li>
+      <li>Zvednutý vstane na místě se <b>${REVIVE.hp} zdravím</b> a se vším, co měl. <b>Posila se vrátí.</b></li>
+      <li>Kdo čekat nechce, stiskne ${key('mezerník')} a nastoupí běžně.</li>
+    </ul>
+    <h4>Nástup u medika</h4>
+    <ul>
+      <li>Když <b>běží vysílač</b> a má aspoň ${TX.spawn} bod, padlí nastupují u živého medika místo na základně.</li>
+      <li>Medik nesmí být pod palbou, v tunelu ani ve vodě a nesmí mít nepřítele do 15 m. Jinak se nastupuje na základně.</li>
+    </ul>` },
+
+  { id:'pasti', t:'Nástrahy a nálože', s:'Sapér a ženista', html:()=>`
+    <p class="gd-lead">Vyber nástrahu rychlým slotem (${key('3')}–${key('5')}), namiř na zem před sebe a <b>drž ${key('F')}</b>. Zelený obrys = jde postavit, červený = nejde.</p>
+    ${fig('past', 'Stavění jámy s bodci: zelený obrys ukazuje, kde bude. Stejná klávesa slotu stavění zruší.')}
+    ${fig('past_hotova', 'Hotová jáma. Výstražný trojúhelník vidí jen vlastní strana.')}
+    ${tbl(['Nástraha', 'Kdo', 'Stavba', 'Co dělá'], [
+      [item('trap_pit'), 'sapér', `${TRAPS.pit.build} s`, `Kdo do ní šlápne, ztratí ${TRAPS.pit.dmg} zdraví a ${TRAPS.pit.limp} s kulhá. Funguje jednou.`],
+      [item('trap_wire'), 'sapér', `${TRAPS.wire.build} s`, `Drát napnutý mezi dvěma body. Kdo do něj vejde, odpálí granát: ${TRAPS.wire.dmg} poškození do ${TRAPS.wire.radius} m.`],
+      [item('trap_tnt'), 'sapér', `${TRAPS.tnt.build} s`, `Časovaná nálož: vybuchne za ${TRAPS.tnt.fuse} s, poloměr ${TRAPS.tnt.radius} m. Na vysílač, vrtulník, obsazený cíl.`],
+      [item('trap_c4'), 'ženista', `${TRAPS.c4.build} s`, `Odpálíš ji na dálku roznětkou. Poloměr ${TRAPS.c4.radius} m. Roznětka odpálí všechny tvoje nálože najednou.`],
+      [item('trap_clay'), 'ženista', `${String(TRAPS.clay.build).replace('.', ',')} s`, `Míří tam, kam se při stavění díváš. Vybuchne, když před ni do ${TRAPS.clay.range} m vejde nepřítel. Zezadu je bezpečná.`],
+      [item('trap_barb'), 'ženista', `${TRAPS.barb.build} s`, `Smyčky ostnatého drátu napříč cestou (až ${TRAPS.barb.max} m). Nepřítele zpomalí a ubírá mu asi ${TRAPS.barb.dps + 1} zdraví za vteřinu. Nezmizí, dokud ho nepřítel nepřestřihne nebo nezničí výbuch. Další vozí vrtulník.`]])}
+    ${fig('claymore', 'Mina Claymore: čára ukazuje, kam vystřelí.')}
+    <h4>Pravidla</h4>
+    <ul>
+      <li>Jeden hráč smí mít nejvýš <b>${TRAPS.maxPer}</b> nástrah najednou, nejblíž ${TRAPS.gap} m od sebe.</li>
+      <li>Vlastní strana nástrahy vidí vždy (výstražný trojúhelník). Spolubojovníci je nespustí. <b>Do vlastní jámy nebo drátu ale šlápnout můžeš</b> – pamatuj si, kam je dáváš.</li>
+      <li><b>Nepřítel je vidí až zblízka:</b> v chůzi ze ${TRAPS.see.walk} m, v dřepu ze ${TRAPS.see.crouch} m, ženista / sapér z ${TRAPS.see.eng} m. Kdo běží, nevidí nic.</li>
+      <li><b>Zneškodnění:</b> u nástrahy drž ${key('F')} ${TRAPS.defuse} s, ženista / sapér ${TRAPS.defuseEng} s.</li>
+      <li>Výbuch poblíž nástrahu zničí. Nástrahy jdou stavět i v tunelu.</li>
+      <li>Nálože C-4 a TNT se <b>nedají házet</b>, jen pokládat.</li>
+    </ul>` },
+
+  { id:'minomet', t:'Radista a minomet', s:'Navedení palby dalekohledem', html:()=>`
+    <p class="gd-lead">Radista nese na zádech vysílačku. Je to jediný, kdo umí zavolat minomet a kdo dostává hlášení o dodávkách.</p>
+    ${fig('minomet', 'Pohled dalekohledem: dole vzdálenost cíle a odpočet do dopadu.')}
+    <ol>
+      <li>Vytáhni dalekohled (rychlý slot ${key('3')}).</li>
+      <li>Namiř na cíl <b>${MORTAR.min}–${MORTAR.max} m</b> daleko a stiskni levé tlačítko myši.</li>
+      <li>Za <b>${MORTAR.delay} s</b> dopadne <b>${MORTAR.n} min</b> do okruhu asi ${MORTAR.spread} m. Před dopadem je slyšet hvízdání – i nepřítel ho slyší.</li>
+    </ol>
+    <ul>
+      <li>Stojí to <b>${TX.mortar} bodů vysílače</b>, který musí běžet. Další palba nejdřív za ${MORTAR.cd} s.</li>
+      <li>Každá mina zraňuje do ${String(MORTAR.radius).replace('.', ',')} m. Padá i na vlastní – hlas, kam střílíš.</li>
+      <li>Minomet poškozuje vysílač i vrtulník a ničí nástrahy.</li>
+    </ul>` },
+
+  { id:'tunely', t:'Tunely a terén', s:'Poklopy, tma, řeka', html:()=>`
+    <p class="gd-lead">Pod východním břehem vede síť tunelů Vietcongu. Vede do ní několik poklopů.</p>
+    <ul>
+      <li><b>Poklop:</b> stoupni si k němu a stiskni ${key('F')}. Stejně vylezeš ven.</li>
+      <li>Pod zemí je tma – rozsviť svítilnu (${key('L')}). Světlo je ale vidět zdaleka.</li>
+      <li>V tunelu je bedna Vietcongu. Sem chodí zásoby od nosičů.</li>
+      <li>Nástrahy mají v tunelu menší dosah. Výbuch pod zemí je nahoře slyšet jen tlumeně a naopak.</li>
+      <li><b>Řeka</b> se dá přejít po mostě, brodem, nebo přeplavat. Ve vodě jsi pomalý a nemůžeš střílet.</li>
+      <li><b>Porost</b> kryje. V dřepu a v lehu tě boti vidí hůř, průzkumníka nejhůř.</li>
+      <li><b>Kouřový granát</b> zakryje přechod přes otevřené místo. Boti skrz kouř nevidí.</li>
+    </ul>` },
+
+  { id:'boti', t:'Rozkazy botům', s:'Když hraješ sám nebo v malé partě', html:()=>`
+    <p class="gd-lead">Klávesou ${key('V')} otevřeš rozkazy pro boty své strany do 45 m. Vybereš číslem. Rozkaz platí 2 minuty.</p>
+    ${fig('rozkazy', 'Nabídka rozkazů. Horní tři platí pro všechny boty poblíž, spodní tři pro jednu roli.')}
+    ${tbl(['Klávesa', 'Rozkaz', 'Co se stane'], [
+      [key('1'), 'Za mnou', 'Boti poblíž tě následují.'], [key('2'), 'Držet tuhle pozici', 'Zůstanou tam, kde stojíš.'], [key('3'), 'Volno', 'Zruší rozkaz, boti hrají po svém.'],
+      [key('4'), 'Ženisto / sapére, k vysílači', 'Ženista jde zapnout vysílač. Hodí se, když hraješ sám.'],
+      [key('5'), 'Mediku, ke mně', 'Medik přijde a ošetří tě.'], [key('6'), 'Radisto, palbu tam, kam mířím', 'Radista zavolá minomet na místo, na které se díváš. Vysílač musí běžet a mít body.']])}
+    <p>Boti sami: nosí nálož a dokumenty, zneškodňují, zapínají vysílač, volají minomet, sapér klade nástrahy a medik léčí. Střílí i po zásobovacím vrtulníku.</p>` },
+
+  { id:'ovladani', t:'Ovládání', s:'Klávesy', html:()=>`
+    <p class="gd-lead">Klávesy si změníš v <b>Nastavení → Ovládání</b>. Tady je aktuální nastavení.</p>
+    ${K.summaryHtml()}
+    <h4>Na co se zapomíná</h4>
+    <ul>
+      <li>${key('F')} je jedna klávesa na všechno: léčit, zvednout, stavět, zneškodnit, zapnout vysílač, poklop, bedna, prohledat tělo, sebrat zbraň.</li>
+      <li>Inventář i bednu zavřeš klávesou ${key('Esc')}.</li>
+      <li>V pauze (${key('Esc')}) je „Odpojit“ – zpět do hlavního menu – a v aplikaci i „Ukončit hru“. Obojí chce druhé kliknutí.</li>
+      <li>Hra se seká? V Nastavení je nahoře živé měření FPS – zkus menší rozlišení, kratší „Dosah trávy a porostu“, „Zjednodušené stromy v dálce“ nebo přednastavení Střední/Nízká; tlačítko Náhled obrazu ukáže, jak to vypadá.</li>
+      <li>Pořád se seká? ${key('F8')} (nebo „Změřit výkon“ v pauze) asi 40 s měří, co ji brzdí. Výsledek se zkopíruje do schránky – pošli ho tomu, kdo hru ladí.</li>
+      <li>Granát: drž ${key('G')} = odjistit, pusť = hodit. Do výbuchu ${String(NADE.fuse).replace('.', ',')} s.</li>
+      <li>V puškohledu zadrž dech klávesou pro sprint.</li>
+    </ul>` },
+];
+
+const CSS = `
+.gd{display:grid;grid-template-columns:230px minmax(0,1fr);gap:26px;align-items:start;margin-top:10px;}
+.gd-nav{display:flex;flex-direction:column;gap:2px;position:sticky;top:0;}
+.gd-nav button{text-align:left;padding:9px 12px;background:transparent;border:0;border-left:2px solid transparent;color:var(--fg,#e9e4d0);cursor:pointer;font:inherit;}
+.gd-nav button b{display:block;font-family:var(--display,inherit);font-weight:800;font-size:19px;letter-spacing:.02em;text-transform:uppercase;line-height:1.1;}
+.gd-nav button small{display:block;font-family:var(--mono,monospace);font-size:10.5px;color:var(--muted,#a29f88);margin-top:2px;}
+.gd-nav button:hover,.gd-nav button:focus-visible{background:rgba(228,138,50,.10);outline:none;}
+.gd-nav button.on{border-left-color:var(--napalm,#e48a32);background:linear-gradient(90deg,rgba(228,138,50,.18),rgba(228,138,50,0));}
+.gd-body{max-width:900px;font-size:14.5px;line-height:1.55;}
+.gd-body h3{font-family:var(--display,inherit);font-weight:800;font-size:38px;line-height:1;margin:0 0 10px;text-transform:uppercase;}
+.gd-body h4{font-family:var(--mono,monospace);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--napalm,#e48a32);margin:22px 0 6px;}
+.gd-body p{margin:0 0 10px;} .gd-body .gd-lead{font-size:16px;color:var(--fg,#e9e4d0);max-width:74ch;}
+.gd-body ul,.gd-body ol{margin:0 0 10px;padding-left:20px;} .gd-body li{margin:3px 0;}
+.gd-body b{color:var(--fg,#fff);}
+.gd-fig{margin:14px 0;border:1px solid var(--line,#3a3d2e);background:rgba(0,0,0,.3);max-width:768px;}
+.gd-fig img{display:block;width:100%;height:auto;}
+.gd-fig figcaption{padding:7px 10px;font-size:12.5px;color:var(--muted,#a29f88);border-top:1px solid var(--line,#3a3d2e);}
+.gd-tw{overflow-x:auto;margin:8px 0 12px;}
+.gd-t{border-collapse:collapse;width:100%;font-size:13.5px;} .gd-t .gd-item{white-space:normal;}
+.gd-t th{text-align:left;font-family:var(--mono,monospace);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted,#a29f88);padding:6px 10px;border-bottom:1px solid var(--line,#3a3d2e);}
+.gd-t td{padding:7px 10px;border-bottom:1px solid rgba(255,255,255,.06);vertical-align:top;}
+.gd-tag{font-family:var(--mono,monospace);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:#1a1206;background:var(--napalm,#e48a32);padding:1px 5px;}
+.gd-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;margin-right:6px;}
+.gd-ico{width:22px;height:22px;object-fit:contain;vertical-align:middle;}
+.gd-body kbd{font-family:var(--mono,monospace);font-size:11.5px;padding:1px 6px;border:1px solid var(--line,#55584a);border-bottom-width:2px;background:rgba(255,255,255,.06);color:var(--fg,#fff);border-radius:3px;}
+.gd-body .keys{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:6px 16px;font-size:13px;}
+.gd-step{display:flex;justify-content:space-between;gap:10px;margin-top:22px;padding-top:12px;border-top:1px solid var(--line,#3a3d2e);}
+.gd-step button{font:inherit;font-family:var(--mono,monospace);font-size:12px;letter-spacing:.06em;padding:8px 12px;background:transparent;border:1px solid var(--line,#3a3d2e);color:var(--fg,#e9e4d0);cursor:pointer;}
+.gd-step button:hover{border-color:var(--napalm,#e48a32);}
+#guideOv{position:fixed;inset:0;z-index:9000;background:rgba(8,10,7,.96);overflow:auto;padding:26px 34px 40px;color:var(--fg,#e9e4d0);}
+#guideOv h2{font-family:var(--display,inherit);font-weight:800;font-size:48px;margin:4px 0 8px;line-height:1;}
+#guideOv .gd-x{position:fixed;top:16px;right:22px;font-family:var(--mono,monospace);font-size:12px;letter-spacing:.1em;text-transform:uppercase;padding:7px 12px;background:rgba(12,15,10,.9);border:1px solid var(--line,#3a3d2e);color:var(--fg,#e9e4d0);cursor:pointer;z-index:2;}
+#guideOv .gd-x:hover{border-color:var(--napalm,#e48a32);}
+@media (max-width:900px){ .gd{grid-template-columns:1fr;} .gd-nav{position:static;flex-direction:row;flex-wrap:wrap;} .gd-nav button small{display:none;} }
+`;
+let styled = false;
+function style(){ if(styled) return; styled = true; const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st); }
+
+/** Obsah příručky (nadpis + seznam kapitol + první kapitola). Po vložení do stránky zavolej wireGuide(prvek). */
+export function guideHtml(){
+  style();
+  return `<div class="eyebrow">Příručka</div><h2>Polní <span style="color:var(--napalm,#e48a32)">příručka</span></h2>
+    <p class="lead" style="margin:0 0 6px;max-width:80ch">Všechno, co ve hře je a jak to spolu souvisí. Čísla se berou přímo z pravidel hry, takže platí pro tuhle verzi.</p>
+    <div class="gd"><nav class="gd-nav" aria-label="Kapitoly">${CHAPTERS.map((c, i)=>`<button type="button" data-gd="${c.id}"${i ? '' : ' class="on"'}><b>${c.t}</b><small>${c.s}</small></button>`).join('')}</nav>
+    <div class="gd-body" id="gdBody"></div></div>`;
+}
+export function wireGuide(host, onClick){
+  const show = id=>{ const body = host.querySelector('#gdBody'), nav = host.querySelector('.gd-nav'); if(!body || !nav) return;
+    const i = Math.max(0, CHAPTERS.findIndex(c=>c.id === id)), c = CHAPTERS[i], prev = CHAPTERS[i - 1], next = CHAPTERS[i + 1];
+    body.innerHTML = `<h3>${c.t}</h3>${c.html()}<div class="gd-step">${prev ? `<button type="button" data-gd="${prev.id}">← ${prev.t}</button>` : '<span></span>'}${next ? `<button type="button" data-gd="${next.id}">${next.t} →</button>` : '<span></span>'}</div>`;
+    for(const b of nav.querySelectorAll('button')) b.classList.toggle('on', b.dataset.gd === c.id);
+    host.scrollTop = 0; };
+  if(!host.__gd){ host.__gd = true; host.addEventListener('click', e=>{ const b = e.target.closest('[data-gd]'); if(!b) return; if(onClick) onClick(); show(b.dataset.gd); }); }      // panel hlavního menu se používá opakovaně – posluchač jen jednou
+  show(CHAPTERS[0].id);
+}
+/** Příručka přes celou obrazovku (z pauzy ve hře). Zavře se tlačítkem nebo klávesou Esc. */
+export function openGuide(){
+  style();
+  let ov = document.getElementById('guideOv'); if(ov){ ov.remove(); }
+  ov = document.createElement('div'); ov.id = 'guideOv'; ov.innerHTML = `<button type="button" class="gd-x">Zavřít · Esc</button>` + guideHtml(); document.body.appendChild(ov);
+  const close = ()=>{ ov.remove(); removeEventListener('keydown', onKey, true); };
+  const onKey = e=>{ if(e.code === 'Escape'){ e.preventDefault(); e.stopImmediatePropagation(); close(); } else e.stopPropagation(); };
+  addEventListener('keydown', onKey, true); ov.querySelector('.gd-x').addEventListener('click', close); wireGuide(ov);
+  return close;
+}
+export const guideChapters = () => CHAPTERS.map(c=>c.id);

@@ -1,0 +1,93 @@
+// ===================================================================
+//  DELTA 67 — kontrola zásahů na serveru (proti podvádění)
+//  Klient dál sám počítá, koho trefil (přesně podle animované kostry), ale server mu už slepě nevěří:
+//   1) výstřel musí vyjít z místa, kde střelec opravdu stojí,
+//   2) paprsek musí projít kolem místa, kde cíl v poslední vteřině byl (počítá se zpoždění sítě),
+//   3) mezi střelcem a cílem nesmí být zeď, skála, kmen ani terén,
+//   4) zásah do hlavy musí opravdu mířit do výšky hlavy (jinak se počítá jako do těla).
+//  Vypnutí, kdyby kontrola dělala potíže:  HITCHECK=0
+// ===================================================================
+export const HIST_MS = 1200;      // jak dlouho zpátky si server pamatuje polohy hráčů
+const BACK_MS = 650;             // jak staré polohy cíle se při kontrole berou v úvahu (zpoždění sítě + vyhlazení pohybu u klienta); v48: z 1000 ms, aby zásah neplatil i po úhybu
+
+/** Uloží aktuální polohu hráče do historie (volá herní smyčka každý tick). */
+export function record(p, now){
+  const h = p.hist || (p.hist = []);
+  h.push([now, p.x, p.y, p.z, p.yaw || 0, p.flags || 0]);
+  while(h.length && now - h[0][0] > HIST_MS) h.shift();
+}
+
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+const fin3 = a => Array.isArray(a) && a.length === 3 && a.every(v => Number.isFinite(+v));
+
+// nejmenší vzdálenost dvou úseček P(s) = p + u·s a Q(t) = q + v·t, s, t ∈ [0, 1]
+export function segSeg(p, u, q, v){
+  const wx = p[0]-q[0], wy = p[1]-q[1], wz = p[2]-q[2];
+  const a = u[0]*u[0] + u[1]*u[1] + u[2]*u[2], b = u[0]*v[0] + u[1]*v[1] + u[2]*v[2], c = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
+  const d = u[0]*wx + u[1]*wy + u[2]*wz, e = v[0]*wx + v[1]*wy + v[2]*wz, D = a*c - b*b;
+  let s = D > 1e-9 ? clamp01((b*e - c*d)/D) : 0;
+  let t = c > 1e-9 ? clamp01((b*s + e)/c) : 0;
+  s = a > 1e-9 ? clamp01((b*t - d)/a) : 0;
+  const px = p[0] + u[0]*s - q[0] - v[0]*t, py = p[1] + u[1]*s - q[1] - v[1]*t, pz = p[2] + u[2]*s - q[2] - v[2]*t;
+  return [Math.hypot(px, py, pz), s, t];
+}
+
+// tělo cíle jako úsečka s poloměrem (vstoje / v podřepu svisle, vleže vodorovně ve směru pohledu, s výklonem do strany)
+function shape(x, y, z, yaw, f){
+  if(f & 256){
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    return { a:[x + fx*0.9, y + 0.3, z + fz*0.9], b:[x - fx*1.0, y + 0.18, z - fz*1.0], r:0.38, head:(t)=>t < 0.25 };
+  }
+  const crouch = (f & 1) !== 0, ln = (f & 1024) ? 1 : (f & 512) ? -1 : 0, top = crouch ? 1.3 : 1.85;
+  const rx = Math.cos(yaw)*ln*0.36, rz = -Math.sin(yaw)*ln*0.36, headFrom = (crouch ? 0.88 : 1.42) - 0.2;
+  return { a:[x, y + 0.03, z], b:[x + rx, y + top, z + rz], r:ln ? 0.5 : crouch ? 0.4 : 0.42, head:(t)=>0.03 + t*(top - 0.03) >= headFrom };
+}
+
+/**
+ * Ověří zásah, který hlásí klient.
+ * shooter / target: hráči ze serveru; o = začátek výstřelu, e = místo zásahu (od klienta); claimHead = klient tvrdí hlavu.
+ * Vrací { ok, head, why }.
+ */
+export function checkHit(map, shooter, target, o, e, claimHead, now){
+  if(!fin3(o) || !fin3(e)) return { ok:false, why:'neplatná data výstřelu' };
+  o = o.map(Number); e = e.map(Number);
+  // 1) výstřel vychází od střelce (oči, výklon, krok mezi dvěma zprávami o poloze, skok)
+  const hd = Math.hypot(o[0] - shooter.x, o[2] - shooter.z), dy = o[1] - shooter.y;
+  if(hd > 1.7 || dy < -0.4 || dy > 2.8) return { ok:false, why:`výstřel z jiného místa, než kde střelec stojí (${hd.toFixed(1)} m vedle)` };
+  if(!!shooter.inTunnel !== !!target.inTunnel) return { ok:false, why:'cíl je v tunelu a střelec venku (nebo naopak)' };
+  const dx = e[0] - o[0], dy2 = e[1] - o[1], dz = e[2] - o[2], L = Math.hypot(dx, dy2, dz);
+  if(L < 0.05 || L > 360) return { ok:false, why:'nesmyslná délka výstřelu' };
+  const reach = L + 1.5, u = [dx/L*reach, dy2/L*reach, dz/L*reach];
+
+  // 2) poloha cíle v poslední vteřině: uložené polohy, mezikroky mezi nimi a poloha teď
+  const samples = [], h = target.hist || [];
+  for(let i = 0; i < h.length; i++){
+    const S = h[i]; if(now - S[0] > BACK_MS) continue;
+    samples.push(S);
+    const P = h[i-1]; if(P && now - P[0] <= BACK_MS + 100) samples.push([S[0], (S[1]+P[1])/2, (S[2]+P[2])/2, (S[3]+P[3])/2, S[4], S[5]]);
+  }
+  samples.push([now, target.x, target.y, target.z, target.yaw || 0, target.flags || 0]);
+
+  let near = false, ok = false, headOk = false, losChecks = 0;
+  for(const S of samples){
+    const sh = shape(S[1], S[2], S[3], S[4], S[5]);
+    const v = [sh.b[0]-sh.a[0], sh.b[1]-sh.a[1], sh.b[2]-sh.a[2]];
+    const [dist, s, t] = segSeg(o, u, sh.a, v);
+    if(dist > sh.r) continue;
+    near = true;
+    const isHead = sh.head(t);
+    if(ok && (headOk || !isHead)) continue;          // už potvrzeno, nic nového se nezjistí
+    // 3) překážky: kulka musí doletět až k cíli (konec úsečky kousek před cílem, ať terén pod nohama nevadí)
+    let clear = true;
+    if(!shooter.inTunnel && map.los){
+      if(++losChecks > 8) break;                     // poloh je hodně a mají skoro stejnou dráhu – víc kontrol nic nezmění
+      const k = Math.max(0, s*reach - 0.4)/reach, P = [o[0] + u[0]*k, o[1] + u[1]*k, o[2] + u[2]*k];
+      clear = map.los(o[0], o[1], o[2], P[0], P[1], P[2]) || map.los(o[0], o[1], o[2], P[0], P[1] + 0.3, P[2]);
+    }
+    if(!clear) continue;
+    ok = true; if(isHead) headOk = true;
+    if(headOk || !claimHead) break;
+  }
+  if(!ok) return { ok:false, why: near ? 'mezi střelcem a cílem je překážka' : 'výstřel cíl mine (cíl tam v poslední vteřině nebyl)' };
+  return { ok:true, head: !!claimHead && headOk, why: claimHead && !headOk ? 'zásah do hlavy nesedí, počítá se do těla' : '' };
+}

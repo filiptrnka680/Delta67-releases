@@ -1,0 +1,282 @@
+{
+ "title": "Delta 67: Za hranicí",
+ "sub": "20 misí · léto 1967 – březen 1968 · celkem asi 9–12 hodin",
+ "acts": [
+  {
+   "id": "I",
+   "name": "Nováček",
+   "when": "mise 1–5, léto 1967",
+   "missions": [
+    {
+     "n": 1,
+     "name": "Tigerland",
+     "place": "Fort Polk, Louisiana",
+     "len": "15–20 min",
+     "kind": "tutoriál",
+     "text": "Drsný instruktor Kowalski, střelnice, překážková dráha, přebíjení, granáty, leh a plížení, cvičná „vietnamská vesnice“ s figurínami a výbuchovými pastmi.",
+     "notes": [
+      "Naučí: pohyb, střelba, mířidla, granáty, výklony. Zbraně: M14 (výcvik), M16A1."
+     ]
+    },
+    {
+     "n": 2,
+     "name": "Jednosměrná letenka",
+     "place": "Bien Hoa → Long Binh → Firebase Kilo",
+     "len": "20 min",
+     "kind": "příběhová",
+     "text": "Přílet, vedro, chaos, přidělení k jednotce. Seznámení s Colemanem, Russem a Docem. Přesun konvojem na Firebase Kilo; večer první minometná palba na základnu.",
+     "notes": [
+      "Naučí: základna, sklad ve stanu, profese, týmový HUD."
+     ]
+    },
+    {
+     "n": 3,
+     "name": "První hlídka",
+     "place": "okolí Firebase Kilo, brod",
+     "len": "30 min",
+     "kind": "",
+     "text": "Rutinní hlídka po stezce, zvědavé děti u brodu, pak přepadení u brodu. Nepřítel není vidět, jen záblesky v porostu.",
+     "notes": [
+      "Naučí: krytí, porost, jak boti vidí. Moment: první padlý z čety."
+     ]
+    },
+    {
+     "n": 4,
+     "name": "Ap Thanh",
+     "place": "vesnice Ap Thanh",
+     "len": "35 min",
+     "kind": "",
+     "text": "Prohledávání vesnice, civilisté, schovaná rýže, vstup do tunelu pod ohništěm. Novak dobrovolně leze dolů s pistolí a baterkou.",
+     "notes": [
+      "Naučí: tunely, civilisté. Postava: Lan. ⚑ Novak buď nahlásí rodinu se schovanou rýží, nebo ji nechá být."
+     ]
+    },
+    {
+     "n": 5,
+     "name": "Noční přepad",
+     "place": "Firebase Kilo",
+     "len": "40 min",
+     "kind": "",
+     "text": "Vietcong v noci útočí na základnu (sapéři, drát, světlice). Obrana valu, kulomet, protiútok. Ráno těla v drátu.",
+     "notes": [
+      "Zbraně: M60, Claymore, světlice. Naučí: obrana pozice, noc."
+     ]
+    }
+   ]
+  },
+  {
+   "id": "II",
+   "name": "Válka v provincii",
+   "when": "mise 6–10, podzim 1967",
+   "missions": [
+    {
+     "n": 6,
+     "name": "Monzun",
+     "place": "rýžová pole a džungle",
+     "len": "30 min",
+     "kind": "",
+     "text": "Patrola v lijáku, bahno, pijavice, tropická nemoc. Nástražné pasti (bambusové bodce, granát na drátě).",
+     "notes": [
+      "Naučí: počasí, pasti, Doc ošetřuje. Zbraně: M79 „Thumper“."
+     ]
+    },
+    {
+     "n": 7,
+     "name": "Hledej a znič",
+     "place": "údolí Song Ba",
+     "len": "45 min",
+     "kind": "",
+     "text": "Velká operace roty, přesun vrtulníky Huey, vyčištění pěti vesnic. Hráč volá dělostřelectvo přes rádio.",
+     "notes": [
+      "Naučí: rádio, dělostřelectvo, vrtulník jako pasažér."
+     ]
+    },
+    {
+     "n": 8,
+     "name": "Pointman",
+     "place": "stezka v džungli",
+     "len": "30 min",
+     "kind": "",
+     "text": "Novak jde na špici. Pomalé, napjaté, stopy, pasti, tichá hlídka Vietcongu.",
+     "notes": [
+      "Zbraně: brokovnice Ithaca 37. Moment: Russo zraněný, evakuace raněných pod palbou."
+     ]
+    },
+    {
+     "n": 9,
+     "name": "Kóta 412",
+     "place": "horský hřbet",
+     "len": "55 min",
+     "kind": "",
+     "text": "Útok do kopce na opevněné bunkry, bambus, bombardování, ztráty. Coleman padne při posledním útoku.",
+     "notes": [
+      "Zbraně: M72 LAW, plamenomet M2. Moment: Novak přebírá družstvo."
+     ]
+    },
+    {
+     "n": 10,
+     "name": "Zásobovací let",
+     "place": "Huey → tábor zvláštních jednotek „Camp Dak Rieng“",
+     "len": "25 min",
+     "kind": "příběhová",
+     "text": "Novak letí jako doprovod se zásobami do odlehlého tábora zelených baretů. Útok na přistávací plochu, setkání s kapitánem Reyesem a Ha. Reyes nabídne místo v SOG.",
+     "notes": [
+      "Naučí: let vrtulníkem, kulomet ve dveřích (dveřní střelec)."
+     ]
+    }
+   ]
+  },
+  {
+   "id": "III",
+   "name": "Za hranicí",
+   "when": "mise 11–16, zima 1967",
+   "missions": [
+    {
+     "n": 11,
+     "name": "Bez insignií",
+     "place": "Kontum, výcvik SOG",
+     "len": "20 min",
+     "kind": "",
+     "text": "Krátký výcvik týmu: tiché zbraně, slaňování z vrtulníku, únikové protokoly, „sterilní“ výstroj bez jmen.",
+     "notes": [
+      "Zbraně: CAR-15, pistole s tlumičem, Claymore."
+     ]
+    },
+    {
+     "n": 12,
+     "name": "Prairie Fire",
+     "place": "Laos, Ho Či Minova stezka",
+     "len": "40 min",
+     "kind": "",
+     "text": "Vysazení za hranicí. Pozorování stezky: kolony nosičů, kola, nákladní auta. Hráč počítá a fotografuje, střílet se nesmí.",
+     "notes": [
+      "Naučí: plížení, maskování, nepřítel tě nesmí vidět."
+     ]
+    },
+    {
+     "n": 13,
+     "name": "Sklad",
+     "place": "Laos, podzemní sklad",
+     "len": "45 min",
+     "kind": "",
+     "text": "Noční nájezd na zásobovací sklad stezky, rozmístění náloží, únik, pronásledování.",
+     "notes": [
+      "Moment: první setkání se stopaři se psy."
+     ]
+    },
+    {
+     "n": 14,
+     "name": "Únos kurýra",
+     "place": "Laos, stezka",
+     "len": "35 min",
+     "kind": "",
+     "text": "Přepadení na stezce, zajmout kurýra s dokumenty živého. ⚑ Raněný zajatec zdržuje: nechat ho, nebo ho nést.",
+     "notes": []
+    },
+    {
+     "n": 15,
+     "name": "Tým je prozrazen",
+     "place": "Laos, hřebeny",
+     "len": "55 min",
+     "kind": "",
+     "text": "Nepřítel ví, kde jsou. Útěk džunglí, tunely, které objevil Vietcong (vazba na kampaň za VC), přestřelky, docházející munice. Ha vede tým neznámou cestou.",
+     "notes": []
+    },
+    {
+     "n": 16,
+     "name": "Na lanech",
+     "place": "Laos, mýtina",
+     "len": "30 min",
+     "kind": "",
+     "text": "Evakuace vrtulníkem pod palbou na lanech (McGuire rig). Ne všichni to stihnou. Reyes zůstane krýt ústup.",
+     "notes": [
+      "Konec dějství: Novak se vrací do Vietnamu na Vánoce 1967."
+     ]
+    }
+   ]
+  },
+  {
+   "id": "IV",
+   "name": "Tet",
+   "when": "mise 17–20, leden–březen 1968",
+   "missions": [
+    {
+     "n": 17,
+     "name": "Příměří",
+     "place": "Firebase Kilo / Ap Thanh",
+     "len": "25 min",
+     "kind": "",
+     "text": "Lunární nový rok, slibované příměří, tichá oslava. Novak potká Lan. Večer padne všechno: útok na základnu i vesnici zároveň.",
+     "notes": [
+      "⚑ Podle volby z mise 4 Lan Novaka varuje, nebo ne."
+     ]
+    },
+    {
+     "n": 18,
+     "name": "Silnice č. 1",
+     "place": "konvoj do Hue",
+     "len": "40 min",
+     "kind": "",
+     "text": "Pancéřovaný konvoj s mariňáky míří do Hue. Přepady, zničené mosty, první pohled na hořící město.",
+     "notes": [
+      "Zbraně: M48 (jen jako podpora), M60 z korby."
+     ]
+    },
+    {
+     "n": 19,
+     "name": "Ulice Hue",
+     "place": "Hue, jižní břeh, řeka Perfume",
+     "len": "60 min",
+     "kind": "",
+     "text": "Boj dům od domu: univerzita, nemocnice, provinční úřad. Civilisté ve sklepech, ostřelovači, žádné letectvo kvůli počasí.",
+     "notes": [
+      "Naučí: městský boj, výbušniny na zdi, kouřové granáty."
+     ]
+    },
+    {
+     "n": 20,
+     "name": "Citadela",
+     "place": "Hue, Citadela",
+     "len": "60 min",
+     "kind": "finále",
+     "text": "Útok na hradby Citadely, poslední obránci, vztyčení vlajky. Epilog: Novak sedí na hradbě, Russo se vrací z nemocnice, dopis domů do Clevelandu (česky). Titulky na pozadí trosek. ---",
+     "notes": []
+    }
+   ]
+  }
+ ],
+ "chars": [
+  {
+   "name": "Vojín Jack Novak",
+   "text": "hlavní hrdina, 19 let, Cleveland, syn českých přistěhovalců (doma se mluvilo česky; drobné české hlášky jako mrknutí na hráče). Na začátku naivní, na konci zocelený a unavený."
+  },
+  {
+   "name": "Seržant Dwayne „Preacher“ Coleman",
+   "text": "velitel družstva, tichý veterán druhé služby, otcovská postava. Umírá v dějství II."
+  },
+  {
+   "name": "Specialista Tony Russo",
+   "text": "kulometčík M60, vtipálek z Brooklynu, Novakův nejbližší kamarád."
+  },
+  {
+   "name": "„Doc“ Hernandez",
+   "text": "zdravotník, morální kompas družstva."
+  },
+  {
+   "name": "Kapitán Elias Reyes",
+   "text": "velitel týmu MACV-SOG, cynický profesionál. Přetáhne Novaka do SOG."
+  },
+  {
+   "name": "Ha",
+   "text": "Montagnard (horal), průzkumník týmu SOG. Ví o džungli víc než všichni Američané dohromady."
+  },
+  {
+   "name": "Lan",
+   "text": "dívka z vesnice Ap Thanh. Pomůže Novakovi v dějství II; v kampani za Vietcong se ukáže, na čí straně opravdu stojí."
+  },
+  {
+   "name": "Seržant Kowalski",
+   "text": "drsný instruktor ve výcviku (jméno už ve hře je u botů)."
+  }
+ ]
+}

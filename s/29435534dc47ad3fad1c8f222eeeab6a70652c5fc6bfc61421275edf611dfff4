@@ -1,0 +1,66 @@
+{
+  "name": "delta67",
+  "productName": "Delta 67",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Delta 67 – multiplayerový prototyp taktické střílečky z Vietnamu",
+  "author": "Filip Trnka",
+  "main": "app/boot.cjs",
+  "scripts": {
+    "start": "node server.js",
+    "app": "electron .",
+    "dist": "node tools/balik.mjs priprav && electron-builder --win dir nsis && node tools/balik.mjs zip"
+  },
+  "dependencies": {
+    "ws": "8.18.0"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "cz.delta67.game",
+    "productName": "Delta 67",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "app/boot.cjs",
+      "app/vydani.cjs",
+      "app/vydavatel.json",
+      "package.json"
+    ],
+    "asar": false,
+    "win": {
+      "target": [
+        "dir",
+        "nsis"
+      ],
+      "signAndEditExecutable": false,
+      "icon": "app/ikona.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Delta67-${version}-instalace.exe",
+      "shortcutName": "Delta 67"
+    },
+    "extraFiles": [
+      {
+        "from": "dist-hra",
+        "to": "hra",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "tools/balik",
+        "to": ".",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
+  }
+}

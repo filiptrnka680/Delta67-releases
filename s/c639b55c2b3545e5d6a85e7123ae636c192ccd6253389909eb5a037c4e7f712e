@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#888}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<script type="module">
+// ukázka běhu: dva stejní vojáci (bok a 3/4 zepředu), snímek po snímku přes window.frame()
+import * as THREE from 'three';
+const P = new URLSearchParams(location.search), clip = P.get('clip'), speed = +(P.get('s') || 4.3), sprint = P.get('sprint') === '1';
+if(clip) globalThis.__clipFile = { [sprint ? 'riflerun' : 'jog']: clip };
+if(P.get('nat')) globalThis.__nat = { jog: +P.get('nat'), gunrun: 1.95, riflerun: sprint ? +P.get('nat') : 5.9, walk: 1.4, backwalk: 1.04, crouchwalk: 1.47, crouchleft: 1.19, crouchright: 1.02, crouchback: 1.05 };
+const { buildGun3, loadViewmodel } = await import('./weapons.js'); const { attachSoldier } = await import('./soldiers.js');
+const team = P.get('t') || 'us', wid = P.get('w') || 'm16', swim = P.get('swim') === '1';
+const r = new THREE.WebGLRenderer({ antialias:true }); r.setSize(innerWidth, innerHeight); document.body.appendChild(r.domElement);
+r.toneMapping = THREE.ACESFilmicToneMapping; r.shadowMap.enabled = true;
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#8c9296');
+sc.add(new THREE.HemisphereLight('#cfd8dc','#4a4030',1.4)); const d = new THREE.DirectionalLight('#ffe2b4', 3); d.position.set(3,5,4); d.castShadow = true; d.shadow.camera.left=-6; d.shadow.camera.right=6; d.shadow.camera.top=4; d.shadow.camera.bottom=-4; d.shadow.mapSize.set(2048,2048); sc.add(d);
+const gr = new THREE.Mesh(new THREE.PlaneGeometry(400,40).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({color:'#6a6048'})); gr.receiveShadow = true; sc.add(gr);
+// pruhy na zemi, ať je vidět, jestli nohy kloužou
+for(let i=-200;i<200;i+=1){ const m = new THREE.Mesh(new THREE.PlaneGeometry(0.05, 6).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({ color:'#5a5040' })); m.position.set(i, 0.002, 0); sc.add(m); }
+const cam = new THREE.PerspectiveCamera(30, innerWidth/innerHeight, 0.1, 100);
+const info = await loadViewmodel(wid).then(x=>x.info), men = [];
+for(const [ox, ry] of [[-0.8, -Math.PI/2], [0.8, -Math.PI/2 - 0.8]]){
+  const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
+  const gun = buildGun3(wid); loadViewmodel(wid).then(x=>{ gun.clear(); gun.add(x.gunOnly.clone()); }); root.add(gun);
+  root.userData = { body, gun }; root.position.set(ox, 0, 0); root.userData.ox = ox; root.rotation.y = ry; sc.add(root); attachSoldier(root, team, 0, wid);
+  root.updateMatrixWorld(true);
+  men.push({ root, st:{ swim, moving:speed > 0.1, crouch:false, sprint, pitch:0, alive:true, info, vel:new THREE.Vector3(0, 0, -speed).applyQuaternion(root.quaternion) } });
+}
+cam.position.set(0, 1.15, 5.2); cam.lookAt(0, 0.9, 0); const zoom = P.get('zoom') === '1'; if(zoom){ cam.position.set(0, 1.3, 2.6); }
+if(swim){ const w = new THREE.Mesh(new THREE.PlaneGeometry(400, 40).rotateX(-Math.PI/2), new THREE.MeshStandardMaterial({ color:'#3d5a5e', transparent:true, opacity:0.55, roughness:0.2 })); w.position.y = 1.25; sc.add(w); cam.position.set(0, 2.1, 5.2); }
+let x = 0;
+window.frame = (dt)=>{ for(const m of men){ m.root.position.x += speed*dt; m.root.updateMatrixWorld(true); m.root.userData.rig.update(dt, m.st); } x += speed*dt; cam.position.x = x; cam.lookAt(x, swim ? 1.2 : zoom ? 1.1 : 0.9, 0); d.position.set(x+3, 5, 4); d.target.position.set(x, 0, 0); d.target.updateMatrixWorld(); r.render(sc, cam); };
+(function wait(){ if(men.every(m=>m.root.userData.rig)){ for(let i=0;i<40;i++) window.frame(1/30); window.ready = true; } else setTimeout(wait, 200); })();
+</script></body></html>

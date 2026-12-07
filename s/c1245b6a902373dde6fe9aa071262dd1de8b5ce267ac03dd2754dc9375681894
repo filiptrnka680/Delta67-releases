@@ -1,0 +1,786 @@
+// ===================================================================
+//  DELTA 67 — syntetizovaný zvuk (Web Audio): výstřely, zásahy,
+//  přebíjení a ambient džungle. Žádné zvukové soubory.
+// ===================================================================
+let ctx = null, master = null, noiseBuf = null, ambient = null;
+export let volume = 0.7;
+
+export function initAudio(testCtx){
+  if(ctx && !testCtx) { if(ctx.state==='suspended') ctx.resume(); return; }
+  ctx = testCtx || new (window.AudioContext||window.webkitAudioContext)();
+  master = ctx.createGain(); master.gain.value = volume; master.connect(ctx.destination);
+  noiseBuf = ctx.createBuffer(1, ctx.sampleRate*2, ctx.sampleRate);
+  const d = noiseBuf.getChannelData(0); for(let i=0;i<d.length;i++) d[i] = Math.random()*2-1;
+  startAmbient();
+  if(!testCtx){ loadSamples(); requestAnimationFrame(remoteSteps); }      // kroky ostatních hráčů běží ve vlastní smyčce
+}
+// ---------------- skutečné nahrávky zbraní (volitelné)
+// Když je ve složce public/sounds soubor index.json se seznamem nahrávek, přehrají se místo syntetických zvuků:
+//   { "m16": ["m16_1.ogg", "m16_2.ogg"], "ak47": [...], "m60": [...], "rpd": [...], "explosion": [...] }
+// Chybějící položky zůstávají syntetické.
+const samples = {};
+function loadSamples(){
+  fetch('sounds/index.json').then(r=>r.ok ? r.json() : {}).then(idx=>{
+    for(const [k, files] of Object.entries(idx || {})) for(const f of files || [])
+      fetch('sounds/' + f).then(r=>r.arrayBuffer()).then(b=>ctx.decodeAudioData(b)).then(buf=>{ (samples[k] = samples[k] || []).push(buf); }).catch(()=>{});
+  }).catch(()=>{});
+}
+// skutečné nahrávky (public/sounds): kulomety o něco hlouběji než pušky na stejný náboj
+const SAMPLE_RATE = { m16:1.0, ak47:1.0, rpd:0.95, m60:0.93, m40:1.0, mosin:1.0, m1911:1.0, tt33:1.04, m14:1.03, sks:1.0, m3a1:0.92, k50m:1.0 };
+// zbraně bez vlastních nahrávek si berou nahrávky zbraně na stejný náboj (M14 = 7,62×51, SKS = 7,62×39, M3A1 = .45 ACP, K-50M = 7,62×25 – nahrávka je přímo z PPŠ)
+const SAMPLE_ALIAS = { m14:'m60', sks:'rpd', m3a1:'m1911', k50m:'tt33' };
+export function sampleInfo(){ return Object.fromEntries(Object.entries(samples).map(([k, v])=>[k, v.length])); }
+function playSample(key, vol, far, own){
+  const list = samples[key] || samples[SAMPLE_ALIAS[key]]; if(!list || !list.length) return false;
+  const t = ctx.currentTime, src = ctx.createBufferSource(); src.buffer = list[Math.floor(Math.random()*list.length)]; src.playbackRate.value = (SAMPLE_RATE[key] || 1) * (0.975 + Math.random()*0.05);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 16000 * Math.pow(1 - far, 2.2) + 500;      // dálka ubírá výšky
+  const g = ctx.createGain(); g.gain.value = vol;
+  src.connect(lp); lp.connect(g); g.connect(OUT || master);
+  if(!own){ const dl = ctx.createDelay(1.2); dl.delayTime.value = 0.22 + Math.random()*0.3; const eg = ctx.createGain(); eg.gain.value = 0.15; g.connect(dl); dl.connect(eg); eg.connect(OUT || master); }
+  src.start(t);
+  return true;
+}
+// ---- prostorový zvuk výstřelů: směr (HRTF blízko, stereo dál) + akustika místa střelce a posluchače
+let OUT = null, LIS = { x:0, y:0, z:0, fx:0, fz:-1 };
+const ROOMS = {};
+function roomIR(kind){
+  // krátká odezva místnosti: chýše = měkká a krátká, stan = skoro nic, bunkr = tvrdá s ostrými odrazy, tunel = dlouhá a temná
+  const P = { hut:[0.22, 5.5, 0.55, [0.011, 0.019]], tent:[0.12, 8, 0.4, [0.009]], bunker:[0.55, 3.2, 0.95, [0.007, 0.013, 0.021, 0.034]], tunnel:[1.1, 2.4, 0.5, [0.012, 0.027, 0.045, 0.07]] }[kind] || [0.2, 6, 0.5, []];
+  const sr = ctx.sampleRate, n = Math.floor(sr*P[0]), buf = ctx.createBuffer(2, n, sr);
+  for(let c=0;c<2;c++){ const d = buf.getChannelData(c); let lp = 0;
+    for(let i=0;i<n;i++){ const t = i/n, w = (Math.random()*2 - 1) * Math.pow(1 - t, P[1]); lp += (w - lp) * P[2]; d[i] = lp * 0.5; }
+    for(const e of P[3]){ const k = Math.floor(sr*e*(c ? 1.12 : 1)); if(k < n) d[k] += (c ? -0.7 : 0.8); } }
+  return buf;
+}
+function roomNode(kind){
+  if(!ROOMS[kind]){ const cv = ctx.createConvolver(); cv.buffer = roomIR(kind); cv.connect(master); ROOMS[kind] = cv; }
+  return ROOMS[kind];
+}
+/** Poloha a směr pohledu posluchače (volá hra každý snímek). */
+export function setListener(x, y, z, fx, fy, fz){
+  LIS = { x, y, z, fx, fz }; if(!ctx) return; const L = ctx.listener;
+  if(L.positionX){ L.positionX.value = x; L.positionY.value = y; L.positionZ.value = z; L.forwardX.value = fx; L.forwardY.value = fy; L.forwardZ.value = fz; L.upX.value = 0; L.upY.value = 1; L.upZ.value = 0; }
+  else { L.setPosition(x, y, z); L.setOrientation(fx, fy, fz, 0, 1, 0); }
+}
+// sběrnice jednoho výstřelu: hlasitost a tlumení podle toho, kde stojí střelec (src) a posluchač (lis), směr podle polohy (pos)
+function shotBus(dist, own, opt){
+  const o = opt || {}, src = o.src || null, lis = o.lis || null, inp = ctx.createGain(), lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
+  let f = 20000, v = 1, wetKind = null, wet = 0;
+  if(own){ if(lis){ wetKind = lis; wet = { tunnel:0.9, bunker:0.7, hut:0.4, tent:0.15 }[lis] || 0; } }
+  else if(src && src === lis){ wetKind = src; wet = src === 'tunnel' ? 0.8 : src === 'bunker' ? 0.6 : 0.4; }
+  else {
+    if(src){ const M = { hut:[2600, 0.8, 0.2], tent:[5200, 0.92, 0.08], bunker:[1700, 0.62, 0.3], tunnel:[420, 0.3, 0.35] }[src]; if(M){ f = M[0]; v *= M[1]; wetKind = src; wet = M[2]; } }
+    if(lis){ const M = { hut:[4200, 0.85], tent:[7500, 0.95], bunker:[2400, 0.7], tunnel:[380, 0.28] }[lis]; if(M){ f = Math.min(f, M[0]); v *= M[1]; } }
+  }
+  let dst = master;
+  if(!own && o.pos){
+    const p = ctx.createPanner(); p.panningModel = dist < 70 ? 'HRTF' : 'equalpower'; p.distanceModel = 'linear'; p.rolloffFactor = 0; p.refDistance = 1; p.maxDistance = 10000;
+    if(p.positionX){ p.positionX.value = o.pos[0]; p.positionY.value = o.pos[1]; p.positionZ.value = o.pos[2]; } else p.setPosition(o.pos[0], o.pos[1], o.pos[2]);
+    p.connect(master); dst = p;
+    // zezadu zní výstřel o něco temněji (pomáhá rozlišit vpředu / vzadu i na obyčejných sluchátkách)
+    const dx = o.pos[0] - LIS.x, dz = o.pos[2] - LIS.z, d = Math.hypot(dx, dz) || 1, front = (dx*LIS.fx + dz*LIS.fz)/d; if(front < 0) f = Math.min(f, 9000 + 9000*(1 + front));
+  }
+  inp.gain.value = v; lp.frequency.value = f; inp.connect(lp); lp.connect(dst);
+  if(wetKind && wet > 0){ const wg = ctx.createGain(); wg.gain.value = wet; lp.connect(wg); wg.connect(roomNode(wetKind)); }
+  return inp;
+}
+export function setVolume(v){ volume = v; if(master) master.gain.value = v; }
+// déšť: šum kapek v listí (vyšší pásmo) + hučení (nižší), občas vzdálené hromobití; v tunelu tlumeně
+let rainNodes = null, rainWant = 0, thunderT = null;
+export function setRain(on){
+  rainWant = on ? 1 : 0;
+  if(!ctx) return;
+  if(!rainNodes){
+    const mk = (type, f, q, v)=>{ const n = ctx.createBufferSource(); n.buffer = noiseBuf; n.loop = true; n.start(0, Math.random()*1.5); const fl = ctx.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q; const g = ctx.createGain(); g.gain.value = v; n.connect(fl); fl.connect(g); return g; };
+    const bus = ctx.createGain(); bus.gain.value = 0; bus.connect(master);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 14000; lp.connect(bus);
+    mk('bandpass', 5200, 0.6, 0.11).connect(lp); mk('bandpass', 1900, 0.7, 0.09).connect(lp); mk('lowpass', 420, 0.5, 0.12).connect(lp);
+    // jednotlivé kapky na listech: krátká cvaknutí s náhodným rozestupem
+    const drip = ()=>{ if(!rainNodes) return; if(rainWant > 0 && ctx){ const t = ctx.currentTime, o = ctx.createBufferSource(); o.buffer = noiseBuf; const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 2500 + Math.random()*3500; f.Q.value = 3; const g = ctx.createGain(); g.gain.setValueAtTime(0.03 + Math.random()*0.04, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.04); o.connect(f); f.connect(g); g.connect(lp); o.start(t, Math.random()); o.stop(t + 0.05); }
+      setTimeout(drip, 30 + Math.random()*120); };
+    rainNodes = { bus, lp }; drip();
+  }
+  rainNodes.bus.gain.setTargetAtTime(rainWant ? 0.9 : 0, ctx.currentTime, 1.2);
+  clearTimeout(thunderT);
+  if(rainWant){ const boom = ()=>{ if(!rainWant || !ctx) return; const t = ctx.currentTime, s = noise(5), f = ctx.createBiquadFilter(), g = ctx.createGain(); f.type = 'lowpass'; f.frequency.setValueAtTime(260, t); f.frequency.exponentialRampToValueAtTime(70, t + 4.5);
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.32, t + 0.25 + Math.random()*0.4); g.gain.exponentialRampToValueAtTime(0.0005, t + 4.8); s.connect(f); f.connect(g); g.connect(master);
+      thunderT = setTimeout(boom, 22000 + Math.random()*45000); };
+    thunderT = setTimeout(boom, 6000 + Math.random()*15000); }
+}
+export function rainMuffle(inside){ if(rainNodes && ctx) rainNodes.lp.frequency.setTargetAtTime(inside ? 700 : 14000, ctx.currentTime, 0.3); }
+
+function noise(dur){ const s=ctx.createBufferSource(); s.buffer=noiseBuf; s.loop=true; s.start(ctx.currentTime, Math.random()*1.5); s.stop(ctx.currentTime+dur); return s; }
+
+// profily zbraní: ostrost třesku, hloubka rány, délka dozvuku, hlasitost
+const GUN = {
+  m16:  { lp:4600, body:150, bodyDur:0.12, tail:0.45, vol:0.9,  mech:0 },
+  ak47: { lp:3200, body:120, bodyDur:0.14, tail:0.5,  vol:0.95, mech:0 },
+  m60:  { lp:2500, body:88,  bodyDur:0.2,  tail:0.62, vol:1.1,  mech:0.5 },
+  rpd:  { lp:2900, body:104, bodyDur:0.17, tail:0.55, vol:1.0,  mech:0.35 },
+  m40:  { lp:3000, body:95,  bodyDur:0.2,  tail:0.75, vol:1.1,  mech:0 },
+  mosin:{ lp:2900, body:90,  bodyDur:0.2,  tail:0.75, vol:1.1,  mech:0 },
+  m1911:{ lp:3600, body:140, bodyDur:0.1,  tail:0.35, vol:0.8,  mech:0 },
+  tt33: { lp:4200, body:160, bodyDur:0.09, tail:0.33, vol:0.78, mech:0 },
+  m14:  { lp:2900, body:92,  bodyDur:0.19, tail:0.7,  vol:1.1,  mech:0 },
+  sks:  { lp:3100, body:112, bodyDur:0.15, tail:0.52, vol:0.97, mech:0 },
+  m3a1: { lp:3300, body:130, bodyDur:0.11, tail:0.36, vol:0.82, mech:0.2 },
+  k50m: { lp:4100, body:155, bodyDur:0.09, tail:0.34, vol:0.8,  mech:0.15 },
+  m79:  { lp:950,  body:74,  bodyDur:0.24, tail:0.3,  vol:1.0,  mech:0.25 },      // tlumené „blup“
+  b40:  { lp:1700, body:58,  bodyDur:0.34, tail:1.0,  vol:1.2,  mech:0 },         // odpal rakety
+};
+// výstřel: weapon id, vzdálenost v metrech, own = vlastní zbraň
+export function gunshot(weapon, dist = 0, own = false, opt = null){
+  if(!ctx) return;
+  OUT = shotBus(dist, own, opt); try { gunshotInner(weapon, dist, own); } finally { OUT = null; }
+}
+function gunshotInner(weapon, dist, own){
+  const P = GUN[weapon] || GUN.m16;
+  const t = ctx.currentTime;
+  const far = Math.min(1, dist/220);
+  const vol = (own ? 0.9 : 0.75) * P.vol * Math.max(0.04, 1 - far*0.92);
+  if(playSample(weapon, vol, far, own)) return;
+  const src = noise(1.35);
+  const lp = ctx.createBiquadFilter(); lp.type='lowpass';
+  lp.frequency.setValueAtTime(P.lp * (1 - far*0.8) * (0.94 + Math.random()*0.12), t);
+  lp.frequency.exponentialRampToValueAtTime(380, t+0.35);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(vol*0.25, t+0.04);
+  g.gain.exponentialRampToValueAtTime(0.0008, t+(own?P.tail:P.tail+0.15+far*0.5));
+  src.connect(lp); lp.connect(g); g.connect(OUT || master);
+  // dunivé tělo výstřelu
+  const o = ctx.createOscillator(); o.type='sine';
+  o.frequency.setValueAtTime(P.body, t); o.frequency.exponentialRampToValueAtTime(P.body*0.3, t+P.bodyDur);
+  const og = ctx.createGain(); og.gain.setValueAtTime(vol*0.95*(1-far), t); og.gain.exponentialRampToValueAtTime(0.0005, t+P.bodyDur+0.03);
+  o.connect(og); og.connect(OUT || master); o.start(t); o.stop(t+P.bodyDur+0.05);
+  // kulomet: kovové cvaknutí závěru a pásu
+  if(P.mech && dist < 40){
+    const m = noise(0.08), bp = ctx.createBiquadFilter(), mg = ctx.createGain(), mt = t + 0.035;
+    bp.type='bandpass'; bp.frequency.value = 2600 + Math.random()*900; bp.Q.value = 5;
+    mg.gain.setValueAtTime(0.0001, t); mg.gain.setValueAtTime(P.mech*0.5*(1 - dist/40), mt); mg.gain.exponentialRampToValueAtTime(0.0005, mt+0.04);
+    m.connect(bp); bp.connect(mg); mg.connect(OUT || master);
+  }
+  // ozvěna v údolí
+  if(!own || Math.random()<0.6){
+    const dl = ctx.createDelay(1.2); dl.delayTime.value = 0.25 + Math.random()*0.35;
+    const eg = ctx.createGain(); eg.gain.value = 0.18;
+    g.connect(dl); dl.connect(eg); eg.connect(OUT || master);
+  }
+}
+
+// kovové cvaknutí (zásobník, závěr): krátký šum v úzkém pásmu + tón
+function clack(freq, dur, vol, at = 0){
+  if(!ctx) return;
+  const t = ctx.currentTime + at, s = noise(dur + at + 0.05), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  bp.type='bandpass'; bp.frequency.value = freq; bp.Q.value = 4;
+  g.gain.setValueAtTime(0.0001, ctx.currentTime); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0005, t+dur);
+  s.connect(bp); bp.connect(g); g.connect(master);
+  const o = ctx.createOscillator(), og = ctx.createGain(); o.type='triangle'; o.frequency.setValueAtTime(freq*0.5, t); o.frequency.exponentialRampToValueAtTime(freq*0.3, t+dur);
+  og.gain.setValueAtTime(0.0001, ctx.currentTime); og.gain.setValueAtTime(vol*0.5, t); og.gain.exponentialRampToValueAtTime(0.0005, t+dur*0.7);
+  o.connect(og); og.connect(master); o.start(t); o.stop(t+dur);
+}
+// fáze přebíjení – volá je animace zbraně
+// dech odstřelovače: nádech (šum stoupá a zjasňuje se), výdech (klesá), lapání po dechu (dva rychlé nádechy)
+export function breath(kind){
+  if(!ctx) return;
+  // zadýchání (došla výdrž nebo dech): skutečná nahrávka, když je ve složce sounds; jinak syntetika níž
+  if(kind === 'gasp' && samples.gasp && samples.gasp.length){
+    const src = ctx.createBufferSource(), g = ctx.createGain(); src.buffer = samples.gasp[Math.floor(Math.random()*samples.gasp.length)]; src.playbackRate.value = 0.97 + Math.random()*0.06; g.gain.value = 0.55;
+    src.connect(g); g.connect(master); src.start(); return;
+  }
+  const one = (t0, dur, f0, f1, vol, up)=>{
+    const s = noise(dur + 0.1), bp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter(), g = ctx.createGain();
+    bp.type = 'bandpass'; bp.Q.value = 0.9; bp.frequency.setValueAtTime(f0, t0); bp.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+    hp.type = 'highpass'; hp.frequency.value = 350;
+    g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(vol, t0 + dur*(up ? 0.6 : 0.18)); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    s.connect(bp); bp.connect(hp); hp.connect(g); g.connect(master);
+  };
+  const t = ctx.currentTime;
+  if(kind === 'in') one(t, 0.75, 700, 2100, 0.2, true);
+  else if(kind === 'out') one(t, 0.9, 1500, 500, 0.15, false);
+  else { one(t, 0.36, 800, 2300, 0.24, true); one(t + 0.42, 0.5, 1700, 600, 0.2, false); one(t + 1.0, 0.34, 800, 2200, 0.2, true); one(t + 1.4, 0.55, 1600, 550, 0.16, false); }
+}
+// zvuky pohybu: krok v hlíně, na prknech, šustění listí, brodění, plavání, dopad, plazení, bláto
+// jedna skutečná nahrávka (kroky, listí, voda…) s náhodnou výškou; nikdy stejná dvakrát po sobě
+const lastPick = {};
+function playOne(key, vol, rate = 1, lpHz = 0){
+  const list = samples[key]; if(!list || !list.length) return false;
+  let i = Math.floor(Math.random()*list.length); if(list.length > 1 && i === lastPick[key]) i = (i + 1) % list.length; lastPick[key] = i;
+  const src = ctx.createBufferSource(), g = ctx.createGain(); src.buffer = list[i]; src.playbackRate.value = rate * (0.93 + Math.random()*0.14); g.gain.value = vol;
+  if(lpHz){ const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lpHz; src.connect(f); f.connect(g); } else src.connect(g);
+  g.connect(OUT || master); src.start(); return true;
+}
+export function move(kind, vol = 1){
+  if(!ctx) return;
+  // skutečné nahrávky, když jsou ve složce sounds (jinak syntetika níž)
+  switch(kind){
+    case 'step':  if(playOne('step', 0.5*vol)) return; break;
+    case 'mud':   if(playOne('step', 0.55*vol, 0.8, 1800)) return; break;
+    case 'wood':  if(playOne('hard', 0.42*vol, 0.85)) return; break;
+    case 'leaf':  if(playOne('leaf', 0.5*vol)) return; break;
+    case 'wade':  if(playOne('wade', 0.6*vol)) return; break;
+    case 'swim':  if(playOne('wade', 0.45*vol, 0.72, 2200)) return; break;
+    case 'crawl': if(playOne('leaf', 0.22*vol, 0.7, 2500)) return; break;
+  }
+  const t = ctx.currentTime, r = ()=>0.85 + Math.random()*0.3, out = OUT || master;      // OUT: kroky ostatních hráčů jdou přes prostorovou sběrnici
+  const nz = (dur, type, f0, f1, q, g0, att = 0.01, at = 0)=>{
+    const s = noise(dur + at + 0.05), f = ctx.createBiquadFilter(), g = ctx.createGain(); f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(f0, t + at); f.frequency.exponentialRampToValueAtTime(Math.max(40, f1), t + at + dur);
+    g.gain.setValueAtTime(0.0001, t + at); g.gain.linearRampToValueAtTime(g0*vol, t + at + att); g.gain.exponentialRampToValueAtTime(0.0001, t + at + dur);
+    s.connect(f); f.connect(g); g.connect(out);
+  };
+  const thud = (f0, f1, dur, g0, at = 0)=>{ const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(f0, t + at); o.frequency.exponentialRampToValueAtTime(f1, t + at + dur);
+    g.gain.setValueAtTime(g0*vol, t + at); g.gain.exponentialRampToValueAtTime(0.0001, t + at + dur); o.connect(g); g.connect(out); o.start(t + at); o.stop(t + at + dur + 0.02); };
+  switch(kind){
+    case 'step':  thud(95*r(), 48, 0.09, 0.16); nz(0.07, 'bandpass', 900*r(), 500, 0.8, 0.06); break;
+    case 'wood':  thud(170*r(), 90, 0.07, 0.2); nz(0.05, 'bandpass', 1500*r(), 800, 1.5, 0.07); break;
+    case 'mud':   nz(0.16, 'lowpass', 700*r(), 250, 1.2, 0.13, 0.03); thud(80, 45, 0.1, 0.1); break;
+    case 'leaf':  nz(0.22 + Math.random()*0.12, 'bandpass', 3200*r(), 5200*r(), 0.7, 0.085, 0.05); nz(0.12, 'highpass', 5000, 7000, 0.5, 0.035, 0.03, 0.06 + Math.random()*0.08); break;
+    case 'wade':  nz(0.34, 'bandpass', 520*r(), 1300*r(), 0.9, 0.17, 0.09); nz(0.16, 'bandpass', 2400*r(), 1200, 1.2, 0.06, 0.02, 0.1); break;
+    case 'swim':  nz(0.5, 'bandpass', 420*r(), 950*r(), 0.8, 0.14, 0.16); nz(0.2, 'highpass', 3000, 2000, 0.6, 0.03, 0.05, 0.22); break;
+    case 'land':  thud(120, 42, 0.16, 0.34); nz(0.12, 'lowpass', 1400, 400, 0.7, 0.14); nz(0.2, 'bandpass', 2600*r(), 1500, 0.8, 0.05, 0.02, 0.03); break;
+    case 'crawl': nz(0.3, 'bandpass', 1500*r(), 900, 0.6, 0.06, 0.1); break;
+  }
+}
+
+// ---------------- kroky ostatních hráčů a botů: slyšíš, kdo jde kolem, odkud a po čem
+// Hra (game.js) má ostatní vojáky v window.__d67.remotes (plynule dopočítaná poloha r.cur a stav r.cur.f).
+// Kroky se počítají z toho, kolik kdo opravdu ušel, takže sedí na rychlost chůze, sprintu, podřepu i lehu.
+// Zvuk jde přes prostorovou sběrnici (HRTF): je slyšet směr, dálka tlumí výšky, zezadu zní tlumeněji.
+// Slyšitelnost: sprint ~34 m, chůze ~24 m, podřep ~13 m, plazení ~9 m. Porost šustí, voda šplouchá, most duní.
+const RSTEP = new WeakMap();
+let rsGrid = null, rsLast = 0;
+function rsFoliage(map, x, z){
+  if(!rsGrid){ rsGrid = new Map(); const W = { bush:1, taro:1, egrass:1.2, banana:1, sapling:0.6, bamboo:1 };
+    for(const k in W) for(const t of (map.trees?.[k] || [])){ const key = (Math.floor(t.x/1.6) + 400)*1000 + Math.floor(t.z/1.6) + 400; rsGrid.set(key, (rsGrid.get(key) || 0) + W[k]*Math.min(1.4, t.s || 1)); } }
+  return rsGrid.get((Math.floor(x/1.6) + 400)*1000 + Math.floor(z/1.6) + 400) || 0;
+}
+// prostorová sběrnice pro jeden krok: směr podle polohy, dálka a tunel ubírají výšky
+function stepBus(x, y, z, dist, R, tunnel){
+  const p = ctx.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'linear'; p.rolloffFactor = 0; p.refDistance = 1; p.maxDistance = 10000;
+  if(p.positionX){ p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z; } else p.setPosition(x, y, z);
+  p.connect(master);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
+  let f = 1200 + 16000*Math.pow(1 - Math.min(1, dist/R), 2);
+  const dx = x - LIS.x, dz = z - LIS.z, d = Math.hypot(dx, dz) || 1, front = (dx*LIS.fx + dz*LIS.fz)/d; if(front < 0) f = Math.min(f, 6000 + 8000*(1 + front));
+  if(tunnel) f = Math.min(f, 2600);
+  lp.frequency.value = f; lp.connect(p);
+  return lp;
+}
+function remoteSteps(now){
+  requestAnimationFrame(remoteSteps);
+  const D = typeof window !== 'undefined' ? window.__d67 : null, dt = Math.min(0.1, Math.max(0, (now - (rsLast || now))/1000)); rsLast = now;
+  if(!ctx || !D || !D.me || !D.me.alive || !D.me.id || !D.remotes || !D.map || dt <= 0) return;
+  const me = D.me, map = D.map; let played = 0;
+  for(const r of D.remotes.values()){
+    const s = r.cur; let st = RSTEP.get(r);
+    if(!st){ st = { x:0, z:0, ok:false, acc:Math.random()*0.8, leaf:Math.random()*0.5 }; RSTEP.set(r, st); }
+    if(!s || !(s.f & 4)){ st.ok = false; continue; }                      // mrtvý nebo zatím bez polohy
+    const moved = st.ok ? Math.hypot(s.x - st.x, s.z - st.z) : 0; st.x = s.x; st.z = s.z; st.ok = true;
+    if(moved > 11*dt + 0.08 || moved < 0.003) continue;                    // stojí, nebo skok na jiné místo (nástup, poklop tunelu)
+    const f = s.f, inT = (f & 8) !== 0; if(inT !== !!me.inTunnel) continue;      // tunel a povrch se navzájem neslyší
+    const prone = (f & 256) !== 0, crouch = (f & 1) !== 0, sprint = (f & 32) !== 0, swim = (f & 16) !== 0;
+    const R = swim ? 20 : prone ? 9 : crouch ? 13 : sprint ? 34 : 24;
+    const dist = Math.hypot(s.x - LIS.x, s.y + 0.1 - LIS.y, s.z - LIS.z);
+    if(dist > R){ st.acc = 0; continue; }
+    const fall = Math.pow(1 - dist/R, 1.6), stance = prone ? 0.5 : crouch ? 0.4 : sprint ? 1 : 0.65;
+    st.acc += moved;
+    const stride = swim ? 1.5 : prone ? 0.85 : crouch ? 1.05 : sprint ? 2.05 : 1.55;
+    let kind = null, leafVol = 0;
+    if(st.acc > stride){ st.acc = 0;
+      if(swim) kind = 'swim';
+      else if(inT) kind = 'step';
+      else { const sf = map.surface(s.x, s.z, s.y + 0.3) || {}; kind = sf.wade > 0.12 ? 'wade' : (sf.bridge || sf.platform) ? 'wood' : prone ? 'crawl' : sf.wade > 0.03 ? 'mud' : 'step'; }
+    }
+    // porost: čím hustší a čím rychleji jde, tím víc šustí (v podřepu a vleže míň)
+    if(!inT && !swim){ const fd = rsFoliage(map, s.x, s.z);
+      if(fd > 0){ st.leaf += moved*(0.7 + Math.min(2, fd)*0.35); if(st.leaf > 1){ st.leaf = 0; leafVol = Math.min(1, 0.45 + fd*0.22) * (prone ? 0.5 : crouch ? 0.6 : sprint ? 1.15 : 0.9); } } }
+    if((!kind && !leafVol) || played >= 6) continue;
+    played++;
+    OUT = stepBus(s.x, s.y + 0.1, s.z, dist, R, inT);
+    try { if(kind) move(kind, stance*fall); if(leafVol) move('leaf', leafVol*fall); } finally { OUT = null; }
+  }
+}
+export function reloadStage(stage, kind = ''){
+  if(!ctx) return;
+  // skutečné nahrávky (sounds/rl_*); pistole mají vlastní zásobník a závěr, opakovačky otevření a zavření závěru
+  const pistol = kind === 'pistol', key = pistol && stage === 'magout' ? 'rl_pmagout' : pistol && stage === 'magin' ? 'rl_pmagin' : pistol && stage === 'bolt' ? 'rl_pslide' : 'rl_' + stage;
+  const VOL = { rl_magout:0.5, rl_magin:0.6, rl_bolt:0.6, rl_pmagout:0.45, rl_pmagin:0.55, rl_pslide:0.9, rl_clip:0.5, rl_round:0.45, rl_cover:0.55, rl_boltopen:0.6, rl_boltclose:0.6 };
+  if(VOL[key] && playOne(key, VOL[key])) return;
+  if(stage === 'boltopen' || stage === 'boltclose') stage = 'bolt'; else if(stage === 'clip' || stage === 'round') stage = 'magin';
+  switch(stage){
+    case 'magout': clack(1100, 0.07, 0.3); clack(700, 0.05, 0.2, 0.06); break;
+    case 'magin':  clack(900, 0.06, 0.32); clack(1700, 0.04, 0.26, 0.09); break;
+    case 'bolt':   clack(2300, 0.045, 0.3); clack(1500, 0.07, 0.36, 0.13); break;
+    case 'cover':  clack(600, 0.09, 0.34); break;
+    case 'belt':   for(let i=0;i<4;i++) clack(3000 + Math.random()*1200, 0.03, 0.14, i*0.07); break;
+    case 'rustle': { const t=ctx.currentTime, s=noise(0.25), f=ctx.createBiquadFilter(), g=ctx.createGain(); f.type='highpass'; f.frequency.value=2500;
+      g.gain.setValueAtTime(0.0001,t); g.gain.linearRampToValueAtTime(0.05,t+0.08); g.gain.exponentialRampToValueAtTime(0.0005,t+0.24); s.connect(f); f.connect(g); g.connect(master); break; }
+  }
+}
+// dopad střely podle povrchu
+export function impact(kind, dist = 0){
+  if(!ctx) return;
+  const v = 0.3 * Math.max(0, 1 - dist/60); if(v < 0.01) return;
+  if(kind === 'water') return splash(dist);
+  if(kind === 'blood'){      // zásah těla: mokrý tupý plesk
+    bThud(master, 150 + Math.random()*40, 62, 0.09, v*1.3); bTick(master, 480 + Math.random()*120, 0.11, v*0.9, 0, 0.8); bTick(master, 2200, 0.03, v*0.25, 0, 1.2); return;
+  }
+  const t = ctx.currentTime, s = noise(0.2), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  if(kind === 'wood'){ f.type='bandpass'; f.frequency.value = 850 + Math.random()*400; f.Q.value = 3; }
+  else if(kind === 'wall'){ f.type='bandpass'; f.frequency.value = 1700 + Math.random()*600; f.Q.value = 1.2; }
+  else { f.type='lowpass'; f.frequency.value = 650 + Math.random()*250; }
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0005, t + (kind === 'wood' ? 0.07 : 0.12));
+  s.connect(f); f.connect(g); g.connect(master);
+  if(kind === 'wood'){ const o=ctx.createOscillator(), og=ctx.createGain(); o.frequency.setValueAtTime(260,t); o.frequency.exponentialRampToValueAtTime(120,t+0.06); og.gain.setValueAtTime(v*0.7,t); og.gain.exponentialRampToValueAtTime(0.0005,t+0.07); o.connect(og); og.connect(master); o.start(t); o.stop(t+0.08); }
+}
+// cinknutí nábojnice o zem
+let lastShell = 0;
+export function shell(){
+  if(!ctx || ctx.currentTime - lastShell < 0.05) return; lastShell = ctx.currentTime;
+  const t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+  o.type='sine'; o.frequency.setValueAtTime(5200 + Math.random()*2400, t);
+  g.gain.setValueAtTime(0.035, t); g.gain.exponentialRampToValueAtTime(0.0004, t+0.07);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t+0.08);
+}
+// hod granátem: odjištění a švih
+// vytažení pojistky
+export function nadePin(){ if(!ctx) return; clack(1400, 0.05, 0.14, 0.2); clack(3400, 0.03, 0.22, 0.42); clack(5600, 0.05, 0.08, 0.47); }
+// ---------------- přepnutí zbraně, sebrání a pád zbraně, pád těla, svištění kulky
+// opt = { pos:[x,y,z], dist, tunnel } → zvuk cizí postavy v prostoru (směr, dálka ubírá výšky); bez opt hraje vlastní zvuk bez prostoru
+function spBus(opt, R){
+  if(!opt || !opt.pos) return { out:master, k:1 };
+  const d = opt.dist ?? Math.hypot(opt.pos[0] - LIS.x, opt.pos[1] - LIS.y, opt.pos[2] - LIS.z);
+  if(d > R) return null;
+  return { out:stepBus(opt.pos[0], opt.pos[1], opt.pos[2], d, R, !!opt.tunnel), k:Math.pow(1 - d/R, 1.4) };
+}
+function bTick(out, f, dur, vol, at = 0, q = 5){      // kovové cinknutí / šum v pásmu
+  const t = ctx.currentTime + at, s = noise(dur + at + 0.05), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = q;
+  g.gain.setValueAtTime(0.0001, ctx.currentTime); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+  s.connect(bp); bp.connect(g); g.connect(out);
+}
+function bRustle(out, dur, vol, at = 0, f0 = 3000, f1 = 1800){      // šustění popruhu a látky
+  const t = ctx.currentTime + at, s = noise(dur + at + 0.05), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  bp.type = 'bandpass'; bp.Q.value = 0.8; bp.frequency.setValueAtTime(f0, t); bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, ctx.currentTime); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + dur*0.3); g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+  s.connect(bp); bp.connect(g); g.connect(out);
+}
+function bThud(out, f0, f1, dur, vol, at = 0){
+  const t = ctx.currentTime + at, o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine';
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, ctx.currentTime); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.02);
+}
+function viaOut(out, fn){ const o = OUT; OUT = out; try { return fn(); } finally { OUT = o; } }
+// kind: 'pistol' | 'rifle' | 'heavy' – pistole cvakne vysoko, puška zašustí popruhem, kulomet těžce klapne
+export function weaponSwitch(kind = 'rifle', opt = null){
+  if(!ctx) return; const B = spBus(opt, 22); if(!B) return;
+  const { out, k } = B, v = k*(opt && opt.pos ? 0.85 : 1), rate = kind === 'pistol' ? 1.35 : kind === 'heavy' ? 0.78 : 1;
+  bRustle(out, kind === 'heavy' ? 0.28 : 0.18, 0.12*v, 0, 2800, 1500);
+  if(kind === 'heavy') bThud(out, 120, 60, 0.12, 0.2*v, 0.16);
+  const ok = viaOut(out, ()=>playOne('rl_cover', 0.3*v, rate));
+  if(!ok){ bTick(out, 1500*rate, 0.05, 0.28*v, 0.12); bTick(out, 2600*rate, 0.04, 0.18*v, 0.2); }
+  else bTick(out, 2800*rate, 0.03, 0.1*v, 0.22);
+}
+// sebrání zbraně ze země (ammo = jen náboje do stejné zbraně → cinknutí zásobníku)
+// kouřová granát: cinknutí páky, pukavé „pop“ a syčení po dobu pár vteřin (d = vzdálenost v metrech)
+export function smokePop(d = 10){
+  if(!ctx) return; const k = Math.pow(Math.max(0, 1 - d/90), 1.3); if(k < 0.02) return;
+  bThud(master, 200, 60, 0.12, 0.45*k); bTick(master, 2400, 0.06, 0.28*k, 0, 3);
+  bRustle(master, 3.4, 0.5*k, 0.05, 6500, 3200); bRustle(master, 2.2, 0.28*k, 0.4, 3000, 1500);
+}
+export function pickup(ammo = false){
+  if(!ctx) return;
+  bRustle(master, 0.22, 0.14, 0, 2400, 1200);
+  const ok = ammo ? playOne('rl_magin', 0.3, 1.1) : playOne('rl_cover', 0.32, 0.88);
+  if(!ok){ bTick(master, 1700, 0.05, 0.24, 0.1); bTick(master, 2900, 0.04, 0.18, 0.2); }
+}
+// zbraň dopadne na zem (prostorově, po ~0,4 s pádu)
+export function weaponDrop(opt = null){
+  if(!ctx) return; const B = spBus(opt, 40); if(!B) return; const { out, k } = B;
+  bThud(out, 160, 70, 0.1, 0.3*k, 0.42); bTick(out, 1900, 0.07, 0.24*k, 0.42, 3); bTick(out, 3100, 0.05, 0.14*k, 0.5); bTick(out, 2300, 0.04, 0.08*k, 0.57);
+}
+// tělo dopadne na zem: tupý náraz, šustění výstroje, cinknutí vybavení
+export function bodyFall(opt = null){
+  if(!ctx) return; const B = spBus(opt, 45); if(!B) return; const { out, k } = B;
+  bThud(out, 88, 36, 0.26, 0.55*k, 0.34); bTick(out, 520, 0.3, 0.3*k, 0.34, 0.7); bRustle(out, 0.3, 0.16*k, 0.36, 2600, 1200);
+  bTick(out, 2700, 0.05, 0.1*k, 0.44); bTick(out, 1800, 0.05, 0.07*k, 0.52);
+}
+// kulka letí kolem hlavy: prásknutí + svištění (close 0..1 = jak blízko prolétla, at = zpoždění v s)
+export function whiz(pos, close = 1, at = 0){
+  if(!ctx || !pos) return; close = Math.max(0, Math.min(1, close)); if(close < 0.05) return;
+  const out = stepBus(pos[0], pos[1], pos[2], 2, 30, false), t = ctx.currentTime + at, s = noise(0.5 + at), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  bp.type = 'bandpass'; bp.Q.value = 2.2; bp.frequency.setValueAtTime(7500, t); bp.frequency.exponentialRampToValueAtTime(1500, t + 0.22);
+  g.gain.setValueAtTime(0.0001, ctx.currentTime); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.5*close, t + 0.035); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.26);
+  s.connect(bp); bp.connect(g); g.connect(out);
+  if(close > 0.3) bTick(out, 5500, 0.03, 0.45*close*close, at, 0.7);      // těsně kolem: ostré prasknutí
+}
+export function nadeThrow(){
+  if(!ctx) return;
+  const t = ctx.currentTime + 0.14, s = noise(0.75), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  f.type='bandpass'; f.frequency.setValueAtTime(500, t); f.frequency.exponentialRampToValueAtTime(1600, t+0.16); f.Q.value = 1.5;
+  g.gain.setValueAtTime(0.0001, ctx.currentTime); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.16, t+0.07); g.gain.exponentialRampToValueAtTime(0.0005, t+0.24);
+  s.connect(f); f.connect(g); g.connect(master);
+}
+// výbuch: zvuk dorazí se zpožděním podle vzdálenosti
+export function explosion(dist = 0){
+  if(!ctx) return;
+  const far = Math.min(1, dist/380), vol = 1.5 * Math.max(0.05, 1 - far*0.93);
+  const real = samples.explosion && samples.explosion.length ? samples.explosion[Math.floor(Math.random()*samples.explosion.length)] : null;      // skutečná nahrávka rány (public/sounds) nahradí syntetické prásknutí a tělo; úder, dunění, odrazy a hlína zůstávají
+  // Výbuch ručního granátu složený z vrstev: ostré prásknutí (jen blízko), tvrdý úder těla s lehkým zkreslením, hluboký úder do břicha,
+  // doznívající dunění, tři rané odrazy od stromů a svahu, vzdálená ozvěna, pak hlína a střepiny. Dálka bere výšky a zpožďuje zvuk.
+  const now = ctx.currentTime, t = now + Math.min(1.1, dist/340), near = Math.max(0, 1 - dist/70);
+  const bus = ctx.createGain(), comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.knee.value = 10; comp.ratio.value = 5; comp.attack.value = 0.002; comp.release.value = 0.25;
+  bus.connect(comp); comp.connect(master);
+  const env = (g, peak, a, d)=>{ g.gain.setValueAtTime(0.0001, now); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0005, t + a + d); };
+  if(real){ const src = ctx.createBufferSource(), lp = ctx.createBiquadFilter(), g = ctx.createGain(); src.buffer = real; src.playbackRate.value = 0.9 + Math.random()*0.12;
+    lp.type = 'lowpass'; lp.frequency.value = 15000 * Math.pow(1 - far, 2.2) + 450; g.gain.value = vol*0.8; src.connect(lp); lp.connect(g); g.connect(bus); src.start(t); }
+  else if(near > 0.02){ const c = noise(0.2 + (t - now)), hp = ctx.createBiquadFilter(), g = ctx.createGain(); hp.type = 'highpass'; hp.frequency.value = 1800; env(g, vol*1.3*near, 0.001, 0.045); c.connect(hp); hp.connect(g); g.connect(bus); }      // prásknutí
+  if(!real){ const b = noise(1.2 + (t - now)), lp = ctx.createBiquadFilter(), sh = ctx.createWaveShaper(), g = ctx.createGain(); lp.type = 'lowpass';      // tělo výbuchu
+    lp.frequency.setValueAtTime(3600*(1 - far*0.8) + 250, t); lp.frequency.exponentialRampToValueAtTime(160, t + 0.5);
+    const cv = new Float32Array(257); for(let i=0;i<257;i++){ const x = i/128 - 1; cv[i] = Math.tanh(x*2.6); } sh.curve = cv;
+    env(g, vol*1.1, 0.004, 0.42); b.connect(lp); lp.connect(sh); sh.connect(g); g.connect(bus); }
+  for(const [f0, f1, d, v] of [[115, 30, 0.38, 1.15], [62, 22, 0.75, 0.8*(1 - far*0.5)]]){ const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine';      // úder
+    o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + d); env(g, vol*v, 0.003, d); o.connect(g); g.connect(bus); o.start(t); o.stop(t + d + 0.1); }
+  { const r = noise(3.4 + (t - now)), lp = ctx.createBiquadFilter(), g = ctx.createGain(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(520, t); lp.frequency.exponentialRampToValueAtTime(80, t + 2.2);      // dunění
+    env(g, vol*0.5, 0.05, 2.4 + far*1.2); r.connect(lp); lp.connect(g); g.connect(bus);
+    for(const [dly, gn, cut] of [[0.085, 0.4, 2400], [0.19, 0.3, 1500], [0.34, 0.22, 900], [0.62, 0.2, 600], [1.05, 0.12, 420]]){      // odrazy a ozvěna
+      const dl = ctx.createDelay(1.5), eg = ctx.createGain(), ef = ctx.createBiquadFilter(); dl.delayTime.value = dly*(0.9 + Math.random()*0.2); eg.gain.value = gn; ef.type = 'lowpass'; ef.frequency.value = cut*(1 - far*0.5);
+      bus.connect(dl); dl.connect(ef); ef.connect(eg); eg.connect(master); } }
+  if(dist < 45){ const k = 1 - dist/45;      // padající hlína a zasvištění střepin
+    const d = noise(1.9 + (t - now)), hp = ctx.createBiquadFilter(), dg = ctx.createGain(), d0 = t + 0.32; hp.type = 'highpass'; hp.frequency.value = 3000;
+    dg.gain.setValueAtTime(0.0001, now); dg.gain.setValueAtTime(0.0001, d0); dg.gain.linearRampToValueAtTime(0.08*k, d0 + 0.25); dg.gain.exponentialRampToValueAtTime(0.0005, d0 + 1.1); d.connect(hp); hp.connect(dg); dg.connect(master);
+    for(let i=0;i<3;i++){ const o = ctx.createOscillator(), g = ctx.createGain(), w0 = t + 0.04 + Math.random()*0.18, f = 3200 + Math.random()*2600; o.type = 'sine'; o.frequency.setValueAtTime(f, w0); o.frequency.exponentialRampToValueAtTime(f*0.45, w0 + 0.16);
+      g.gain.setValueAtTime(0.0001, now); g.gain.setValueAtTime(0.0001, w0); g.gain.linearRampToValueAtTime(0.03*k, w0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0004, w0 + 0.17); o.connect(g); g.connect(master); o.start(w0); o.stop(w0 + 0.2); } }
+}
+
+// padající minometný granát: klesající hvizd těsně před dopadem
+// rotor vrtulníku: trvalý šum sekaný otáčkami listů (asi 11 úderů za vteřinu) + svist turbíny. dist < 0 = ticho.
+let heliNodes = null;
+export function heliSound(dist = -1, rate = 1){
+  if(!ctx) return;
+  if(!heliNodes){ if(dist < 0) return;
+    const bus = ctx.createGain(); bus.gain.value = 0; bus.connect(master);
+    const n = ctx.createBufferSource(); n.buffer = noiseBuf; n.loop = true; n.start();
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 190; lp.Q.value = 1.2;
+    /* v62 (hlášení „trhá uši, není plynulý“): sekání dělala pila se skokem hlasitosti 1,05 → 0,05 každých 93 ms (lupnutí) a úder 54 Hz měnil znaménko;
+       teď je obálka pila složená jen z 5 harmonických (bez skoku), úder má vždy kladnou hlasitost, celek je tišší a hodnoty se nastavují 8× za vteřinu (dřív každý snímek) */
+    const chop = ctx.createGain(); chop.gain.value = 0.5; const lfo = ctx.createOscillator(); lfo.setPeriodicWave(ctx.createPeriodicWave(new Float32Array([0, 0, 0, 0, 0, 0]), new Float32Array([0, 1, 0.5, 0.33, 0.22, 0.12]))); lfo.frequency.value = 10.8;
+    const lg = ctx.createGain(); lg.gain.value = 0.3; lfo.connect(lg); lg.connect(chop.gain); lfo.start();
+    n.connect(lp); lp.connect(chop); chop.connect(bus);
+    const thump = ctx.createOscillator(); thump.type = 'sine'; thump.frequency.value = 54; const tg = ctx.createGain(); tg.gain.value = 0.14; const lg2 = ctx.createGain(); lg2.gain.value = 0.1; lfo.connect(lg2); lg2.connect(tg.gain); thump.connect(tg); tg.connect(bus); thump.start();
+    const wh = ctx.createBiquadFilter(); wh.type = 'bandpass'; wh.frequency.value = 2300; wh.Q.value = 5; const wg = ctx.createGain(); wg.gain.value = 0.02; n.connect(wh); wh.connect(wg); wg.connect(bus);
+    heliNodes = { bus, lfo, lp, at:-1 }; }
+  const t = ctx.currentTime; if(t - heliNodes.at < 0.12 && dist >= 0) return; heliNodes.at = t;
+  const v = dist < 0 ? 0 : Math.min(0.62, 0.6*Math.pow(Math.max(0, 1 - dist/520), 2.2) + 0.015);
+  for(const p of [heliNodes.bus.gain, heliNodes.lfo.frequency, heliNodes.lp.frequency]) p.cancelScheduledValues(t);
+  heliNodes.bus.gain.setTargetAtTime(v, t, 0.25); heliNodes.lfo.frequency.setTargetAtTime(10.8*rate, t, 0.3); heliNodes.lp.frequency.setTargetAtTime(120 + 260*Math.max(0, 1 - dist/300), t, 0.3);
+}
+export function incoming(dist = 0){
+  if(!ctx) return; const k = Math.max(0, 1 - dist/130); if(k < 0.03) return;
+  const t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain(), n = noise(1.6), bp = ctx.createBiquadFilter(), ng = ctx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(2300, t); o.frequency.exponentialRampToValueAtTime(620, t + 1.45);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.11*k, t + 1.2); g.gain.exponentialRampToValueAtTime(0.0005, t + 1.5); o.connect(g); g.connect(master); o.start(t); o.stop(t + 1.55);
+  bp.type = 'bandpass'; bp.Q.value = 3; bp.frequency.setValueAtTime(3200, t); bp.frequency.exponentialRampToValueAtTime(900, t + 1.45);
+  ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.09*k, t + 1.25); ng.gain.exponentialRampToValueAtTime(0.0005, t + 1.5); n.connect(bp); bp.connect(ng); ng.connect(master);
+}
+// výbuch nálože: tlaková vlna, dlouhé dunění a ozvěna z údolí, pak dopadající trosky; slyšet je přes celou mapu
+export function explosionBig(dist = 0){
+  if(!ctx) return;
+  const far = Math.min(1, dist/900), vol = 1.7 * Math.max(0.12, 1 - far*0.85), now = ctx.currentTime, t = now + Math.min(2.6, dist/340);
+  // všechno přes omezovač: úder je silný, ale výstup se neořízne do chrčení
+  const out = ctx.createDynamicsCompressor(); out.threshold.value = -12; out.knee.value = 6; out.ratio.value = 14; out.attack.value = 0.001; out.release.value = 0.35; const og = ctx.createGain(); og.gain.value = 1.4; out.connect(og); og.connect(master);
+  const thump = (f0, f1, dur, v, type = 'sine')=>{ const o = ctx.createOscillator(), g = ctx.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(0.0001, now); g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0005, t + dur*1.15); o.connect(g); g.connect(out); o.start(t); o.stop(t + dur*1.2); };
+  thump(64, 17, 1.5, vol*1.25); thump(120, 30, 0.45, vol*0.8*(1 - far*0.5), 'triangle');
+  // skutečné nahrávky, když jsou ve složce public/sounds: rána (o něco hlouběji než granát) a hluboké dunění z dálky
+  for(const [key, rate, gn] of [['explosion', 0.72, 0.6], ['boomfar', 1, 0.6]]){ const L = samples[key]; if(!L || !L.length) continue;
+    const src = ctx.createBufferSource(), lp = ctx.createBiquadFilter(), sg = ctx.createGain(); src.buffer = L[Math.floor(Math.random()*L.length)]; src.playbackRate.value = rate;
+    lp.type = 'lowpass'; lp.frequency.value = 14000 * Math.pow(1 - far, 2) + 300; sg.gain.value = vol*gn; src.connect(lp); lp.connect(sg); sg.connect(out); src.start(t); }
+  const s = noise(8.5), lp = ctx.createBiquadFilter(), g = ctx.createGain(); lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(3200*(1 - far*0.8) + 200, t); lp.frequency.exponentialRampToValueAtTime(75, t + 3.2);
+  g.gain.setValueAtTime(0.0001, now); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(vol*0.4, t + 0.25); g.gain.exponentialRampToValueAtTime(0.0006, t + 5.5 + far*1.5);
+  s.connect(lp); lp.connect(g); g.connect(out);
+  for(const [dly, gn] of [[0.55, 0.3], [1.25, 0.16]]){ const dl = ctx.createDelay(2); dl.delayTime.value = dly; const eg = ctx.createGain(); eg.gain.value = gn; g.connect(dl); dl.connect(eg); eg.connect(out); }
+  if(dist < 130){ const k = 1 - dist/130;      // trosky a hlína padají zpátky
+    const d = noise(4), hp = ctx.createBiquadFilter(), dg = ctx.createGain(), d0 = t + 0.5; hp.type = 'highpass'; hp.frequency.value = 2600;
+    dg.gain.setValueAtTime(0.0001, now); dg.gain.setValueAtTime(0.0001, d0); dg.gain.linearRampToValueAtTime(0.11*k, d0 + 0.5); dg.gain.exponentialRampToValueAtTime(0.0005, d0 + 3.2); d.connect(hp); hp.connect(dg); dg.connect(master);
+    for(let i=0;i<7;i++) bTick(master, 500 + Math.random()*1400, 0.06 + Math.random()*0.08, 0.16*k, (t - now) + 0.7 + Math.random()*2.2, 2.5); }
+}
+// časovač nálože = starý natahovací budík: střídá se „tik“ a hlubší „ťak“, skříň krátce zadrnčí
+export function clockTick(vol = 0.2, tock = false){
+  if(!ctx || vol < 0.004) return;
+  const t = ctx.currentTime, s = noise(0.08), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  bp.type = 'bandpass'; bp.frequency.value = tock ? 1650 : 2500; bp.Q.value = 9;
+  g.gain.setValueAtTime(vol*1.6, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.035); s.connect(bp); bp.connect(g); g.connect(master);
+  const o = ctx.createOscillator(), og = ctx.createGain(); o.type = 'triangle'; o.frequency.setValueAtTime(tock ? 640 : 930, t); o.frequency.exponentialRampToValueAtTime(tock ? 560 : 820, t + 0.06);
+  og.gain.setValueAtTime(vol*0.55, t); og.gain.exponentialRampToValueAtTime(0.0005, t + 0.07); o.connect(og); og.connect(master); o.start(t); o.stop(t + 0.08);
+  const r = ctx.createOscillator(), rg = ctx.createGain(); r.type = 'sine'; r.frequency.value = tock ? 3100 : 3900;      // kovové zazvonění pružiny
+  rg.gain.setValueAtTime(vol*0.12, t); rg.gain.exponentialRampToValueAtTime(0.0004, t + 0.09); r.connect(rg); rg.connect(master); r.start(t); r.stop(t + 0.1);
+}
+// natažení budíku (při odjištění nálože): řehtání západky
+export function clockWind(vol = 0.25){ if(!ctx) return; for(let i=0;i<11;i++) bTick(master, 2300 + (i%3)*260 + i*40, 0.028, vol*(0.6 + (i%2)*0.4), i*0.062 + (i > 5 ? 0.12 : 0), 8); }
+// budík zvoní (poslední vteřiny před výbuchem): kladívko mlátí do dvou zvonků
+export function clockRing(vol = 0.2, dur = 2.6){
+  if(!ctx || vol < 0.004) return;
+  const t = ctx.currentTime, n = Math.floor(dur*22);
+  for(let i=0;i<n;i++){ const at = t + i/22, f = i%2 ? 2140 : 2480;
+    for(const [m, v] of [[1, 1], [2.76, 0.45], [5.4, 0.2]]){ const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine'; o.frequency.value = f*m;
+      g.gain.setValueAtTime(0.0001, t); g.gain.setValueAtTime(vol*v*0.5, at); g.gain.exponentialRampToValueAtTime(0.0004, at + 0.16); o.connect(g); g.connect(master); o.start(at); o.stop(at + 0.18); } }
+}
+
+/** v58 cvaknutí naprázdno: úder kladívka do prázdné komory (krátký kovový šum + dutý ťuk), ne pípnutí. */
+export function dryFire(){
+  if(!ctx) return; const t = ctx.currentTime, n = Math.floor(ctx.sampleRate*0.05), buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+  for(let i = 0; i < n; i++) d[i] = (Math.random()*2 - 1)*Math.pow(1 - i/n, 5);
+  const s = ctx.createBufferSource(); s.buffer = buf; const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3400; bp.Q.value = 1.4; const g = ctx.createGain(); g.gain.value = 0.55;
+  s.connect(bp); bp.connect(g); g.connect(master); s.start(t);
+  const o = ctx.createOscillator(), og = ctx.createGain(); o.type = 'triangle'; o.frequency.setValueAtTime(520, t); o.frequency.exponentialRampToValueAtTime(170, t + 0.035);
+  og.gain.setValueAtTime(0.22, t); og.gain.exponentialRampToValueAtTime(0.0005, t + 0.06); o.connect(og); og.connect(master); o.start(t); o.stop(t + 0.07);
+}
+/** v58 hlášení vysílačkou: šum a pípnutí, pak hlas (řeč systému v daném jazyce, když ji počítač má), na konci cvaknutí. */
+export function radioCall(lang, text){
+  if(!ctx) return; const t = ctx.currentTime, len = 0.75, n = Math.floor(ctx.sampleRate*len), buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+  for(let i = 0; i < n; i++) d[i] = (Math.random()*2 - 1)*(0.55 + 0.45*Math.sin(i/ctx.sampleRate*40));
+  const s = ctx.createBufferSource(); s.buffer = buf; const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1900; bp.Q.value = 0.9; const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.16, t + 0.05); g.gain.setValueAtTime(0.16, t + len - 0.12); g.gain.linearRampToValueAtTime(0.0001, t + len);
+  s.connect(bp); bp.connect(g); g.connect(master); s.start(t);
+  const beep = (at, f)=>{ const o = ctx.createOscillator(), og = ctx.createGain(); o.type = 'sine'; o.frequency.value = f; og.gain.setValueAtTime(0.08, at); og.gain.exponentialRampToValueAtTime(0.0005, at + 0.09); o.connect(og); og.connect(master); o.start(at); o.stop(at + 0.1); };
+  beep(t + len - 0.1, 1250);
+  try { const SS = window.speechSynthesis; if(!SS || !text) return; const v = SS.getVoices().find(v=>(v.lang || '').toLowerCase().startsWith(lang)); if(!v) return;      // bez hlasu v tom jazyce zůstane jen šum
+    const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; u.rate = 1.08; u.pitch = 0.85; u.volume = 0.9; u.onend = ()=>{ try { click(900, 0.04, 0.12); } catch {} };
+    setTimeout(()=>{ try { SS.cancel(); SS.speak(u); } catch {} }, len*1000); } catch {}
+}
+export function click(freq = 2400, dur = 0.03, vol = 0.25){
+  if(!ctx) return;
+  const t=ctx.currentTime, o=ctx.createOscillator(), g=ctx.createGain();
+  o.type='square'; o.frequency.value=freq;
+  g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(0.0005,t+dur);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t+dur+0.01);
+}
+export function hitmarker(head){ click(head?3400:2100, 0.05, head?0.3:0.2); }
+export function hurt(){
+  if(!ctx) return;
+  const t=ctx.currentTime, s=noise(0.3), f=ctx.createBiquadFilter(), g=ctx.createGain();
+  f.type='lowpass'; f.frequency.value=500; g.gain.setValueAtTime(0.6,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.25);
+  s.connect(f); f.connect(g); g.connect(master);
+}
+// v59 hlas při zranění (syntetický): hlasivky = pila s klesající výškou, tři formanty (samohláska), k tomu dech.
+// kind: hit (krátké heknutí), blast (delší výkřik), fall (vyražený dech), sharp (syknutí), death (výdech). voice 0–1 = výška hlasu postavy.
+export function pain(kind = 'hit', opt = null, voice = 0.5){
+  if(!ctx) return; const bus = spBus(opt, 40); if(!bus) return;
+  const R = Math.random, t = ctx.currentTime + 0.01, pk = (0.86 + voice*0.3) * (0.96 + R()*0.08);
+  const V = ({ hit:{ d:0.2 + R()*0.14, f0:165, f1:100, F:[[640, 1150, 2500], [520, 950, 2400], [700, 1250, 2600], [580, 1700, 2450]], v:0.5, br:0.1 },
+    blast:{ d:0.45 + R()*0.3, f0:205, f1:110, F:[[780, 1250, 2650], [700, 1100, 2500], [640, 1650, 2500]], v:0.62, br:0.14 },
+    fall:{ d:0.17 + R()*0.08, f0:130, f1:82, F:[[420, 820, 2300], [480, 900, 2350]], v:0.48, br:0.35 },
+    sharp:{ d:0.16 + R()*0.06, f0:150, f1:120, F:[[450, 1900, 2700]], v:0.16, br:0.5 },
+    death:{ d:0.9 + R()*0.5, f0:128, f1:66, F:[[560, 1000, 2400], [480, 900, 2300], [600, 1200, 2450]], v:0.26, br:0.6 } })[kind];
+  if(!V) return;
+  // v60: skutečné nahrávky, když jsou v sounds/index.json pod klíči pain_hit, pain_blast, pain_fall, pain_death (sharp bere pain_hit tišeji)
+  const rec = samples['pain_' + (kind === 'sharp' ? 'hit' : kind)];
+  if(rec && rec.length){ const src = ctx.createBufferSource(), g = ctx.createGain(); src.buffer = rec[Math.floor(R()*rec.length)]; src.playbackRate.value = (0.93 + voice*0.14) * (0.97 + R()*0.06);
+    g.gain.value = (kind === 'sharp' ? 0.45 : 0.95) * bus.k; src.connect(g); g.connect(bus.out); src.start(t); return; }
+  const F = V.F[Math.floor(R()*V.F.length)], d = V.d, vol = V.v * 3.2 * bus.k * (opt ? 1 : 0.8);      // ×3,2: původní hlasitost byla 8× pod výstřelem a v boji nebyla slyšet
+  const o = ctx.createOscillator(), og = ctx.createGain(), sum = ctx.createGain(); o.type = 'sawtooth';
+  o.frequency.setValueAtTime(V.f0*pk*(kind === 'blast' ? 0.85 : 1), t); if(kind === 'blast') o.frequency.linearRampToValueAtTime(V.f0*pk*1.12, t + d*0.25);
+  o.frequency.exponentialRampToValueAtTime(V.f1*pk, t + d);
+  const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 17 + R()*14; lg.gain.value = 3 + R()*5; lfo.connect(lg); lg.connect(o.frequency); lfo.start(t); lfo.stop(t + d + 0.05);      // chvění hlasu
+  og.gain.setValueAtTime(0.0001, t); og.gain.linearRampToValueAtTime(1, t + (kind === 'death' ? 0.12 : 0.025)); og.gain.setValueAtTime(1, t + d*0.35); og.gain.exponentialRampToValueAtTime(0.0008, t + d);
+  o.connect(og);
+  F.forEach((f, i)=>{ const bp = ctx.createBiquadFilter(), g = ctx.createGain(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(f*(0.94 + R()*0.12), t); if(i < 2) bp.frequency.exponentialRampToValueAtTime(f*(i ? 0.82 : 0.7), t + d);      // ústa se zavírají
+    bp.Q.value = [5, 8, 9][i]; g.gain.value = [1, 0.55, 0.22][i]; og.connect(bp); bp.connect(g); g.connect(sum); });
+  const n = noise(d + 0.1), nb = ctx.createBiquadFilter(), ng = ctx.createGain(); nb.type = 'bandpass'; nb.frequency.setValueAtTime(kind === 'sharp' ? 3800 : 1700, t); nb.frequency.exponentialRampToValueAtTime(kind === 'sharp' ? 2600 : 700, t + d); nb.Q.value = 0.8;
+  ng.gain.setValueAtTime(0.0001, t); ng.gain.linearRampToValueAtTime(V.br, t + d*0.3); ng.gain.exponentialRampToValueAtTime(0.0005, t + d + 0.08); n.connect(nb); nb.connect(ng); ng.connect(sum);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 4200; sum.gain.value = vol; sum.connect(lp); lp.connect(bus.out);
+  o.start(t); o.stop(t + d + 0.05);
+}
+export function reloadSound(){
+  if(!ctx) return;
+  [0, 0.55, 1.4, 1.9].forEach((dt,i)=>setTimeout(()=>click([900,700,1300,1800][i], 0.05, 0.22), dt*1000));
+}
+export function splash(dist){
+  if(ctx && !(dist > 3) && playOne('splash', 0.7)) return;
+  if(!ctx) return;
+  const t=ctx.currentTime, s=noise(0.4), f=ctx.createBiquadFilter(), g=ctx.createGain();
+  f.type='bandpass'; f.frequency.value=1800; const v=0.25*Math.max(0,1-dist/60);
+  g.gain.setValueAtTime(v,t); g.gain.exponentialRampToValueAtTime(0.0005,t+0.3);
+  s.connect(f); f.connect(g); g.connect(master);
+}
+
+// ---------------- ambient džungle: cikády, cvrčci, vítr v korunách, řeka, ptáci s dozvukem
+// Všechno je syntetické. Ptačí hlasy mají měkký náběh, vibrato, druhou harmonickou, dozvuk lesa
+// a přicházejí z různých směrů a vzdáleností, aby nezněly jako pípání.
+function forestIR(){
+  const len = Math.floor(ctx.sampleRate*1.7), b = ctx.createBuffer(2, len, ctx.sampleRate);
+  for(let ch=0; ch<2; ch++){ const d = b.getChannelData(ch); let lp = 0;
+    for(let i=0;i<len;i++){ const t = i/len, n = Math.random()*2-1; lp += (n - lp)*(0.5 - 0.42*t); d[i] = lp*Math.pow(1 - t, 2.6)*(i < 400 ? i/400 : 1); } }
+  return b;
+}
+function startAmbient(){
+  const bus = ctx.createGain(); bus.gain.value = 1; bus.connect(master);
+  const rev = ctx.createConvolver(); rev.buffer = forestIR(); const rg0 = ctx.createGain(); rg0.gain.value = 0.9; rev.connect(rg0); rg0.connect(bus);
+  const loop = ()=>{ const n = ctx.createBufferSource(); n.buffer = noiseBuf; n.loop = true; n.start(0, Math.random()*1.5); return n; };
+  // cikády: dvě úzká pásma s rychlým chvěním, hlasitost se pomalu vzdouvá a opadá
+  const cicada = (freq, q, am, swell, vol, ph)=>{
+    const bp = ctx.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value = freq; bp.Q.value = q;
+    const trem = ctx.createGain(); trem.gain.value = 0.55; const lf = ctx.createOscillator(); lf.type='sawtooth'; lf.frequency.value = am; const ld = ctx.createGain(); ld.gain.value = 0.45; lf.connect(ld); ld.connect(trem.gain); lf.start();
+    const g = ctx.createGain(); g.gain.value = vol*0.55; const sw = ctx.createOscillator(); sw.frequency.value = swell; const sd = ctx.createGain(); sd.gain.value = vol*0.45; sw.connect(sd); sd.connect(g.gain); sw.start(0);
+    loop().connect(bp); bp.connect(trem); trem.connect(g); g.connect(bus); return g;
+  };
+  const c1 = cicada(5100, 9, 61, 0.071, 0.05), c2 = cicada(7300, 13, 96, 0.043, 0.032);
+  // vítr v korunách
+  const wl = ctx.createBiquadFilter(); wl.type='lowpass'; wl.frequency.value = 420; const wg = ctx.createGain(); wg.gain.value = 0.03;
+  const wo = ctx.createOscillator(); wo.frequency.value = 0.09; const wd = ctx.createGain(); wd.gain.value = 0.018; wo.connect(wd); wd.connect(wg.gain); wo.start();
+  loop().connect(wl); wl.connect(wg); wg.connect(bus);
+  // řeka
+  const rl = ctx.createBiquadFilter(); rl.type='lowpass'; rl.frequency.value = 700; const rg = ctx.createGain(); rg.gain.value = 0;
+  loop().connect(rl); rl.connect(rg); rg.connect(master);
+  ambient = { bus, rev, rg, c1, c2 };
+  if(ctx.constructor.name !== 'OfflineAudioContext'){
+    const sched = ()=>{ if(!ctx) return; birdCall(BIRDS[Math.floor(Math.random()*BIRDS.length)], ctx.currentTime + 0.05); setTimeout(sched, 4500 + Math.random()*9500); };
+    setTimeout(sched, 2500);
+    const cr = ()=>{ if(!ctx) return; cricket(ctx.currentTime + 0.05); setTimeout(cr, 900 + Math.random()*2600); };
+    setTimeout(cr, 1200);
+  }
+}
+// jeden tón ptačího hlasu: f0 → f1 za dobu dur, vibrato, měkká obálka, druhá harmonická
+function note(out, t, dur, f0, f1, vol, { vib = 0, vibHz = 28, att = 0.012, rel = 0.6 } = {}){
+  const o = ctx.createOscillator(), o2 = ctx.createOscillator(), g = ctx.createGain(), g2 = ctx.createGain();
+  o.type = 'sine'; o2.type = 'sine';
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(40, f1), t + dur);
+  o2.frequency.setValueAtTime(f0*2, t); o2.frequency.exponentialRampToValueAtTime(Math.max(80, f1*2), t + dur);
+  if(vib){ const l = ctx.createOscillator(), d = ctx.createGain(); l.frequency.value = vibHz; d.gain.value = f0*vib; l.connect(d); d.connect(o.frequency); const d2 = ctx.createGain(); d2.gain.value = f0*vib*2; l.connect(d2); d2.connect(o2.frequency); l.start(t); l.stop(t + dur + 0.05); }
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + att); g.gain.setValueAtTime(vol, t + dur*(1 - rel)); g.gain.exponentialRampToValueAtTime(0.0002, t + dur);
+  g2.gain.value = 0.13;
+  o.connect(g); o2.connect(g2); g2.connect(g); g.connect(out);
+  o.start(t); o2.start(t); o.stop(t + dur + 0.02); o2.stop(t + dur + 0.02);
+}
+export const BIRDS = ['barbet', 'koel', 'bulbul', 'dove', 'drongo'];
+// hlas ptáka z náhodného směru a vzdálenosti
+export function birdCall(kind, t, dist = 0.35 + Math.random()*0.65, pan = Math.random()*1.6 - 0.8){
+  if(!ctx || !ambient) return;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 9000 - 6000*dist;
+  const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain(); if(pn.pan) pn.pan.value = pan;
+  const dry = ctx.createGain(), wet = ctx.createGain(), k = 1 - 0.75*dist; dry.gain.value = k; wet.gain.value = 0.35 + 0.5*dist;
+  lp.connect(pn); pn.connect(dry); dry.connect(ambient.bus); pn.connect(wet); wet.connect(ambient.rev);
+  const R = (a, b)=>a + Math.random()*(b - a);
+  if(kind === 'barbet'){            // vousák: dlouhá řada dutých „tok tok tok"
+    const n = Math.floor(R(7, 16)), f = R(1050, 1250), gap = R(0.36, 0.46);
+    for(let i=0;i<n;i++) note(lp, t + i*gap, 0.11, f*1.12, f*0.94, 0.05*(i < 2 ? 0.5 + i*0.25 : 1), { att:0.008, rel:0.8 });
+  } else if(kind === 'koel'){       // kukačka koel: stoupající hvízdnutí, každé o kousek výš
+    const n = Math.floor(R(3, 6)), f = R(760, 900);
+    for(let i=0;i<n;i++) note(lp, t + i*R(0.62, 0.7), 0.4, f*(1 + i*0.045), f*1.5*(1 + i*0.045), 0.055, { vib:0.006, vibHz:6, att:0.06, rel:0.45 });
+  } else if(kind === 'bulbul'){     // bulbul: krátká zvonivá sloka z několika různých tónů
+    let tt = t; const n = Math.floor(R(4, 8)), base = R(2100, 2900);
+    for(let i=0;i<n;i++){ const f = base*R(0.8, 1.35), d = R(0.07, 0.14); note(lp, tt, d, f, f*R(0.82, 1.25), 0.032, { vib:0.012, vibHz:R(22, 34), att:0.01, rel:0.6 }); tt += d + R(0.03, 0.11); }
+  } else if(kind === 'dove'){       // hrdlička: hluboké vrkání „hu-húú-hu"
+    const f = R(430, 520); let tt = t;
+    for(const [d, m, v] of [[0.22, 1.0, 0.7], [0.5, 1.12, 1], [0.26, 0.97, 0.75], [0.26, 0.95, 0.6]]){ note(lp, tt, d, f*m, f*m*0.94, 0.07*v, { vib:0.012, vibHz:17, att:0.05, rel:0.5 }); tt += d + 0.12; }
+  } else {                          // drongo: dvě tři klesající hvízdnutí s drsným koncem
+    const n = Math.floor(R(2, 4)), f = R(2500, 3200);
+    for(let i=0;i<n;i++) note(lp, t + i*R(0.3, 0.42), 0.2, f, f*0.62, 0.03, { vib:0.03, vibHz:45, att:0.015, rel:0.7 });
+  }
+}
+// cvrček: trojice krátkých cvrknutí
+export function cricket(t, pan = Math.random()*1.8 - 0.9){
+  if(!ctx || !ambient) return;
+  const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain(); if(pn.pan) pn.pan.value = pan; pn.connect(ambient.bus);
+  const f = 4100 + Math.random()*700, n = 2 + Math.floor(Math.random()*3), v = 0.006 + Math.random()*0.008;
+  for(let i=0;i<n;i++){
+    const o = ctx.createOscillator(), g = ctx.createGain(), tr = ctx.createOscillator(), td = ctx.createGain(), st = t + i*0.075;
+    o.frequency.value = f; tr.type = 'square'; tr.frequency.value = 58; td.gain.value = v*0.5; tr.connect(td); td.connect(g.gain);
+    g.gain.setValueAtTime(0.0001, st); g.gain.linearRampToValueAtTime(v, st + 0.008); g.gain.exponentialRampToValueAtTime(0.0002, st + 0.05);
+    o.connect(g); g.connect(pn); o.start(st); tr.start(st); o.stop(st + 0.06); tr.stop(st + 0.06);
+  }
+}
+// volá se každý snímek: inTunnel tlumí ambient, riverDist zesiluje šum řeky
+export function updateAmbient(inTunnel, riverDist){
+  if(!ambient) return;
+  const want = inTunnel ? 0.06 : 1; ambient.bus.gain.value += (want - ambient.bus.gain.value)*0.05;
+  ambient.rg.gain.value = inTunnel ? 0 : Math.max(0, 0.12*(1 - riverDist/45));
+}
+
+// ===================================================================
+//  Hudba v menu
+//  1) Vlastní skladby: soubory ve složce public/music zapsané v public/music/index.json
+//       { "tracks": ["skladba1.mp3", "skladba2.ogg"] }   – hrají se náhodně jedna po druhé.
+//  2) Když tam žádné nejsou, hraje vygenerovaná znělka (pomalé arpeggio kytary s tremolem, basa, tichý buben, občas vrtulník v dálce).
+//  Hudba hraje jen v menu; při vstupu do hry se ztiší do ticha.
+// ===================================================================
+let mGain = null, mVol = 0.5, mOn = false, mEl = null, mTimer = 0, mNext = 0, mStep = 0, mBufs = null, mRev = null, mTracks = null, mHeli = 0;
+try { const v = localStorage.getItem('d67music'); if(v !== null && isFinite(+v)) mVol = Math.max(0, Math.min(1, +v)); } catch {}
+export const musicVolume = ()=>mVol;
+export function setMusicVolume(v){ mVol = Math.max(0, Math.min(1, +v || 0)); try { localStorage.setItem('d67music', mVol); } catch {} if(mGain && mOn) mGain.gain.setTargetAtTime(mVol*2.2, ctx.currentTime, 0.1); }
+// brnknutá struna (Karplus–Strong) spočítaná předem do paměti: zní jako tlumená elektrická kytara
+function pluckBuf(freq, dur = 2.6){
+  const sr = ctx.sampleRate, n = Math.floor(sr*dur), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0), N = Math.max(2, Math.round(sr/freq)), ring = new Float32Array(N);
+  let lp = 0; for(let i=0;i<N;i++){ lp += ((Math.random()*2 - 1) - lp)*0.55; ring[i] = lp; }
+  let k = 0, prev = 0; const damp = 0.9965 - Math.min(0.004, freq/90000);
+  for(let i=0;i<n;i++){ const v = ring[k]; const nx = (v + prev)*0.5*damp; prev = v; ring[k] = nx; d[i] = v; k = (k + 1) % N; }
+  const f = Math.floor(sr*0.004); for(let i=0;i<f;i++) d[i] *= i/f; for(let i=0;i<2000;i++) d[n - 1 - i] *= i/2000;
+  return b;
+}
+const NOTE = { E2:82.41, G2:98.0, A2:110.0, B2:123.47, C3:130.81, D3:146.83, E3:164.81, F3:174.61, G3:196.0, 'G#3':207.65, A3:220.0, B3:246.94, C4:261.63, D4:293.66, E4:329.63, F4:349.23, G4:392.0, A4:440.0 };
+// čtyři takty po šesti dobách (a moll – G – F – E), kytara hraje rozložené akordy, druhé kolo o něco výš
+const SONG = [
+  { bass:'A2', arp:['A2', 'E3', 'A3', 'C4', 'A3', 'E3'], top:'E4' },
+  { bass:'G2', arp:['G2', 'D3', 'G3', 'B3', 'G3', 'D3'], top:'D4' },
+  { bass:'F3', arp:['F3', 'A3', 'C4', 'F4', 'C4', 'A3'], top:'C4' },
+  { bass:'E2', arp:['E2', 'B2', 'E3', 'G#3', 'E3', 'B2'], top:'B3' },
+];
+function musicInit(){
+  if(mGain) return;
+  mGain = ctx.createGain(); mGain.gain.value = 0; mGain.connect(master);
+  const sr = ctx.sampleRate, len = Math.floor(sr*2.8), ir = ctx.createBuffer(2, len, sr);      // dozvuk „pružinového“ kytarového aparátu
+  for(let c=0;c<2;c++){ const d = ir.getChannelData(c); let lp = 0; for(let i=0;i<len;i++){ const tt = i/len; lp += ((Math.random()*2 - 1)*Math.pow(1 - tt, 3.2) - lp)*0.35; d[i] = lp*0.6; } }
+  mRev = ctx.createConvolver(); mRev.buffer = ir; const rg = ctx.createGain(); rg.gain.value = 0.55; mRev.connect(rg); rg.connect(mGain);
+}
+function mNote(buf, t, vol, trem = 0, rev = 0.5, rate = 1){
+  const s = ctx.createBufferSource(), g = ctx.createGain(); s.buffer = buf; s.playbackRate.value = rate; g.gain.value = vol; s.connect(g);
+  let out = g;
+  if(trem){ const tg = ctx.createGain(), lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 5.4; lg.gain.value = trem*0.5; tg.gain.value = 1 - trem*0.5; lfo.connect(lg); lg.connect(tg.gain); g.connect(tg); lfo.start(t); lfo.stop(t + 3); out = tg; }
+  out.connect(mGain); if(rev){ const rs = ctx.createGain(); rs.gain.value = rev; out.connect(rs); rs.connect(mRev); }
+  s.start(t); s.stop(t + 3);
+}
+function mSchedule(){
+  if(!mOn || !ctx) return;
+  const BEAT = 0.36;      // osminová doba; takt má šest dob
+  if(mNext < ctx.currentTime) mNext = ctx.currentTime + 0.1;
+  while(mNext < ctx.currentTime + 0.6){
+    const bar = Math.floor(mStep/6) % 8, pos = mStep % 6, C = SONG[bar % 4], second = bar >= 4, t = mNext;
+    const key = C.arp[pos], b = mBufs[key]; if(b) mNote(b, t, pos === 0 ? 0.3 : 0.2, 0.55, 0.5);
+    if(pos === 0){ const bb = mBufs[C.bass]; if(bb) mNote(bb, t, 0.34, 0, 0.15, 0.5);      // basa o oktávu níž
+      const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(92, t); o.frequency.exponentialRampToValueAtTime(48, t + 0.16);      // tichý buben
+      g.gain.setValueAtTime(0.22, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.22); o.connect(g); g.connect(mGain); o.start(t); o.stop(t + 0.25); }
+    if(pos === 3){ const n = noise(0.12 + (t - ctx.currentTime)), hp = ctx.createBiquadFilter(), g = ctx.createGain(); hp.type = 'highpass'; hp.frequency.value = 5200;      // chřestítko
+      g.gain.setValueAtTime(0.0001, ctx.currentTime); g.gain.setValueAtTime(0.03, t); g.gain.exponentialRampToValueAtTime(0.0004, t + 0.07); n.connect(hp); hp.connect(g); g.connect(mGain); }
+    if(second && (pos === 0 || pos === 4)){ const tb = mBufs[pos === 0 ? C.top : C.arp[2]]; if(tb) mNote(tb, t + 0.02, 0.16, 0.7, 0.8); }      // druhé kolo: zpívavý vrchní hlas
+    mStep++; mNext += BEAT;
+  }
+  // vrtulník někde daleko: jednou za čas přeletí
+  if(ctx.currentTime > mHeli){ mHeli = ctx.currentTime + 38 + Math.random()*30; const t = ctx.currentTime + 0.2, D = 13, n = noise(D + 0.5), lp = ctx.createBiquadFilter(), am = ctx.createGain(), g = ctx.createGain(), lfo = ctx.createOscillator(), lg = ctx.createGain();
+    lp.type = 'lowpass'; lp.frequency.value = 240; lfo.type = 'sawtooth'; lfo.frequency.value = 10.5; lg.gain.value = 0.5; am.gain.value = 0.5; lfo.connect(lg); lg.connect(am.gain);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.22, t + D*0.45); g.gain.linearRampToValueAtTime(0.0001, t + D); n.connect(lp); lp.connect(am); am.connect(g); g.connect(mGain); lfo.start(t); lfo.stop(t + D + 0.2); }
+}
+/** Spustí hudbu v menu (volá se, až když je zvuk povolený kliknutím). */
+export function musicStart(){
+  if(!ctx || mOn) return; musicInit(); mOn = true;
+  mGain.gain.cancelScheduledValues(ctx.currentTime); mGain.gain.setTargetAtTime(mVol*2.2, ctx.currentTime, 0.8);
+  const synth = ()=>{ if(!mOn || mTimer) return; if(!mBufs){ mBufs = {}; for(const k in NOTE) mBufs[k] = pluckBuf(NOTE[k]); } mNext = 0; mHeli = ctx.currentTime + 14; mTimer = setInterval(mSchedule, 120); mSchedule(); };
+  const file = ()=>{
+    if(!mOn) return; const f = mTracks[Math.floor(Math.random()*mTracks.length)];
+    if(!mEl){ mEl = new Audio(); mEl.crossOrigin = 'anonymous'; try { const fg = ctx.createGain(); fg.gain.value = 0.32; /* hotové skladby jsou mnohem hlasitější než vygenerovaná znělka */ ctx.createMediaElementSource(mEl).connect(fg); fg.connect(mGain); } catch {} mEl.addEventListener('ended', file); mEl.addEventListener('error', ()=>{ mTracks = mTracks.filter(x=>x !== f); if(mTracks.length) file(); else synth(); }); }
+    mEl.src = 'music/' + encodeURIComponent(f); mEl.play().catch(()=>{});
+  };
+  if(mTracks){ if(mTracks.length) file(); else synth(); return; }
+  fetch('music/index.json', { cache:'no-store' }).then(r=>r.ok ? r.json() : {}).then(j=>{ mTracks = (Array.isArray(j) ? j : j.tracks || []).filter(x=>typeof x === 'string' && /\.(mp3|ogg|wav|m4a|opus)$/i.test(x)); }).catch(()=>{ mTracks = []; })
+    .then(()=>{ if(mTracks.length) file(); else synth(); });
+}
+/** Ztiší hudbu do ticha a zastaví ji (vstup do hry). */
+export function musicStop(fade = 1.6){
+  if(!ctx || !mOn) return; mOn = false;
+  mGain.gain.cancelScheduledValues(ctx.currentTime); mGain.gain.setTargetAtTime(0, ctx.currentTime, fade/4);
+  clearInterval(mTimer); mTimer = 0; if(mEl) setTimeout(()=>{ if(!mOn) mEl.pause(); }, fade*1000 + 300);
+}
+export const musicInfo = ()=>({ on:mOn, files:mTracks ? mTracks.length : null, step:mStep, vol:mVol });

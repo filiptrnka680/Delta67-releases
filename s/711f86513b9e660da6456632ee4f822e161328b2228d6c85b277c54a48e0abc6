@@ -1,0 +1,15 @@
+HUDBA V MENU
+Hra v menu přehrává náhodně skladby zapsané v souboru index.json:
+
+  { "tracks": ["war_theme.ogg", "cowboys_theme.mp3", "desert_theme.mp3"] }
+
+Teď tu jsou tři volné skladby (licence CC0 – volné dílo, staženo 4. 12. 2026 z opengameart.org):
+  war_theme.ogg      – „War Theme" (ver. 2), autor Spring Spring – orchestrální válečné téma, 4:44
+                       https://opengameart.org/content/war-theme   (převedeno na menší soubor)
+  cowboys_theme.mp3  – „Wild West Music – The Cowboy's Theme", autor Umplix – kytara, bicí, bonga, basa, 1:43
+  desert_theme.mp3   – „Wild West Music – Desert Theme", autor Umplix, 1:22
+                       https://opengameart.org/content/wild-west-music
+
+Skladbu, která se ti nehodí, smaž ze složky i ze seznamu v index.json. Vlastní skladby (mp3, ogg, wav, m4a, opus) přidej stejně.
+Když je seznam prázdný ({ "tracks": [] }), hraje vygenerovaná znělka. Hlasitost: Nastavení → Zvuk → Hudba v menu (0 % = bez hudby).
+Pozor na autorská práva – hru posíláš kamarádům i se složkou music.

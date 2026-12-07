@@ -1,0 +1,69 @@
+// ===================================================================
+//  DELTA 67 — stažení aktuální verze ručně (spouští ho AKTUALIZOVAT.bat vedle „Delta 67.exe“)
+//  Exe se spustí jako obyčejný Node (ELECTRON_RUN_AS_NODE=1) a pustí tenhle skript – nic dalšího se neinstaluje.
+//  Odkud se stahuje (postupně, první funkční vyhrává, novější vydání má přednost):
+//    1) adresa zadaná v AKTUALIZOVAT.bat (hostitel přes Radmin VPN, třeba 26.123.45.67),
+//    2) GitHub – veřejný repozitář vydání (v54; stačí internet, hostitel nemusí být zapnutý),
+//    3) naposledy použitá adresa (aktualizace-adresa.txt),
+//    4) servery ze seznamu serverů hry (public/servers.json) a adresa zapsaná u klíče vydavatele.
+//  Když vedle tohohle skriptu leží vydani.cjs (balíček pro starší exe), použije se ten – starší hra GitHub ještě neumí.
+//  Zdrojem je kterýkoli běžící server hry s podepsaným vydáním (hostitel: AKTUALIZACE-PRO-KAMARADY.bat, exe se založenou hrou, mini PC).
+//  Přijme se jen vydání podepsané klíčem vydavatele; stahují se jen změněné soubory. Starší vydání novější nepřepíše.
+//  Návratový kód: 0 = hra je aktuální / aktualizovaná, 2 = žádný zdroj neodpověděl, 3 = vydání odmítnuto, 4 = hra nenalezena.
+//  Zkouška bez exe:  D67_EXEDIR=složka node app/aktualizace.cjs adresa
+// ===================================================================
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+
+const say = s=>console.log('  ' + s);
+const EXEDIR = process.env.D67_EXEDIR || path.dirname(process.execPath);
+const UD = process.env.D67_USERDATA || path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Delta 67');
+const isGame = d=>fs.existsSync(path.join(d, 'app', 'main.cjs')) && fs.existsSync(path.join(d, 'server.js'));
+const writable = d=>{ try { const t = path.join(d, '.zkouska-zapisu'); fs.writeFileSync(t, '1'); fs.unlinkSync(t); return true; } catch { return false; } };
+// stejné pravidlo jako zavaděč (app/boot.cjs): hra vedle exe, jinak ve složce uživatele
+const LOCAL = path.join(EXEDIR, 'hra'), PORTABLE = isGame(LOCAL) && writable(LOCAL);
+const GAME = PORTABLE ? LOCAL : path.join(UD, 'hra'), STAGE = PORTABLE ? path.join(EXEDIR, 'stazeno') : path.join(UD, 'stazeno');
+const ADRFILE = path.join(PORTABLE ? EXEDIR : UD, 'aktualizace-adresa.txt');
+const mb = n=>(n/1e6).toFixed(1).replace('.', ',') + ' MB';
+const cleanAddr = a=>String(a || '').trim().replace(/^https?:\/\//i, '').replace(/[\/\s].*$/, '').slice(0, 100);
+
+(async ()=>{
+  if(!isGame(GAME)){ say('Hru jsem nenasel (' + GAME + ').'); say('Spust nejdriv jednou "Delta 67.exe", pak tento soubor znovu.'); process.exit(4); }
+  let V = null; for(const f of [path.join(__dirname, 'vydani.cjs'), path.join(GAME, 'app', 'vydani.cjs')]){ try { const m = require(f); if(m && m.source){ V = m; break; } V = V || m; } catch {} }      // novější modul (umí GitHub) má přednost
+  if(!V){ say('Chybi soubor vydani.cjs (ma lezet vedle aktualizace.cjs nebo ve hre).'); process.exit(4); }
+  // veřejný klíč vydavatele: přednostně ten přibalený v exe, jinak z nainstalované hry
+  const PUB = V.readPub(path.join(EXEDIR, 'resources', 'app', 'app')) || V.readPub(path.join(GAME, 'app'));
+  if(!PUB){ say('Ve hre chybi verejny klic vydavatele (app/vydavatel.json) - aktualizaci nejde overit.'); process.exit(3); }
+  const args = process.argv.slice(2), full = args.includes('--oprava'), typed = cleanAddr(args.find(a=>a && !a.startsWith('--')));
+  let last = ''; try { last = cleanAddr(fs.readFileSync(ADRFILE, 'utf8').split(/\r?\n/)[0]); } catch {}
+  const list = []; const add = a=>{ a = cleanAddr(a); if(a && !list.includes(a)) list.push(a); };
+  add(typed);
+  if(V.githubAddr && !args.includes('--bez-github')){ const g = V.githubAddr([path.join(GAME, 'app'), path.join(EXEDIR, 'resources', 'app', 'app')]); if(g) list.push(g); }
+  add(last);
+  try { for(const s of JSON.parse(fs.readFileSync(path.join(GAME, 'public', 'servers.json'), 'utf8'))) if(s && typeof s.addr === 'string') add(s.addr); } catch {}
+  for(const d of [path.join(EXEDIR, 'resources', 'app', 'app'), path.join(GAME, 'app')]){ try { add(JSON.parse(fs.readFileSync(path.join(d, 'vydavatel.json'), 'utf8')).server); } catch {} }
+  const before = V.installed(GAME, PUB);
+  say('Hra: ' + GAME); say('Nainstalovana verze: ' + (before ? before.ver + ' (' + String(before.time).slice(0, 16).replace('T', ' ') + ')' : 'neznama'));
+  if(!list.length){ say('Neni odkud stahovat: zadna adresa. Spust znovu a napis adresu hostitele.'); process.exit(2); }
+  let done = null, rejected = '', answered = 0, lastLine = 0;
+  for(const addr of list){
+    say(''); say('Zkousim ' + (addr.startsWith('github:') ? 'GitHub (' + addr.slice(7) + ')' : addr) + ' ...');
+    const r = await V.update({ addr, root:GAME, pubPem:PUB, stage:STAGE, full, onStatus:st=>{ const now = Date.now(); if(now - lastLine < 700) return; lastLine = now;
+      say(`  stahuji ${st.i}/${st.n} · ${mb(st.done)} z ${mb(st.total)} · ${st.file}`); } });
+    if(r.state === 'nedostupny'){ say('  neodpovida nebo se stahovani prerusilo (' + (r.error || '?') + ')'); continue; }
+    if(r.state === 'odmitnuto'){ say('  vydani odmitnuto: ' + (r.error || '?')); rejected = r.error || 'odmitnuto'; continue; }
+    answered++;
+    if(r.state === 'aktualizovano'){ say(`  HOTOVO: aktualizovano na verzi ${r.ver}` + (r.changed ? `, zmeneno ${r.changed} souboru` + (r.bytes ? ' (' + mb(r.bytes) + ')' : '') : '')); done = r;
+      if(addr === typed && typed){ try { fs.writeFileSync(ADRFILE, typed + '\r\n'); } catch {} } break; }
+    say('  tady novejsi verze neni' + (r.note ? ' (' + r.note + ')' : '') + '.');
+    if(addr === typed && typed){ try { fs.writeFileSync(ADRFILE, typed + '\r\n'); } catch {} }
+  }
+  const after = V.installed(GAME, PUB);
+  say('');
+  if(done){ say('Hra je aktualni: verze ' + (after ? after.ver : done.ver) + '.'); process.exit(0); }
+  if(answered){ say('Hra uz aktualni je: verze ' + (after ? after.ver : '?') + '. Nic noveho ke stazeni.'); process.exit(0); }
+  if(rejected){ say('Aktualizace odmitnuta: ' + rejected); say('Hostitel ma nejspis jiny klic vydavatele - at ti posle cely balik hry.'); process.exit(3); }
+  say('Zadny zdroj neodpovedel.'); say('Jsi pripojeny k internetu? U hostitele: bezi hra, je zapnuty Radmin VPN, je adresa spravne?');
+  process.exit(2);
+})().catch(e=>{ say('CHYBA: ' + (e && e.message || e)); process.exit(1); });

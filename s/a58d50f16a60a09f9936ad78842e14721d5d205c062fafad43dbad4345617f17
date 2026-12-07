@@ -1,0 +1,1462 @@
+// Delta 67 – animované postavy vojáků (modely z Meshy: kostra + klipy) s držením zbraně přes IK.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { splitIslands, fpHands } from './weapons.js';
+import { GEAR, wearGear, bodyWithout, cutFill } from './gear.js';
+import { stripFor } from './strip.js';
+
+const gltf = new GLTFLoader(), texLoader = new THREE.TextureLoader();
+// varianty postav pro každou stranu (prázdné pole = původní procedurální postavy)
+//   skin = odstín pokožky pro model rukou na zbrani, h = výška (měřítko)
+/* v65: doladění barvy skenované ruky proti předloktí pro každou podobu zvlášť (zkouška z adresy: globalThis.__hmv = [[r,g,b] × 6]) */
+const HM = (i, v) => (globalThis.__hmv && globalThis.__hmv[i]) || v;
+export const SOLDIER_MODELS = {
+  us: [
+    { file: 'us_soldier',  skin: [0.92, 0.80, 0.72], h: 1.00, handMul: HM(0, [0.85, 0.83, 0.95]), cut: globalThis.__cutDef || { helma: { y:1.585, top:1.672, bone:'Head', fill:{ y0:1.636, yb:1.588, top:1.722, ylo:1.572, er:[0.093, 0.148, 0.095], out:0.0015, thick:0.004, hair:[62, 46, 32], hl:0.3, hl0:-0.05, temple:0.15, fa0:52, fa1:82, fade:0.16 } } } },      /* zkouška: sundávací helma vyříznutá ze slitého modelu */
+    { file: 'us_soldier2', skin: [0.355, 0.335, 0.29], h: 1.03, handMul: HM(1, [0.95, 1.1, 1.35]), armTint: [0.133, 0.086, 0.058] },      // v62: paže a ruce změřené proti obličeji (dřív vycházely červenohnědé jako rukavice)
+    { file: 'us_soldier3', skin: [0.74, 0.60, 0.50], h: 0.97, handMul: HM(2, [1.08, 1.15, 1.35]) },
+  ],
+  vc: [
+    { file: 'vc_soldier1', skin: [0.70, 0.52, 0.38], h: 0.95, b: 1.0, fill: 0.55, handMul: HM(3, [1, 1, 1]) },
+    { file: 'vc_soldier2', skin: [0.72, 0.54, 0.40], h: 0.97, handMul: HM(4, [1, 1, 1]) },
+    { file: 'vc_soldier3', skin: [0.62, 0.44, 0.31], h: 0.94, handMul: HM(5, [1.25, 1.4, 1.6]) },
+  ],
+};
+// v63 zkouška: „holý" voják (jen uniforma) + výstroj jako samostatné kusy (gear.js). Ve hře se zatím nepoužívá – attachSoldier(root, team, 'holy_us').
+export const SOLDIER_TEST = globalThis.__soldierTest || {
+  holy_us: { file: 'us_holy1', skin: [0.92, 0.80, 0.72], h: 1.00, b: 1.45, skinMul: [0.84, 0.76, 0.64], gear: ['helma_us', 'opasek_us'] },
+  /* 7. 12.: noví vojáci z Meshy (uniforma bez výstroje, ruce v pěst jako součást modelu, kostra 24 kostí 1,75 m) */
+  /* file = oblečený (výstroj je součást modelu), bare = svlečený; setGear('vystroj', false) je vymění */
+  novy_us: { ownHands: /oh=1/.test(globalThis.location?.search || ''), file: 'us_novy1', bare: 'us_novy1h', hands: /stare=1/.test(globalThis.location?.search || '') ? null : 'us', handMul: globalThis.__hm ?? [1.12, 0.98, 0.86], handScale: globalThis.__hs ?? 1.0, skin: [0.80, 0.64, 0.52], h: 1.00, b: globalThis.__nb ?? 1.0, skinMul: [0.86, 0.76, 0.66], skinRG: { us_novy1: [1.32, 1.5], us_novy1h: [1.2, 1.36] } },
+  prsty_us: { fingers: true, headPitch: 12, prop: /prop=0/.test(globalThis.location?.search || '') ? null : { neckW: 1.24, headS: 1.07, headDown: 2.8, shoulder: 1.8 }, file: 'us_prsty1', skin: [0.80, 0.64, 0.52], h: 1.00, b: 1.0, skinMul: [0.86, 0.76, 0.66], skinRG: { us_prsty1: [1.2, 1.36] } },      /* zkouška kostry s prsty (Meshy rigging include_fingers) */
+  prsty0_us: { fingers: true, file: '_tmp/us_prsty0', skin: [0.80, 0.64, 0.52], h: 1.00, b: 1.0 },      /* šedý zkušební model (paže a dlaně jako staří vojáci) – srovnání, jestli staré klipy sedí */
+  novy_vc: { ownHands: /oh=1/.test(globalThis.location?.search || ''), file: 'vc_novy1', bare: 'vc_novy1h', skin: [0.70, 0.52, 0.38], h: 1.00, b: globalThis.__nb ?? 1.0, skinMul: [0.60, 0.48, 0.38], skinRG: { vc_novy1: [1.32, 1.5], vc_novy1h: [1.2, 1.36] } },      /* pleť z Meshy je proti skenovaným rukám bledá */
+};
+const CLIPS = ['idle', 'jog', 'gunrun', 'riflerun', 'walk', 'backwalk', 'crouchwalk', 'crouchleft', 'crouchright', 'crouchback', 'falldead', 'fallback', 'climb', 'prone', 'swim', 'swimidle', 'vaultrifle', 'vaultside', 'vaulthigh', 'vaultwin'];      /* vaulthigh = přeskok vyšší překážky z rozběhu: levá ruka na plot, obě nohy bokem (Meshy č. 432) */      /* vaultside = nasnímaný přeskok s oporou ruky a nohama bokem (Meshy č. 429, zrcadlově: opora levou, zbraň v pravé) */
+/* přeskoky s oporou ruky: t0 = začátek v klipu, T = délka, pin = ruka na překážce od–do–puštěno (čas klipu), base = výška překážky v klipu, lift = zvednutí, když hra překážku nezná */
+const VS = { vaultside:{ t0:0.12, T:1.3, pin:[0.36, 1.0, 1.16], base:0.8, lift:0.23 }, vaulthigh:{ t0:0.18, T:0.85, pin:[0.45, 0.72, 0.82], base:0.72, lift:0.38 } }, VS_HIGH = 1.0;
+const VS_WHAND = globalThis.__vswh || { side:0.29, in:0, up:0.045, flat:0.85, out:0.7, past:0.16 };      /* ruce na parapetu: do strany od osy průlezu, posun po směru průlezu, výška zápěstí nad parapetem, síla srovnání dlaně */
+VS.vaultwin = { t0:0, T:1.1, pin:globalThis.__vwpin || [0.3, 0.84, 0.98], base:0.85, lift:globalThis.__vwlift ?? 0, win:1 };      /* okno: Meshy č. 431, nohama napřed, obě ruce na parapetu */
+const VS_ARC = new THREE.Vector3(...(globalThis.__vsarc || [0.34, 0.1, 0]));      /* cesta pušky z rukou na záda a zpět: obloukem kolem pravého ramene [doprava, nahoru, dozadu] */
+const VS_BACK_VC = globalThis.__vsbackvc || { p:[0.04, -0.22, -0.29], tilt:0.5, lean:0 };      /* VC: dál od zad a víc šikmo, aby hlaveň minula krempu kuželového klobouku */
+const VS_BACK =globalThis.__vsback || { p:[0.03, -0.22, -0.22], tilt:0.36, lean:0 };      /* zbraň na zádech: posun od středu ramen [doleva, nahoru, dopředu], sklon hlavně k levému rameni */      /* od 1 m výšky = vaulthigh */
+const MIRROR = new Set(['vaultside']);      /* začátek v klipu, délka, zvednutí (klip: plot ~0,87 m, náš 1,1 m), ruka na plotě od–do–puštěno (čas klipu) */      /* vaultrifle = nasnímaný přeskok s puškou (Meshy č. 425, 0,83 s) pro ploty a zábradlí */
+const DEATHS = ['falldead', 'fallback'];
+const VS_GUN = globalThis.__vsgun || { e:[0.5, 0.2, -0.25], w:[0.16, -0.3, -0.26] };      /* zbraň v pravé ruce při přeskoku: natočení (hlaveň šikmo vzhůru) a zápěstí vůči pravému rameni */
+const VCLIP_LIFT = globalThis.__vlift ?? 0.45;     // o kolik se přeskok navíc zvedne (nasnímaný skok má nohy ~0,6 m nad zemí, plot je vyšší)
+// přirozená rychlost klipů v m/s (z pohybu boků v původní animaci; u klipů „na místě“ odhad z délky kroku)
+const NAT = globalThis.__nat || { jog: 3.5, gunrun: 1.95, riflerun: 5.9, walk: 1.4, backwalk: 1.04, crouchwalk: 1.47, crouchleft: 1.19, crouchright: 1.02, crouchback: 1.05 };
+const LOCO = ['walk', 'gunrun', 'jog', 'riflerun', 'backwalk'];      /* klipy chůze a běhu, které se mezi sebou prolínají podle rychlosti */
+const NAT_US_JOG = 4.3;                   // běh B pro US: klip hraje přirozeným tempem při běžné rychlosti 4,3 m/s
+const GUN_K = 1.2;                         // měřítko zbraní (viz weapons.js)
+const FILL = { value: 0.3 };               // vlastní „odražené světlo“ postav, ať v protisvětle nezčernají
+const fillMats = new Set();
+export function setSoldierFill(v){ FILL.value = v; for(const m of fillMats) m.emissiveIntensity = v; }
+
+// ---------------------------------------------------------------- v63 průlez oknem: klíčové pózy z public/anim/vault.json (upravují se v animace.html)
+// Souřadnice pózy jsou vůči oknu: [x do strany (+ doprava), y výška nad podlahou, s ve směru lezení (záporně = ještě venku)].
+// hip = boky, pitch = předklon celého těla (rad), bend = ohnutí v zádech, head = zvednutí hlavy, hL/hR = zápěstí, fL/fR = kotníky.
+let VA = null;
+export function setVaultAnim(a){ VA = a; }
+export function getVaultAnim(){ return VA; }
+fetch(new URL('./anim/vault.json', import.meta.url)).then(r=>r.ok ? r.json() : null).then(a=>{ if(a && !VA) VA = a; }).catch(()=>{});
+export const VAULT_FIELDS = ['hip', 'pitch', 'bend', 'head', 'hL', 'hR', 'fL', 'fR'];
+/** Póza v čase k (0–1): plynulá křivka (Hermite) přes klíčové pózy. */
+export function vaultSample(a, k){
+  const K = a.keys; if(!K.length) return null; if(K.length === 1 || k <= K[0].k) return K[0]; if(k >= K[K.length - 1].k) return K[K.length - 1];
+  let i = 0; while(i < K.length - 2 && K[i + 1].k < k) i++;
+  const A = K[i], B = K[i + 1], P = K[i - 1], N = K[i + 2], dt = Math.max(1e-4, B.k - A.k), u = (k - A.k) / dt;
+  const h00 = 2*u*u*u - 3*u*u + 1, h10 = u*u*u - 2*u*u + u, h01 = -2*u*u*u + 3*u*u, h11 = u*u*u - u*u;
+  const tan = (prev, cur, next, f, j)=>{ if(!prev || !next) return 0; const g = v=>Array.isArray(v[f]) ? v[f][j] : v[f]; return (g(next) - g(prev)) / Math.max(1e-4, next.k - prev.k); };
+  const out = { k };
+  for(const f of VAULT_FIELDS){ const arr = Array.isArray(A[f]), n = arr ? A[f].length : 1, r = [];
+    for(let j = 0; j < n; j++){ const a0 = arr ? A[f][j] : A[f], b0 = arr ? B[f][j] : B[f];
+      r.push(h00*a0 + h10*dt*tan(P, A, B, f, j) + h01*b0 + h11*dt*tan(A, B, N, f, j)); }
+    out[f] = arr ? r : r[0]; }
+  return out;
+}
+function addFill(mat){
+  if(mat.map){ mat.emissive = new THREE.Color(1, 1, 1); mat.emissiveMap = mat.map; mat.emissiveIntensity = FILL.value; fillMats.add(mat); }
+  return mat;
+}
+
+// ---------------------------------------------------------------- načítání
+let clipsP = null;
+function loadClips(){
+  if(clipsP) return clipsP;
+  const OV = globalThis.__clipFile || {};      // ladění: jiný soubor pro klip (ukázky animací)
+  clipsP = Promise.all(CLIPS.map(c => gltf.loadAsync(`models/${OV[c] || 'anim_' + c}.glb`))).then(an => {
+    const clips = {};
+    SRC_REST = srcRest(an[Math.max(0, CLIPS.indexOf('idle'))].scene);
+    an.forEach((g, i) => {
+      const c = g.animations[0]; c.name = CLIPS[i];
+      // klipy se sdílí mezi variantami postav: necháme jen rotace kostí a pohyb boků,
+      // délky kostí si každá postava drží vlastní
+      c.tracks = c.tracks.filter(t => /\.quaternion$/.test(t.name) || /^Hips\.position$/.test(t.name));
+      if(MIRROR.has(CLIPS[i])) for(const t of c.tracks){      /* zrcadlení pohybu: levá ↔ pravá strana */
+        t.name = t.name.replace(/^(Left|Right)/, (m)=>m === 'Left' ? 'Right' : 'Left'); const v = t.values;
+        if(/\.quaternion$/.test(t.name)) for(let k = 0; k < v.length; k += 4){ v[k+1] = -v[k+1]; v[k+2] = -v[k+2]; }
+        else for(let k = 0; k < v.length; k += 3) v[k] = -v[k];
+      }
+      if(!DEATHS.includes(CLIPS[i])) for(const t of c.tracks){
+        if(!/Hips\.position$/.test(t.name)) continue;
+        const v = t.values, ctr = MIRROR.has(CLIPS[i]), x0 = ctr ? 0 : v[0], z0 = ctr ? 0 : v[2];      /* nasnímaný přeskok nezačíná v počátku (boky 0,94 m vpředu) → postava by letěla metr před svou polohou */
+        for(let k = 0; k < v.length; k += 3){ v[k] = x0; v[k+2] = z0; if(CLIPS[i] === 'climb') v[k+1] = v[1]; }      // bez posunu vpřed (posouvá hra); lezení ani nahoru
+      }
+      /* 7. 12.: klip běhu (jog) nemá na konci zopakovaný první snímek – smyčka přeskočila z posledního rovnou na první, tedy 1/30 s pohybu (koleno o 14°, boky o 1 cm),
+         a tělo při každém opakování kroku škublo. Kde šev smyčky vychází jako celý krok animace, přidá se první snímek na konec a klip se o snímek prodlouží. */
+      const raw = c.clone();      /* původní klip bez oprav níže – pro srovnání „před" (root.userData.oldMove na test-pohyb.html) */
+      /* klipy z Meshy začínají v čase 1/30 s, ne v 0 – smyčka na začátku snímek stála (zadrhnutí v každém kroku). Smyčkové klipy se posunou na začátek v čase 0. */
+      if(!DEATHS.includes(CLIPS[i]) && !/^vault/.test(CLIPS[i]) && !globalThis.__noSeam){ let t0 = Infinity; for(const t of c.tracks) t0 = Math.min(t0, t.times[0]);
+        if(t0 > 1e-4 && t0 < 0.1){ for(const t of c.tracks){ const tm = new t.times.constructor(t.times.length); for(let k = 0; k < tm.length; k++) tm[k] = Math.max(0, t.times[k] - t0); t.times = tm; } c.resetDuration(); } }
+      if(LOCO.includes(CLIPS[i]) && !globalThis.__noSeam){ let seam = 0; const an = (v, a, b)=> 2 * Math.acos(Math.min(1, Math.abs(v[a]*v[b] + v[a+1]*v[b+1] + v[a+2]*v[b+2] + v[a+3]*v[b+3])));
+        for(const t of c.tracks) if(/^(Left|Right)(UpLeg|Leg)\.quaternion$/.test(t.name)) seam = Math.max(seam, an(t.values, t.values.length - 4, 0));
+        if(seam > 0.09){ for(const t of c.tracks){ const n = t.times.length, sz = t.values.length / n, dtK = n > 1 ? t.times[1] - t.times[0] : 1 / 30, tm = new t.times.constructor(n + 1), vl = new t.values.constructor((n + 1) * sz);
+            tm.set(t.times); tm[n] = t.times[n - 1] + dtK; vl.set(t.values); for(let k = 0; k < sz; k++) vl[n * sz + k] = t.values[k]; t.times = tm; t.values = vl; } c.resetDuration(); } }
+      /* fáze kroku: čas, kdy je levé stehno nejvíc vpředu (pro srovnání klipů při prolnutí) */
+      { const tk = c.tracks.find(t => t.name === 'LeftUpLeg.quaternion'); if(tk && LOCO.includes(CLIPS[i])){ let best = -9, bt = 0; const v = tk.values, q = new THREE.Quaternion(), d = new THREE.Vector3();
+          for(let k = 0; k * 4 < v.length; k++){ q.set(v[k*4], v[k*4+1], v[k*4+2], v[k*4+3]); const z = d.set(0, 1, 0).applyQuaternion(q).z; if(z > best){ best = z; bt = tk.times[k]; } } c.userData = Object.assign(c.userData || {}, { ph0: bt, sw: best }); } }
+      c.userData = Object.assign(c.userData || {}, { raw });
+      clips[CLIPS[i]] = c;
+    });
+    return clips;
+  });
+  return clipsP;
+}
+/* ---- kostra s prsty (Meshy rigging include_fingers) má kosti natočené jinak a v metrech, staré klipy (místní rotace kostí běžného rigu, boky v cm) na ní
+   hrají špatně (ruce nad hlavou, postava 90 m nad zemí). stdBones při načtení modelu přetočí klidové osy 24 hlavních kostí do soustavy kostry klipů
+   (osa kosti podle skutečného směru končetiny modelu), přepočítá místní polohy a boneInverses – síť se nepohne, klipy pak sedí. Prsty zůstávají, jak jsou. */
+let SRC_REST = null;
+const STD_CHILD = { Hips: 'Spine02', Spine: 'neck', Head: globalThis.__headKid || 'headfront', LeftHand: 'LeftHandMiddle1', RightHand: 'RightHandMiddle1' };
+const STD_NOSWING = new Set(globalThis.__noswing || []);      /* hlava se srovnává podle kosti headfront (kam míří obličej); podle head_end ani bez srovnání neseděla – brada nahoru */
+function srcRest(scene){
+  scene.updateMatrixWorld(true); const R = {}, p = new THREE.Vector3(), c = new THREE.Vector3();
+  scene.traverse(o => { if(!o.name || o.isMesh) return; const kid = o.children.find(k => k.name === STD_CHILD[o.name]) || o.children.find(k => k.name && !k.isMesh);
+    o.getWorldPosition(p); R[o.name] = { q: o.getWorldQuaternion(new THREE.Quaternion()), kid: kid ? kid.name : null, d: kid ? kid.getWorldPosition(c).clone().sub(p).normalize() : null, ps: o.parent ? o.parent.getWorldScale(new THREE.Vector3()).x : 1, ws: o.getWorldScale(new THREE.Vector3()).x }; });
+  return R;
+}
+function stdBones(scene, headPitch = 0){
+  if(!SRC_REST || !SRC_REST.Hips) return; scene.updateMatrixWorld(true);
+  let mesh = null; scene.traverse(o => { if(o.isSkinnedMesh && !mesh) mesh = o; }); if(!mesh) return;
+  const bones = mesh.skeleton.bones, hips = bones.find(b => b.name === 'Hips'); if(!hips) return;
+  const oldW = new Map(bones.map(b => [b, b.matrixWorld.clone()])), newW = new Map(), p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(), c = new THREE.Vector3(), sw = new THREE.Quaternion();
+  const k = SRC_REST.Hips.ws, byName = {}; for(const b of bones) byName[b.name] = b;      /* světové měřítko kostí zdroje (0,01 = kosti v cm) */
+  for(const b of bones){ oldW.get(b).decompose(p, q, s); const sr = SRC_REST[b.name];
+    if(sr){ q.copy(sr.q); const kid = byName[STD_CHILD[b.name]] || byName[sr.kid]; if(kid && sr.d && !STD_NOSWING.has(b.name)){ c.setFromMatrixPosition(oldW.get(kid)).sub(p); if(c.lengthSq() > 1e-10) q.premultiply(sw.setFromUnitVectors(sr.d, c.normalize()));
+        if(b.name === 'Head' && headPitch){ c.y = 0; if(c.lengthSq() > 1e-8){ c.normalize(); q.premultiply(sw.setFromAxisAngle(new THREE.Vector3(c.z, 0, -c.x), -headPitch * Math.PI / 180)); } } } }      /* obličej modelu v klidu míří výš než kost – sklopit */
+    newW.set(b, new THREE.Matrix4().compose(p, q, s.setScalar(k))); }
+  const G = new THREE.Group(); G.name = 'd67jednotky'; hips.parent.add(G); G.scale.setScalar(k / hips.parent.getWorldScale(s).x); G.updateWorldMatrix(true, false); G.add(hips);
+  const inv = new THREE.Matrix4(), loc = new THREE.Matrix4();
+  bones.forEach((b, i) => { const pw = newW.get(b.parent) || b.parent.matrixWorld; loc.copy(inv.copy(pw).invert()).multiply(newW.get(b)); loc.decompose(b.position, b.quaternion, b.scale);
+    mesh.skeleton.boneInverses[i].premultiply(oldW.get(b)).premultiply(inv.copy(newW.get(b)).invert()); });
+  scene.updateMatrixWorld(true);
+}
+/* proporce postavy z Meshy doladěné na kostře (síť jde s kostmi): neckW = tloušťka krku, headS = velikost hlavy, headDown = o kolik cm hlava níž (kratší krk),
+   shoulder = o kolik cm ramena od sebe, chest = šířka hrudníku. Volá se po stdBones (kosti v cm, osa y kosti = podél kosti). */
+/* 8. 12.: rig prstů z Meshy má klouby po 2,4 cm od kořene (kořen–2,4–2,4) a zbylých 5 cm prstu je tuhých – skutečný prst má články zhruba 45 / 27 / 28 %.
+   Proto prsty vypadaly jako „buřtíky" a neuměly obejmout pažbičku. Tady se klouby 2 a 3 posunou na správná místa (PIP 45 %, DIP 72 % délky od kořene ke špičce)
+   a váhy vrcholů prstu se rozdělí znovu podle polohy podél prstu (měkký přechod ±4,5 %). Klidový tvar sítě se nemění (boneInverses se přepočítají jako ve stdBones). */
+function fixFingers(scene, K1 = 0.45, K2 = 0.72, BW = 0.045){
+  let sk = null; scene.traverse(o => { if(o.isSkinnedMesh && !sk) sk = o; }); if(!sk || !sk.geometry.attributes.skinIndex || sk.userData.d67prsty) return; sk.userData.d67prsty = 1;
+  scene.updateMatrixWorld(true); sk.skeleton.update();
+  const skel = sk.skeleton, pos = sk.geometry.attributes.position, si = sk.geometry.attributes.skinIndex, sw = sk.geometry.attributes.skinWeight, idx = n => skel.bones.findIndex(b => b.name === n);
+  const v = new THREE.Vector3(), W = new Map(), ss = (a, b, x)=>{ const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  for(let i = 0; i < pos.count; i++){ let f = false; for(let k = 0; k < 4; k++) if(sw.getComponent(i, k) > 0 && /Hand(Index|Middle|Ring|Pinky|Thumb)[123]$/.test(skel.bones[si.getComponent(i, k)].name)) f = true;
+    if(f){ v.fromBufferAttribute(pos, i); sk.applyBoneTransform(i, v); W.set(i, v.applyMatrix4(sk.matrixWorld).clone()); } }      /* světové polohy vrcholů prstů v klidu */
+  const moved = [];
+  for(const side of ['Left', 'Right']) for(const F of ['Index', 'Middle', 'Ring', 'Pinky', 'Thumb']){ const ids = [1, 2, 3].map(j => idx(side + 'Hand' + F + j)); if(ids.some(i => i < 0)) continue; const [b1, b2, b3] = ids.map(i => skel.bones[i]), b4 = b3.children.find(c => c.isBone);
+    const K = b1.getWorldPosition(new THREE.Vector3()), u = (b4 || b3).getWorldPosition(new THREE.Vector3()).sub(K).normalize(); let len = 0; const mine = [];
+    for(const [i, p] of W){ let wf = 0; for(let k = 0; k < 4; k++) if(ids.includes(si.getComponent(i, k))) wf += sw.getComponent(i, k); if(wf <= 0) continue; const t = v.copy(p).sub(K).dot(u); mine.push([i, t, wf]); if(wf > 0.5) len = Math.max(len, t); }
+    if(!(len > 0)) continue;
+    for(const b of [b2, b3, b4]) if(b) moved.push([b, b.matrixWorld.clone()]);
+    /* kloub = střed průřezu prstu v dané vzdálenosti (prst modelu není přesně na spojnici kostí) */
+    const mid = (k, o = new THREE.Vector3())=>{ let n = 0; o.set(0, 0, 0); for(const [i, t] of mine) if(Math.abs(t - k * len) < 0.06 * len){ o.add(W.get(i)); n++; } return n >= 6 ? o.multiplyScalar(1 / n) : o.copy(K).addScaledVector(u, k * len); };
+    b1.updateWorldMatrix(true, false); b2.position.copy(b1.worldToLocal(mid(K1, v))); b2.updateWorldMatrix(false, false);
+    b3.position.copy(b2.worldToLocal(mid(K2, v))); b3.updateWorldMatrix(false, false); if(b4){ b4.position.copy(b3.worldToLocal(mid(0.94, v))); b4.updateWorldMatrix(false, false); }
+    for(const [i, t0, wf] of mine){ const t = t0 / len, a2 = ss(K1 - BW, K1 + BW, t), a3 = ss(K2 - BW, K2 + BW, t), L = [];
+      for(let k = 0; k < 4; k++){ const bi = si.getComponent(i, k), w = sw.getComponent(i, k); if(w > 0 && !ids.includes(bi)) L.push([bi, w]); }
+      for(const [bi, w] of [[ids[0], wf * (1 - a2)], [ids[1], wf * a2 * (1 - a3)], [ids[2], wf * a2 * a3]]) if(w > 0.002) L.push([bi, w]);
+      L.sort((p, q) => q[1] - p[1]); L.length = Math.min(4, L.length); const s = L.reduce((q, e) => q + e[1], 0) || 1;
+      for(let k = 0; k < 4; k++){ si.setComponent(i, k, L[k] ? L[k][0] : 0); sw.setComponent(i, k, L[k] ? L[k][1] / s : 0); } } }
+  const inv = new THREE.Matrix4(); for(const [b, oldW] of moved){ const i = skel.bones.indexOf(b); if(i >= 0) skel.boneInverses[i].premultiply(oldW).premultiply(inv.copy(b.matrixWorld).invert()); }
+  si.needsUpdate = true; sw.needsUpdate = true; scene.updateMatrixWorld(true);
+}
+/* nehty: model z Meshy má konce prstů hladké („buřtíky"). Na poslední článek každého prstu se přidá tenká zploštělá destička –
+   místo, šířka a výška povrchu se změří z vrcholů sítě navázaných na ten článek (v klidové póze, v souřadnicích kosti). */
+function addNails(scene, col = 0x9a6456){
+  let sk = null; scene.traverse(o => { if(o.isSkinnedMesh && !sk) sk = o; }); if(!sk || !sk.geometry.attributes.skinIndex) return;
+  const skel = sk.skeleton, pos = sk.geometry.attributes.position, si = sk.geometry.attributes.skinIndex, sw = sk.geometry.attributes.skinWeight;
+  const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.8, metalness: 0, envMapIntensity: 0.1 }), geo = new THREE.SphereGeometry(1, 12, 8);
+  const idx = n => skel.bones.findIndex(b => b.name === n), wpos = i => skel.bones[i].getWorldPosition(new THREE.Vector3());
+  const uvA = sk.geometry.attributes.uv, bodyMat = Array.isArray(sk.material) ? sk.material[0] : sk.material; let nailMat = null;
+  if(bodyMat && uvA){ nailMat = bodyMat.clone(); nailMat.onBeforeCompile = bodyMat.onBeforeCompile; if(bodyMat.customProgramCacheKey) nailMat.customProgramCacheKey = bodyMat.customProgramCacheKey; nailMat.userData = bodyMat.userData;
+    nailMat.color.multiply(new THREE.Color(1.1, 0.97, 0.95)); if('roughness' in nailMat) nailMat.roughness = Math.min(nailMat.roughness, 0.5); nailMat.normalMap = null; }
+  scene.updateMatrixWorld(true); skel.update();      /* měří se ve skutečné póze (síť může mít vlastní natočení a měřítko, takže souřadnice z vazby samy nestačí) */
+  const v = new THREE.Vector3(), M = new THREE.Matrix4();
+  for(const side of ['Left', 'Right']){ const hi = idx(side + 'Hand'), mi = idx(side + 'HandMiddle1'), ii = idx(side + 'HandIndex1'), pi = idx(side + 'HandPinky1'); if(hi < 0 || mi < 0 || ii < 0 || pi < 0) continue;
+    const y = wpos(mi).sub(wpos(hi)).normalize(), x = wpos(ii).sub(wpos(pi)); x.addScaledVector(y, -x.dot(y)).normalize(); const z = new THREE.Vector3().crossVectors(x, y).multiplyScalar(side === 'Right' ? 1 : -1);      /* z = ven z dlaně */
+    for(const F of ['Index', 'Middle', 'Ring', 'Pinky', 'Thumb']){ const bi = idx(side + 'Hand' + F + '3'); if(bi < 0) continue; const b = skel.bones[bi]; if(b.getObjectByName('d67nehet')) continue;
+      M.copy(b.matrixWorld).invert(); const P = [], PI = [];
+      for(let i = 0; i < pos.count; i++) for(let k = 0; k < 4; k++) if(si.getComponent(i, k) === bi && sw.getComponent(i, k) >= 0.5){ v.fromBufferAttribute(pos, i); sk.applyBoneTransform(i, v); P.push(v.applyMatrix4(sk.matrixWorld).applyMatrix4(M).clone()); PI.push(i); break; }
+      if(P.length < 12) continue;
+      /* osa prstu = směr k těžišti vrcholů článku; váhy z Meshy občas zasahují i na sousední prst, proto se berou jen vrcholy blízko osy (do 1,6× střední vzdálenosti) */
+      const a = new THREE.Vector3(), eb = b.children.find(c => c.isBone); if(eb && eb.position.lengthSq() > 0) a.copy(eb.position); else for(const p of P) a.add(p); a.normalize(); const rad = p => v.copy(p).addScaledVector(a, -p.dot(a)).length(), rs = P.map(rad).sort((u, w) => u - w), rm = rs[rs.length >> 1]; for(let i = P.length - 1; i >= 0; i--) if(rad(P[i]) > rm * 1.6 || P[i].dot(a) < 0){ P.splice(i, 1); PI.splice(i, 1); }
+      let L = 0; for(const p of P) L = Math.max(L, p.dot(a));
+      const d = F === 'Thumb' ? z.clone().multiplyScalar(-0.45).addScaledVector(x, 0.9) : z.clone().negate(); d.transformDirection(M); d.addScaledVector(a, -d.dot(a)).normalize(); { const nr = +new URLSearchParams(location.search).get('nroll') || 0; if(nr) d.applyAxisAngle(a, nr * Math.PI / 180 * (side === 'Right' ? 1 : -1)); }
+      const s = new THREE.Vector3().crossVectors(a, d); let s0 = 1e9, s1 = -1e9; for(const p of P){ const t = p.dot(a); if(t > 0.4 * L && t < 0.9 * L){ const q = p.dot(s); s0 = Math.min(s0, q); s1 = Math.max(s1, q); } }
+      const w = s1 - s0, sc = (s0 + s1) / 2, t0 = 0.6 * L; let h = -1e9; for(const p of P) if(Math.abs(p.dot(a) - t0) < 0.2 * L && Math.abs(p.dot(s) - sc) < 0.25 * w) h = Math.max(h, p.dot(d)); if(!(w > 0) || h < -1e8) continue;
+      /* barva: materiál těla (stejné světlo jako kůže) a všechny body nehtu berou z textury místo na hřbetu špičky prstu; nehet se liší jen mírným odstínem a leskem */
+      let g = geo; if(uvA && bodyMat){ let best = -1, bd = 1e9; const c = v.copy(a).multiplyScalar(t0).addScaledVector(s, sc).addScaledVector(d, h).clone(); for(let q = 0; q < P.length; q++){ const e = P[q].distanceToSquared(c); if(e < bd){ bd = e; best = q; } }
+        g = geo.clone(); const u0 = uvA.getX(PI[best]), v0 = uvA.getY(PI[best]), ga = g.attributes.uv; for(let q = 0; q < ga.count; q++) ga.setXY(q, u0, v0);
+        /* destička se prohne podle oblého hřbetu prstu (poloměr ~ půl šířky), jinak z ní kouká jen proužek uprostřed */
+        const gp = g.attributes.position, r = 0.48 * w, hw = 0.36 * w, th = 0.11 * w; for(let q = 0; q < gp.count; q++){ const x = gp.getX(q) * hw; gp.setY(q, gp.getY(q) - (r - Math.sqrt(Math.max(r * r - x * x, 0))) / th); } g.computeVertexNormals(); }
+      const m = new THREE.Mesh(g, uvA && bodyMat ? nailMat : mat); m.name = 'd67nehet'; m.position.copy(a).multiplyScalar(t0).addScaledVector(s, sc).addScaledVector(d, h - 0.045 * w);
+      m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(s, d, a)); m.scale.set(0.36 * w, 0.11 * w, 0.3 * L); m.castShadow = false; m.userData.dbg = { n: P.length, L, w, h, a: a.toArray(), d: d.toArray(), bp: b.position.toArray() }; b.add(m); } }
+}
+function bodyProp(scene, P){
+  if(!P) return; const B = {}; scene.traverse(o => { if(o.isBone) B[o.name] = o; });
+  const nw = P.neckW ?? 1, hs = P.headS ?? 1, cw = P.chest ?? 1;
+  if(B.Spine && cw !== 1){ B.Spine.scale.x *= cw; for(const n of ['neck', 'LeftShoulder', 'RightShoulder']) if(B[n]) B[n].scale.x /= cw; }      /* hrudník do šířky; krk a paže zůstanou, jak byly */
+  if(B.neck){ B.neck.scale.x *= nw; B.neck.scale.z *= nw; }
+  if(B.Head){ B.Head.scale.set(B.Head.scale.x * hs / nw, B.Head.scale.y * hs, B.Head.scale.z * hs / nw); const l = B.Head.position.length(); if(P.headDown && l > 1e-6) B.Head.position.multiplyScalar(Math.max(0.3, 1 - P.headDown / l)); }
+  if(P.shoulder) for(const n of ['LeftArm', 'RightArm']){ const b = B[n]; if(!b) continue; const l = b.position.length(); if(l > 1e-6) b.position.multiplyScalar(1 + P.shoulder / l); }
+  scene.updateMatrixWorld(true);
+}
+const modelP = {};
+function loadModel(def){
+  if(modelP[def.file]) return modelP[def.file];
+  modelP[def.file] = Promise.all([gltf.loadAsync(`models/${def.file}.glb`), def.fingers ? loadClips() : null]).then(([ch]) => {
+    if(def.fingers){ stdBones(ch.scene, globalThis.__hp ?? def.headPitch ?? 0); bodyProp(ch.scene, globalThis.__prop || def.prop); if(!/klouby=0/.test(location.search)) fixFingers(ch.scene); if(/nehty=1/.test(location.search)) addNails(ch.scene, def.nail); }      /* nehty jako přilepené destičky vypadají jako drápky – vypnuto, jen na zkoušku (&nehty=1, &nroll=°) */
+    ch.scene.traverse(o => {
+      if(!o.isMesh) return;
+      if(/^gear_/.test(o.name)) o.userData.gear = o.name.slice(5);      /* 7. 12.: výstroj uložená s tělem na stejné kostře (gear_pokryvka, gear_vystroj) – setGear ji jen ukáže / schová */
+      o.castShadow = true; o.receiveShadow = false; o.frustumCulled = false;
+      o.material.metalness = 0; o.material.roughness = 1; o.material.envMapIntensity = 0;
+      o.material.color.setScalar(def.b ?? 1.45);     // textury jsou tmavé (světlejší modely mají vlastní hodnotu)
+      if(o.material.map) o.material.map.anisotropy = 4;
+      addFill(o.material); if(def.fill != null) o.material.emissive.setScalar(def.fill);
+      if(def.armTint && o.isSkinnedMesh) tintArms(o, def.armTint);
+      if(o.isSkinnedMesh && !def.fingers && !def.ownHands && !globalThis.__noWrist) wristCut(o);
+      if(def.skinMul) skinMul(o.material, def.skinMul, (def.skinRG || {})[def.file]);
+    });
+    return ch.scene;
+  }).catch(e => { console.warn('Model vojáka se nenačetl', def.file, e); return null; });
+  return modelP[def.file];
+}
+/* v65: vlastní ruka modelu se schovává zmenšením kosti ruky → vrcholy předloktí vázané zčásti na ruku se stáhly do špičky
+   a předloktí končilo kuželem, ze kterého trčela širší skenovaná ruka (hlášení „napojení"). Vrcholy před zápěstím (a 1,5 cm za ním)
+   se proto váží jen na předloktí – předloktí drží šířku až k ruce. */
+const GET = ['getX', 'getY', 'getZ', 'getW'], SET = ['setX', 'setY', 'setZ', 'setW'];
+function wristCut(mesh){
+  const g = mesh.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight, pos = g.attributes.position, sk = mesh.skeleton; if(!si || !sw || !sk || g.userData.wristCut) return; g.userData.wristCut = 1;
+  const p = new THREE.Vector3(), m = new THREE.Matrix4();
+  for(const s of ['Left', 'Right']){
+    const ih = sk.bones.findIndex(b => b.name === s + 'Hand'), ia = sk.bones.findIndex(b => b.name === s + 'ForeArm'); if(ih < 0 || ia < 0) continue;
+    const wh = new THREE.Vector3().setFromMatrixPosition(m.copy(sk.boneInverses[ih]).invert()), wa = new THREE.Vector3().setFromMatrixPosition(m.copy(sk.boneInverses[ia]).invert());
+    const ax = wh.clone().sub(wa), L = ax.length(); ax.normalize(); const lim = L * (globalThis.__wcut ?? 0.06);
+    for(let i = 0; i < si.count; i++){
+      /* getX…/setX… fungují i u prokládaných atributů (modely VC) – přímý zápis do .array tam přepsal cizí data */
+      let kh = -1, ka = -1; for(let k = 0; k < 4; k++){ const b = si[GET[k]](i); if(b === ih && sw[GET[k]](i) > 0) kh = k; else if(b === ia) ka = k; }
+      if(kh < 0) continue;
+      p.fromBufferAttribute(pos, i).applyMatrix4(mesh.bindMatrix); if(p.sub(wh).dot(ax) > lim) continue;
+      const w = sw[GET[kh]](i);
+      if(ka >= 0){ sw[SET[ka]](i, sw[GET[ka]](i) + w); sw[SET[kh]](i, 0); } else si[SET[kh]](i, ia);
+    }
+  }
+  (si.data || si).needsUpdate = true; (sw.data || sw).needsUpdate = true;
+}
+// Model s tmavým obličejem a světlými předloktími (us_soldier2): holá kůže na předloktí se ztmaví na odstín obličeje.
+// Kde: vrcholy vázané na kosti předloktí a ruky; jen body textury v barvě kůže (červená výrazně nad zelenou), látka rukávu zůstává.
+function tintArms(mesh, tint){
+  const g = mesh.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight; if(!si || !sw) return;
+  const arm = new Set(); mesh.skeleton.bones.forEach((b, i) => { if(/ForeArm|Hand/.test(b.name)) arm.add(i); });
+  const a = new Float32Array(si.count);
+  for(let i = 0; i < si.count; i++){ a[i] = (arm.has(si.getX(i)) ? sw.getX(i) : 0) + (arm.has(si.getY(i)) ? sw.getY(i) : 0) + (arm.has(si.getZ(i)) ? sw.getZ(i) : 0) + (arm.has(si.getW(i)) ? sw.getW(i) : 0); }
+  g.setAttribute('aArm', new THREE.BufferAttribute(a, 1));
+  const m = mesh.material, T = { value: new THREE.Vector3(...tint) };
+  m.onBeforeCompile = sh => { sh.uniforms.uArmTint = T;
+    sh.vertexShader = 'attribute float aArm; varying float vArm;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvArm = aArm;');
+    sh.fragmentShader = 'varying float vArm; uniform vec3 uArmTint;\n' + sh.fragmentShader
+      /* v62: kůže předloktí dostane cílovou barvu uArmTint (lineární, jako u obličeje) a z textury jen slabý detail jasu – násobení nestačilo:
+         textura má světlé oranžové předloktí a tmavý loket, vycházela „rukavice“ a skvrny u zápěstí */
+      .replace('#include <map_fragment>', '#include <map_fragment>\nfloat d67arm = smoothstep(0.25, 0.7, vArm) * smoothstep(1.08, 1.2, diffuseColor.r / max(diffuseColor.g, 0.001));\nfloat d67l = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));\ndiffuseColor.rgb = mix(diffuseColor.rgb, uArmTint * (0.65 + 0.9 * d67l), d67arm);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance = mix(totalEmissiveRadiance, uArmTint * (0.65 + 0.9 * d67l) * emissive, d67arm);'); };
+  m.customProgramCacheKey = () => 'd67armtint';
+}
+// Odstín pleti z textury (nový voják z Meshy vyšel bledě růžový): body v barvě kůže (červená výrazně nad zelenou, ne tmavé) se vynásobí barvou mul; látka zůstává.
+function skinMul(m, mul, rg = [1.12, 1.3]){      /* rg = práh poměru červená/zelená, od kterého je to kůže (u každého modelu jiný – klobouk z rýžové slámy je skoro stejně teplý) */
+  const U = { value: new THREE.Vector3(...mul) }, R = { value: new THREE.Vector2(...rg) }; m.userData.skinU = U;
+  m.onBeforeCompile = sh => { sh.uniforms.uSkinMul = U; sh.uniforms.uSkinRG = R;
+    sh.fragmentShader = 'uniform vec3 uSkinMul;\nuniform vec2 uSkinRG;\n' + sh.fragmentShader
+      .replace('#include <map_fragment>', '#include <map_fragment>\nfloat d67sk = smoothstep(uSkinRG.x, uSkinRG.y, diffuseColor.r / max(diffuseColor.g, 0.001)) * smoothstep(0.05, 0.14, diffuseColor.r);\ndiffuseColor.rgb *= mix(vec3(1.0), uSkinMul, d67sk);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(vec3(1.0), uSkinMul, d67sk);'); };
+  m.customProgramCacheKey = () => 'd67skinmul';
+}
+const handsP = {};
+function loadHands(wid){
+  if(handsP[wid]) return handsP[wid];
+  // zbraně s úchopy pro vlastní pohled (info.fp): stejné skenované ruce jako z vlastního pohledu; jinak starší model rukou
+  handsP[wid] = fetch(`models/${wid}_meshy.json`).then(r => r.json()).catch(() => null).then(info => info?.fp ? fpHands(info).then(h => h ? { scanned:true, ...h, info } : null) : null)
+    .then(sc => sc || gltf.loadAsync(`models/${wid}_hands.glb`).then(g => {
+    const map = texLoader.load(`models/${wid}_hands_albedo.jpg`); map.colorSpace = THREE.SRGBColorSpace; map.flipY = false;
+    const meshes = []; g.scene.traverse(o => { if(o.isMesh){ o.updateWorldMatrix(true, false); meshes.push(o); } });
+    return fetch(`models/${wid}_meshy.json`).then(r => r.json()).catch(() => null).then(info => ({ meshes, map, info }));
+  })).catch(() => null);
+  return handsP[wid];
+}
+function variantsOf(team){ return SOLDIER_MODELS[team] || []; }
+export function preloadSoldiers(onProgress){
+  const ps = [];
+  for(const t of Object.keys(SOLDIER_MODELS)) for(const d of variantsOf(t)) ps.push(loadModel(d));
+  ps.push(loadClips(), loadHands('m16'), loadHands('ak47'));
+  let done = 0; if(onProgress) onProgress(0, ps.length);
+  for(const p of ps) p.finally(()=>{ done++; if(onProgress) onProgress(done, ps.length); });
+}
+
+// ---------------------------------------------------------------- pomocné (světový prostor)
+const _t1 = new THREE.Vector3(), _t2 = new THREE.Vector3(), _t3 = new THREE.Vector3(), _t4 = new THREE.Vector3(), _t5 = new THREE.Vector3();
+function segDist(p, a, b){ _t5.subVectors(b, a); const L2 = _t5.lengthSq();
+  const u = L2 > 1e-9 ? Math.max(0, Math.min(1, (_t5.x*(p.x-a.x) + _t5.y*(p.y-a.y) + _t5.z*(p.z-a.z)) / L2)) : 0;
+  const dx = a.x + _t5.x*u - p.x, dy = a.y + _t5.y*u - p.y, dz = a.z + _t5.z*u - p.z; return Math.sqrt(dx*dx + dy*dy + dz*dz); }
+const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _wq = new THREE.Quaternion(), _eu = new THREE.Euler(), _m = new THREE.Matrix4(), _offL = new THREE.Vector3(), _offR = new THREE.Vector3();
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _e = new THREE.Vector3(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
+const _vf = new THREE.Vector3(), _vr = new THREE.Vector3(), _vo = new THREE.Vector3(), _vy = new THREE.Vector3(), _vp = new THREE.Vector3(), _vt = new THREE.Vector3(), _vk = new THREE.Vector3(), _vq1 = new THREE.Quaternion(), _vq2 = new THREE.Quaternion(), _vq3 = new THREE.Quaternion();
+function rotateWorld(bone, qDelta){
+  bone.getWorldQuaternion(_wq); bone.parent.getWorldQuaternion(_pq);
+  _wq.premultiply(qDelta);
+  bone.quaternion.copy(_pq.invert().multiply(_wq));
+  bone.updateWorldMatrix(false, true);
+}
+function ik2(upper, lower, hand, target, pole){
+  upper.getWorldPosition(_a); lower.getWorldPosition(_b); hand.getWorldPosition(_c);
+  const L1 = _a.distanceTo(_b), L2 = _b.distanceTo(_c);
+  _d.subVectors(target, _a); let dist = _d.length();
+  dist = Math.min(Math.max(dist, Math.abs(L1 - L2) + 0.01), L1 + L2 - 0.005);
+  _d.normalize();
+  const cosA = (L1*L1 + dist*dist - L2*L2) / (2*L1*dist), sinA = Math.sqrt(Math.max(0, 1 - cosA*cosA));
+  _p.copy(pole).addScaledVector(_d, -pole.dot(_d)); if(_p.lengthSq() < 1e-6) _p.set(0, -1, 0); _p.normalize();
+  _e.copy(_a).addScaledVector(_d, L1*cosA).addScaledVector(_p, L1*sinA);           // loket
+  _s.subVectors(_b, _a).normalize(); _e.sub(_a).normalize();
+  rotateWorld(upper, _q.setFromUnitVectors(_s, _e));
+  lower.getWorldPosition(_b); hand.getWorldPosition(_c);
+  _s.subVectors(_c, _b).normalize(); _e.subVectors(target, _b).normalize();
+  rotateWorld(lower, _q.setFromUnitVectors(_s, _e));
+}
+/* ---- 7. 12.: nové ruce z Meshy v pevném úchopu (models/ruka_<druh>_r|l.glb + .json; zpracování uni/ruka.py ve scratchpadu):
+   počátek = střed úchopu, +y = osa sevřené rukojeti (k ukazováku), +x = k zápěstí. Ruka je tuhý kus – nic se neohýbá ani nezužuje;
+   vlastní pěst postavy se z těla vyřízne (noHandGeo) a pahýl zápěstí nové ruky zajede do konce předloktí. */
+const RHAND = { R: { d: [0.17, 0.43, 0.88], c: [0, 0, 0], flip: 0 }, L: { d: [-0.97, -0.26, 0], c: [0, 0, 0], flip: 0 } };      /* d = kam od úchopu míří zápěstí (souřadnice zbraně: +x vpravo, +y nahoru, +z dozadu) */
+const RH = {};
+function loadRigidHand(kind, side){ const k = kind + '_' + side;
+  return RH[k] ||= Promise.all([gltf.loadAsync(`models/ruka_${k}.glb`), fetch(`models/ruka_${k}.json`).then(r => r.json())]).then(([g, j]) => { let m = null; g.scene.traverse(o => { if(o.isMesh && !m) m = o; }); return { geo: m.geometry, mat: m.material, j }; }); }
+function rigidHands(wid, def){
+  return Promise.all([fetch(`models/${wid}_meshy.json`).then(r => r.json()), loadRigidHand(def.hands, 'r'), loadRigidHand(def.hands, 'l')]).then(([info, R, L]) => {
+    if(!info.gripTop || info.pistol) return null;
+    const T = globalThis.__rh || RHAND, s = (def.handScale ?? 1) / GUN_K, out = { scanned: true, rigid: true, kind: def.hands, info, meshes: {}, hw: {} }, gT = info.gripTop, gB = info.gripBot;
+    for(const [side, src, c, ax] of [['R', R, [0, (gT[1] + gB[1]) / 2, (gT[2] + gB[2]) / 2], [0, gT[1] - gB[1], gT[2] - gB[2]]], ['L', L, [0, info.foreY ?? 0, info.foreZ], [0, 0, -1]]]){
+      const t = T[side], Y = new THREE.Vector3(...ax).normalize().multiplyScalar(t.flip ? -1 : 1), X = new THREE.Vector3(...t.d); X.addScaledVector(Y, -X.dot(Y)).normalize();
+      const Z = new THREE.Vector3().crossVectors(X, Y), m = new THREE.Mesh(src.geo, src.mat);
+      m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, Z)); m.scale.setScalar(s); m.position.set(c[0] + t.c[0], c[1] + t.c[1], c[2] + t.c[2]); m.updateMatrix();
+      const w = src.j.wrist, f = src.j.fore;      /* json je v souřadnicích Blenderu → glTF [x, z, −y] */
+      out.hw['wrist' + side] = new THREE.Vector3(w[0], w[2], -w[1]).applyMatrix4(m.matrix).toArray();
+      out.hw['armDir' + side] = new THREE.Vector3(f[0], f[2], -f[1]).applyQuaternion(m.quaternion).normalize().toArray();
+      out.meshes[side] = m;
+    }
+    return out;
+  }).catch(e => { console.warn('Nové ruce se nenačetly', e); return null; });
+}
+const NOHAND = new WeakMap();
+const NH_T = globalThis.__nh ?? 0.5;      /* trojúhelník těla s vrcholem vázaným na ruku víc než takhle se nekreslí (při 0,5 u všech tří zbyly u zápěstí cípy) */
+function noHandGeo(mesh, g0){
+  if(NOHAND.has(g0)) return NOHAND.get(g0);
+  const names = mesh.skeleton.bones.map(b => b.name), hi = [names.indexOf('LeftHand'), names.indexOf('RightHand')], SI = g0.attributes.skinIndex, SW = g0.attributes.skinWeight, hw = new Float32Array(SI.count);
+  for(let i = 0; i < SI.count; i++) for(let j = 0; j < 4; j++) if(hi.includes(SI.getComponent(i, j))) hw[i] += SW.getComponent(i, j);
+  /* trojúhelníky přes hranici se oříznou podél čáry „váha ruky = NH_T“ (rovný okraj předloktí místo zubů); nové vrcholy na hraně berou vazbu na kosti z vrcholu na straně předloktí */
+  const src = g0.index.array, out = [], add = [], n0 = SI.count, cut = new Map();
+  const edge = (a, b)=>{ const key = a < b ? a * n0 + b : b * n0 + a; let i = cut.get(key); if(i === undefined){ i = n0 + add.length; add.push([a, b, (NH_T - hw[a]) / (hw[b] - hw[a])]); cut.set(key, i); } return i; };      /* a = vrchol uvnitř (předloktí), b = venku */
+  for(let t = 0; t < src.length; t += 3){ const v = [src[t], src[t+1], src[t+2]], inn = v.map(i => hw[i] <= NH_T), cnt = inn[0] + inn[1] + inn[2];
+    if(cnt === 3){ out.push(v[0], v[1], v[2]); continue; } if(!cnt) continue;
+    const poly = []; for(let k = 0; k < 3; k++){ const a = v[k], b = v[(k+1)%3]; if(inn[k]) poly.push(a); if(inn[k] !== inn[(k+1)%3]) poly.push(inn[k] ? edge(a, b) : edge(b, a)); }
+    for(let k = 1; k + 1 < poly.length; k++) out.push(poly[0], poly[k], poly[k+1]); }
+  const g = new THREE.BufferGeometry();
+  for(const k in g0.attributes){ const A = g0.attributes[k], sz = A.itemSize, arr = new A.array.constructor((n0 + add.length) * sz); arr.set(A.array.subarray(0, n0 * sz));
+    const lerp = !/^skin/.test(k); add.forEach(([a, b, f], i)=>{ for(let c = 0; c < sz; c++) arr[(n0 + i) * sz + c] = lerp ? A.array[a*sz+c] + (A.array[b*sz+c] - A.array[a*sz+c]) * f : A.array[a*sz+c]; });
+    g.setAttribute(k, new THREE.BufferAttribute(arr, sz, A.normalized)); }
+  g.setIndex(out); g.boundingSphere = g0.boundingSphere; g.boundingBox = g0.boundingBox; NOHAND.set(g0, g); return g;
+}
+const _fh1 = new THREE.Vector3(), _fh2 = new THREE.Vector3(), _fgT = new THREE.Triangle(), _fgQ = new THREE.Vector3();
+const FING_R = 0.008, _fgRay = new THREE.Raycaster(), _fgC = new THREE.Vector3(),_fgA = new THREE.Vector3(), _fgB = new THREE.Vector3(),_fc = new THREE.Vector3(), _fa = new THREE.Vector3(), _fx = new THREE.Vector3(), _fy = new THREE.Vector3(), _fz = new THREE.Vector3(), _ft = new THREE.Vector3(), _fq = new THREE.Quaternion(), _fp = new THREE.Quaternion(), _fm = new THREE.Matrix4();
+/* úchop pěstí (fistGrip): sx = kterým koncem řady kloubů nahoru / vpřed, o = střed sevření v ruce [x, y, z] v metrech, c = posun středu na zbrani, drop = o kolik je levá pěst pod osou předpažbí */
+const FIST = { R: { sx: -1, bend: 0.25, roll: 0, tw: 0.7, o: [0, 0.1, -0.025], c: [0, 0, 0] }, L: { sx: 1, bend: 0.7, roll: 0, tw: 0.7, o: [0, 0.105, -0.02], c: [0, 0, 0], drop: 0.02 } };      /* pravá: bend 0,25 = skoro rovné zápěstí (při 0,85 se pěst lámala dolů) */      /* otvor pěsti změřený na modelu us_novy1: 10,5 cm od zápěstí, 2 cm k dlani */
+/* úchop s prsty (fingerGrip): n = kam míří dlaň v souřadnicích zbraně, r = vzdálenost dlaně od osy úchopu, wrap/tilt/roll = doladění natočení (°), prsty ve stupních [kořen, střed, špička] */
+const FGRIP = {
+  R: { fix: ['Index'], skip: ['Middle'], thumbDir: [0.3, 0.75, 0.6], c: [0, 0.027, -0.013], n: [-1, 0, -0.3], r: 0.016, pk: 0.8, pd: 0.012, wrap: 0, tilt: 0, roll: 0, follow: 0.75, fmax: 38, tw: 0.7, max: { Index: [22, 30, 16] }, spread: [12, 4, -5, -14], Index: [14, 22, 10], Middle: [72, 88, 40], Ring: [76, 90, 42], Pinky: [78, 90, 44], Thumb: [0, 0, 0, 16, 20] },      /* spread: prsty modelu jsou v klidu roztažené (kvůli rigování) – tady se srovnají k sobě */
+  L: { thumbDir: globalThis.__tl || [0.4, 0.55, 0.74], c: [0, 0, 0], n: [0.5, 1, 0], r: 0.038, pk: 0.62, pd: 0.012, wrap: 0, tilt: 0, roll: 0, follow: 0.6, fmax: 35, tw: 0.7, spread: [23, 8, -6, -21], Index: [27, 54, 24], Middle: [28, 56, 26], Ring: [30, 58, 28], Pinky: [34, 60, 30], Thumb: [0, 0, 0, 30, 36], thin: 1.7 },
+  flex: globalThis.__flex ?? 0.6, xmax: 28,
+  /* rovná pažba: palec přes krk pažby na levou stranu, ukazovák níž podél lučíku */
+  SR: { fix: ['Index'], skip: ['Middle'], thumbDir: globalThis.__td || [0.1, 0.5, 0.85], c: [0, 0.012, -0.013], n: [-1, 0, 0.3], r: 0.016, pk: 0.8, pd: 0.012, follow: 0.75, fmax: 38, tw: 0.7, spread: [2, 4, -5, -14], Index: [26, 30, 14], Middle: [72, 88, 40], Ring: [76, 90, 42], Pinky: [78, 90, 44], Thumb: [0, 0, 0, 28, 34] },
+  /* pistole: pravá jako pažbička pušky, levá ji objímá zleva přes prsty pravé (dlaň míří doprava, bez paprsku – ten by trefil pistoli, ne ruku) */
+  PR: { fix: ['Index'], skip: ['Middle'], thumbDir: [-0.3, 0.9, 0.35], c: [0, 0.012, -0.004], n: [-1, 0, 0.3], r: 0.014, pk: 0.8, pd: 0.012, follow: 0.75, fmax: 15, tw: 0.7, spread: [12, 4, -5, -14], Index: [14, 22, 10], Middle: [74, 90, 42], Ring: [78, 92, 44], Pinky: [80, 92, 46], Thumb: [0, 0, 0, 22, 28] },      /* 8. 12.: palce a levá ruka přeladěné po opravě kloubů (fixFingers) */
+  PL: { fit: 0, thumbDir: [-0.2, 0.9, 0.4], c: [0, -0.002, -0.03], n: [1, 0, 0.55], r: 0.03, palm: 0, thin: 0, pk: 0.8, pd: 0.012, follow: 0.75, fmax: 15, tw: 0.7, spread: [10, 3, -4, -12], Index: [82, 92, 45], Middle: [84, 94, 46], Ring: [86, 94, 46], Pinky: [88, 94, 48], Thumb: [0, 0, 0, 20, 25] },
+  mag: { Index: [38, 52, 28], Middle: [44, 56, 30], Ring: [48, 58, 30], Pinky: [52, 58, 32], thumbDir: [0.6, 0.6, 0.55], Thumb: [0, 0, 0, 14, 18] },      /* levá ruka svírá zásobník */
+  nade: { spread: [10, 3, -4, -12], Index: [50, 62, 34], Middle: [54, 64, 36], Ring: [58, 66, 36], Pinky: [62, 66, 38], thumbDir: [0.5, 0.6, 0.65], Thumb: [0, 0, 0, 20, 24] },      /* pravá ruka svírá granát */
+  rest: { spread: [10, 3, -4, -12], Index: [12, 18, 10], Middle: [16, 22, 12], Ring: [20, 24, 12], Pinky: [24, 26, 14], Thumb: [0, 0, 0, 8, 8] } };
+/* doladění úchopu pro jednotlivé zbraně: { zbraň: { R | L | SR | PR | PL: { …položky tabulky FGRIP… } } } – ukládá editor public/uchop.html */
+const GRIPW = {}; globalThis.__GRIPW = GRIPW;
+if(typeof fetch === 'function' && typeof location !== 'undefined') fetch('anim/uchop.json').then(r => r.ok ? r.json() : {}).then(o => { Object.assign(GRIPW, o); }).catch(()=>{});
+globalThis.__FGRIP = FGRIP;      /* pro zkoušení z testovacích stránek (gvH.js: &fg={"R":{"n":[…]}}) */
+const sm01 = (a, b, x)=>{ const t = Math.min(1, Math.max(0, (x-a)/(b-a))); return t*t*(3-2*t); };
+const wrapPi = a => { while(a > Math.PI) a -= Math.PI*2; while(a < -Math.PI) a += Math.PI*2; return a; };
+
+// ---------------------------------------------------------------- voják
+const heading = v => Math.atan2(v.x, -v.z);          // 0 = k -z, kladně doprava
+const THROW_T = 0.8;
+const HAND_TONE = [0.68, 0.51, 0.35];      // v62 (po vyhlazení rukou trochu méně modré – ruka byla proti předloktí růžovější): ruce vycházely bělejší než předloktí (hlášení „špatné napojení rukou") – změřeno na snímku a srovnáno; dřív [0.78, 0.73, 0.58]      // pleť na ruce proti def.skin: osvětlení a dosvit postavy
+const LEG_LIMITS = [['LeftLeg', 1.2, 1], ['RightLeg', 1.2, 1], ['LeftUpLeg', 9, 0.82], ['RightUpLeg', 9, 0.82]];      // [kost, největší ohyb (rad), zkrácení švihu]
+class Rig {
+  constructor(root, scene, clips, gun, def, hands){
+    this.root = root; this.gun = gun; this.def = def; this.us = def.file.startsWith('us');
+    this.holder = new THREE.Group(); this.holder.rotation.y = Math.PI;                // model hledí do +z, hra do -z
+    this.holder.scale.setScalar(def.h || 1);
+    this.char = SkeletonUtils.clone(scene); this.holder.add(this.char); root.add(this.holder);
+    this.bones = {}; this.char.traverse(o => { if(o.isBone) this.bones[o.name] = o; });
+    this.rest = {}; for(const n of ['LeftUpLeg', 'LeftLeg', 'RightUpLeg', 'RightLeg']) if(this.bones[n]) this.rest[n] = this.bones[n].quaternion.clone();      // klidová poloha nohou
+    for(const n of ['LeftHand', 'RightHand']) if(this.bones[n]) this.bones[n].userData.rest0 = this.bones[n].quaternion.clone();
+    this.clips = clips; this.scene0 = scene;
+    this.mixer = new THREE.AnimationMixer(this.char);
+    this.actions = {}; this.weights = {};
+    for(const [k, clip] of Object.entries(clips)){
+      const a = this.mixer.clipAction(clip); a.enabled = true; a.setEffectiveWeight(0); this.actions[k] = a;
+      if(DEATHS.includes(k)){ a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+      else { a.play(); a.time = Math.random() * clip.duration; this.weights[k] = k === 'idle' ? 1 : 0; }
+    }
+    this.gear = {}; for(const id of def.gear || []) this.setGear(id, true);
+    this.dead = false; this.death = null;
+    this.pitch = 0; this.legYaw = 0; this.aim = 1; this.port = 0; this.kick = 0; this.flinch = 0; this.flinchSide = 0;
+    this.plantH = null; this.replant = false;
+    this.vel = new THREE.Vector3(); this.last = null; this.shLocal = null;
+    root.add(gun); gun.visible = true;
+    // ruce svírající zbraň (model s prsty) – vlastní dlaně postavy se schovají do zápěstí
+    this.hands = null; this.hw = null;
+    if(def.ownHands || def.fingers) hands = null;     /* 7. 12.: noví vojáci drží zbraň vlastníma rukama z modelu (pěst), bez skenovaných */
+    if(hands?.rigid){
+      this.hands = new THREE.Group(); this.hands.scale.setScalar(GUN_K); this.hw = hands.hw;
+      for(const side of ['R', 'L']){
+        const src = hands.meshes[side], mat = src.material.clone(), hm = def.handMul || [1, 1, 1], b = def.b ?? 1.45;
+        mat.roughness = 1; mat.metalness = 0; mat.envMapIntensity = 0; mat.side = THREE.DoubleSide; mat.color.setRGB(hm[0] * b, hm[1] * b, hm[2] * b); addFill(mat); if(mat.emissiveMap) mat.emissive.setRGB(hm[0], hm[1], hm[2]);
+        const c = new THREE.Mesh(src.geometry, mat); c.position.copy(src.position); c.quaternion.copy(src.quaternion); c.scale.copy(src.scale); c.castShadow = true; c.frustumCulled = false;
+        const pv = new THREE.Group(); pv.add(c); this.hands.add(pv); this['hand' + side] = pv;
+      }
+      gun.add(this.hands);
+    } else if(hands?.scanned){
+      // skenované ruce: barva pleti podle postavy (sken má světlou / opálenou kůži), napojení paží na zápěstí skenu
+      this.hands = new THREE.Group(); this.hands.scale.setScalar(GUN_K); this.hw = hands.hw;
+      // průměrná barva textury skenu (lineárně): us / vc; cílová barva = pleť postavy ve stejné jasnosti jako její paže
+      const TEX = hands.kind === 'vc' ? [0.173, 0.091, 0.055] : [0.254, 0.141, 0.083], t0 = def.skin.map((v, i)=>Math.pow(v, 2.2) * HAND_TONE[i]), lum = 0.2126*t0[0] + 0.7152*t0[1] + 0.0722*t0[2], tgt = t0.map(v=>v*0.6 + lum*0.4);      // odstín zeslabený k šedé: def.skin je sytější než pleť na modelech
+      for(const side of ['R', 'L']){
+        const src = hands.meshes[side], mat = src.material.clone();
+        mat.roughness = 1; mat.metalness = 0; mat.roughnessMap = null; mat.metalnessMap = null; mat.envMapIntensity = 0;      // stejný matný povrch jako tělo postavy (lesk dělal ruku na slunci světlou a ve stínu tmavě oranžovou)
+        mat.color.setRGB(...tgt.map((v, i)=>v / TEX[i]));      // dřív se barva počítala z chybného základu a ruce vycházely tmavě oranžové, jiné než paže
+        if(def.handMul){ mat.color.r *= def.handMul[0]; mat.color.g *= def.handMul[1]; mat.color.b *= def.handMul[2]; }      /* noví vojáci: doladění změřené na snímku proti předloktí (mer.js) */
+        if(mat.map){ mat.emissiveMap = mat.map; mat.emissiveIntensity = FILL.value; fillMats.add(mat); }      // v62: sken neměl vlastní dosvit jako tělo postavy → ve stínu byla ruka tmavě hnědá a paže světlá
+        if(mat.emissive && mat.emissiveMap) { const k = (def.fill ?? 1) * 0.52, hf = globalThis.__hf || [0.92, 1.06, 0.92];      /* v65: dřív [1.1, 0.9, 1.1] – ruka byla ve stínu růžová vedle béžového předloktí */ mat.emissive.setRGB(mat.color.r * hf[0] * k, mat.color.g * hf[1] * k, mat.color.b * hf[2] * k); }      // dosvícení ve stejném poměru k barvě jako u těla postavy (dřív silnější → ruce byly ve stínu oranžové a paže růžové)
+        // ohyb v zápěstí: ruka drží zbraň podle zbraně, ale kus předloktí u ní se stočí do směru skutečné paže postavy (dřív trčel jinam a zápěstí vypadalo zlomené)
+        const bend = { w: { value: new THREE.Vector3(...(src.geometry.userData.wrist || [0, 0, 0])) }, q: { value: new THREE.Vector4(0, 0, 0, 1) }, tp: { value: new THREE.Vector2(def.handTaper ?? globalThis.__htp ?? 0.75, def.handScale ?? 1) } };      /* y = měřítko celé ruky kolem středu dlaně (skenované ruce jsou na útlejšího vojáka velké) */      /* tp = zúžení pahýlu předloktí u skenované ruky (noví vojáci mají užší zápěstí – manžeta ruky by přečnívala) */
+        mat.onBeforeCompile = sh => { sh.uniforms.uBW = bend.w; sh.uniforms.uBQ = bend.q; sh.uniforms.uBT = bend.tp;
+          sh.vertexShader = 'uniform vec3 uBW; uniform vec4 uBQ; uniform vec2 uBT;\nvec4 d67bq(float x){ return normalize(mix(vec4(0.0, 0.0, 0.0, 1.0), uBQ, smoothstep(0.03, -0.02, x - uBW.x))); }\nvec3 d67rot(vec4 q, vec3 v){ return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }\n' + sh.vertexShader
+            .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nobjectNormal = d67rot(d67bq(position.x), objectNormal);')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nfloat d67tp = mix(1.0, uBT.x, smoothstep(0.012, -0.02, position.x - uBW.x));\nvec3 d67pc = uBW + vec3(0.08, 0.0, 0.0);\ntransformed = d67pc + (transformed - d67pc) * uBT.y;\ntransformed = uBW + d67rot(d67bq(position.x), (transformed - uBW) * vec3(1.0, d67tp, d67tp));'); };
+        mat.customProgramCacheKey = () => 'd67bend';
+        const c = new THREE.Mesh(src.geometry, mat); c.position.copy(src.position); c.quaternion.copy(src.quaternion); c.scale.copy(src.scale); c.castShadow = true; c.frustumCulled = false; c.userData.bend = bend;
+        const pv = new THREE.Group(); pv.add(c); this.hands.add(pv); this['hand' + side] = pv;
+      }
+      gun.add(this.hands);
+    } else if(hands){
+      this.hands = new THREE.Group(); this.hands.scale.setScalar(GUN_K);
+      const mat = addFill(new THREE.MeshStandardMaterial({ map: hands.map, roughness: 0.75, metalness: 0, color: new THREE.Color(...def.skin).multiplyScalar(1.25) }));
+      mat.emissive.setRGB(...def.skin).multiplyScalar(0.45);   // i vlastní svit v odstínu pokožky
+      this.handL = this.handR = null;
+      for(const m of hands.meshes){
+        const I = hands.info, parts = I?.wristL ? splitIslands(m.geometry, c=>c.distanceTo(_a.set(...I.wristL)) < c.distanceTo(_b.set(...I.wristR)) ? 1 : 0, 2) : null;
+        if(parts && parts[0] && parts[1]){
+          for(const [g, key] of [[parts[0], 'handR'], [parts[1], 'handL']]){ const c = new THREE.Mesh(g, mat); c.applyMatrix4(m.matrixWorld); c.castShadow = true; const pv = new THREE.Group(); pv.add(c); this.hands.add(pv); this[key] = pv; }
+        } else { const c = new THREE.Mesh(m.geometry, mat); c.applyMatrix4(m.matrixWorld); c.castShadow = true; this.hands.add(c); }
+      }
+      gun.add(this.hands);
+    }
+    this.showOwnHands(!this.hands);
+    this.mixer.update(0);
+  }
+  /* 7. 12. zkouška A: zbraň drží vlastní pěsti modelu (kostra nemá prsty). Pěst se natočí osou sevření podél pažbičky (pravá) / předpažbí (levá)
+     a posadí se tak, aby jí osa procházela. V kosti ruky: +y = od zápěstí ke kloubům, x = řada kloubů (osa sevření), z = kolmo na dlaň. */
+  fistGrip(I, gm, rP, lP){
+    const B = this.bones, F = globalThis.__fist || FIST, gT = I.gripTop, gB = I.gripBot;
+    for(const s of ['R', 'L']){
+      const f = F[s], ua = s === 'R' ? B.RightArm : B.LeftArm, fo = s === 'R' ? B.RightForeArm : B.LeftForeArm, hd = s === 'R' ? B.RightHand : B.LeftHand;
+      if(!ua || !fo || !hd) continue;
+      if(s === 'R'){ _fc.set(0, (gT[1] + gB[1]) / 2, (gT[2] + gB[2]) / 2); _fa.set(0, gT[1] - gB[1], gT[2] - gB[2]); }
+      else { _fc.set(0, (I.foreY ?? 0) - f.drop, I.foreZ); _fa.set(0, 0, -1); }
+      _fc.x += f.c[0]; _fc.y += f.c[1]; _fc.z += f.c[2];
+      _fc.multiplyScalar(GUN_K).applyMatrix4(gm); _fa.normalize().transformDirection(gm);
+      for(let it = 0; it < 3; it++){
+        fo.getWorldPosition(_fy); _fy.subVectors(_fc, _fy).normalize();
+        if(f.yb) _fy.multiplyScalar(1 - f.yb[3]).add(_fz.set(f.yb[0], f.yb[1], f.yb[2]).transformDirection(gm).multiplyScalar(f.yb[3])).normalize();      /* yb = [směr v souřadnicích zbraně, váha]: odkud ruka na zbraň sahá (levá zleva shora, ne zespodu) */
+        _fy.addScaledVector(_fa, -_fy.dot(_fa) * f.bend).normalize();      /* směr předloktí → pěst; bend = o kolik se zápěstí ohne, aby byla pěst kolmo na osu */
+        _fx.copy(_fa).multiplyScalar(f.sx); _fx.addScaledVector(_fy, -_fx.dot(_fy)).normalize(); _fz.crossVectors(_fx, _fy);
+        if(f.roll){ _fx.applyAxisAngle(_fy, f.roll); _fz.crossVectors(_fx, _fy); }
+        _ft.copy(_fc).addScaledVector(_fy, -f.o[1]).addScaledVector(_fz, -f.o[2]).addScaledVector(_fx, -f.o[0]);
+        ik2(ua, fo, hd, _ft, s === 'R' ? rP : lP);
+      }
+      _fq.setFromRotationMatrix(_fm.makeBasis(_fx, _fy, _fz)); hd.parent.getWorldQuaternion(_fp); hd.quaternion.copy(_fp.invert().multiply(_fq));
+      /* zkrut ruky proti předloktí (dlaň vzhůru pod předpažbím) se z větší části přenese do předloktí – jinak se kůže na zápěstí zkroutí do špičky */
+      if(!this._hRest || this._hRest.c !== this.char){ this._hRest = { c: this.char }; for(const n of ['LeftHand', 'RightHand']) if(B[n]) this._hRest[n] = B[n].userData.rest0 || B[n].quaternion.clone(); }
+      const r0 = this._hRest[hd.name]; _fp.copy(r0).invert().multiply(hd.quaternion);
+      let tw = 2 * Math.atan2(_fp.y, _fp.w); if(tw > Math.PI) tw -= Math.PI * 2; if(tw < -Math.PI) tw += Math.PI * 2;
+      if(globalThis.__fistLog) globalThis.__fistLog[s] = +tw.toFixed(2);
+      if(f.tw){ fo.getWorldPosition(_ft); hd.getWorldPosition(_fc); _fc.sub(_ft).normalize(); rotateWorld(fo, _fp.setFromAxisAngle(_fc, tw * f.tw));
+        hd.parent.getWorldQuaternion(_fp); hd.quaternion.copy(_fp.invert().multiply(_fq)); }
+      hd.updateWorldMatrix(false, true);
+    }
+  }
+  /* 7. 12. zkouška s prsty: model narigovaný v Meshy s include_fingers (kosti LeftHandIndex1… jako Mixamo). Ruka je součást těla (žádný šev),
+     úchop = natočení kosti ruky podle zbraně + póza prstů z tabulky FGRIP. Osy ruky se berou z klidových poloh kostí:
+     y = zápěstí → kořen prostředníku, x = malíček → ukazovák, z = kolmo ven z dlaně. */
+  fingerSetup(){
+    const B = this.bones, R = this._fg = { c: this.char };
+    for(const s of ['Left', 'Right']){ const h = B[s + 'Hand'], m = B[s + 'HandMiddle1'], i = B[s + 'HandIndex1'], p = B[s + 'HandPinky1']; if(!h || !m || !i || !p){ this._fg = { c: this.char, off: 1 }; return; }
+      const y = m.position.clone().normalize(), x = i.position.clone().sub(p.position); x.addScaledVector(y, -x.dot(y)).normalize(); const z = new THREE.Vector3().crossVectors(x, y).multiplyScalar(s === 'Right' ? 1 : -1);
+      const rest = {}; h.traverse(o => { if(o !== h && o.isBone) rest[o.name] = o.quaternion.clone(); });
+      R[s] = { x, y, z, len: m.position.length() * h.getWorldScale(new THREE.Vector3()).x, rest, qL: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z)).invert(), det: s === 'Right' ? 1 : -1 }; }
+  }
+  fingerPose(side, P){      /* P = { Index: [°,°,°], Middle, Ring, Pinky, spread: [°×4], Thumb: [kolem x, y, z ruky (°), ohnutí 2, ohnutí 3] } */
+    const B = this.bones, S = this._fg[side], h = B[side + 'Hand'], D = Math.PI / 180; for(const n in S.rest) if(B[n]) B[n].quaternion.copy(S.rest[n]);
+    h.updateWorldMatrix(false, true); h.getWorldQuaternion(_fq);
+    const xW = _fx.copy(S.x).applyQuaternion(_fq), yW = _fy.copy(S.y).applyQuaternion(_fq), zW = _fz.copy(S.z).applyQuaternion(_fq), k = S.det;
+    ['Index', 'Middle', 'Ring', 'Pinky'].forEach((f, fi)=>{ const a = P[f] || [0, 0, 0], sp = (P.spread || [])[fi] || 0;
+      for(let j = 0; j < 3; j++){ const b = B[side + 'Hand' + f + (j + 1)]; if(!b) continue; if(!j && sp) rotateWorld(b, _fp.setFromAxisAngle(zW, sp * D * k)); rotateWorld(b, _fp.setFromAxisAngle(xW, a[j] * D * k)); } });
+    const t = P.Thumb || [0, 0, 0, 0, 0], t1 = B[side + 'HandThumb1'], t2 = B[side + 'HandThumb2'], t3 = B[side + 'HandThumb3'];
+    if(t1){ const td = P.thumbDir;      /* thumbDir = kam palec míří v osách ruky [k ukazováku, k prstům, z dlaně ven] – spolehlivější než tři úhly */
+      if(td && t2){ t1.getWorldPosition(_fh1); t2.getWorldPosition(_fh2); _fh2.sub(_fh1).normalize(); if(this._thW) _fh1.copy(this._thW); else _fh1.set(0, 0, 0).addScaledVector(xW, td[0]).addScaledVector(yW, td[1]).addScaledVector(zW, td[2]).normalize(); rotateWorld(t1, _fp.setFromUnitVectors(_fh2, _fh1)); }
+      if(td && t2 && P.tsw){ t1.getWorldPosition(_fh1); t2.getWorldPosition(_fh2); _fh2.sub(_fh1).normalize(); _fh1.crossVectors(_fh2, zW).normalize(); rotateWorld(t1, _fp.setFromAxisAngle(_fh1, P.tsw * D)); }      /* přiklopení palce k zbrani (z fingerTouch) */
+      if(!(td && t2)){ rotateWorld(t1, _fp.setFromAxisAngle(xW, t[0] * D * k)); rotateWorld(t1, _fp.setFromAxisAngle(yW, t[1] * D * k)); rotateWorld(t1, _fp.setFromAxisAngle(zW, t[2] * D * k)); }
+      if(t2){ t1.getWorldPosition(_fc); t2.getWorldPosition(_ft); _ft.sub(_fc).normalize(); _fc.crossVectors(_ft, zW).normalize();      /* osa ohybu palce = kolmo na palec a na kolmici dlaně */
+        rotateWorld(t2, _fp.setFromAxisAngle(_fc, -t[3] * D)); if(t3) rotateWorld(t3, _fp.setFromAxisAngle(_fc, -t[4] * D)); } }      /* bez k: osa už je u levé ruky zrcadlená (zW), s k se levý palec ohýbal ven */      /* záporně: kladný směr palec prohýbal dozadu (trčel od zbraně) */
+  }
+  /* paprsek proti sítím zbraně (z obou stran ploch – článek prstu může začínat uvnitř); vrací vzdálenost nebo −1 */
+  fingerRay(o, d, far){
+    if(!this._fgM){ this._fgM = []; this.gun.updateWorldMatrix(true, true); this.gun.traverse(m => { if(m.isMesh && m.visible) this._fgM.push(m); }); }
+    const rc = _fgRay; rc.set(o, d); rc.near = 0; rc.far = far; let best = -1;
+    for(const m of this._fgM){ const ms = Array.isArray(m.material) ? m.material : [m.material], old = ms.map(x => x.side); for(const x of ms) x.side = THREE.DoubleSide;
+      const h = rc.intersectObject(m, false); ms.forEach((x, i) => { x.side = old[i]; }); if(h.length && (best < 0 || h[0].distance < best)) best = h[0].distance; }
+    return best;
+  }
+  /* trojúhelníky zbraně v jejích souřadnicích (jednou na zbraň): P = 9 čísel na trojúhelník, C = střed + poloměr obalu */
+  gunSoup(){
+    if(this._soup && this._soup.gun === this.gun) return this._soup;
+    const gun = this.gun; gun.updateWorldMatrix(true, true); const inv = new THREE.Matrix4().copy(gun.matrixWorld).invert(), m4 = new THREE.Matrix4(), v = new THREE.Vector3(), P = [];
+    gun.traverse(m => { if(!m.isMesh || m.isSkinnedMesh || !m.geometry || !m.geometry.attributes.position) return; for(let o = m; o && o !== gun; o = o.parent) if(!o.visible) return;
+      const pa = m.geometry.attributes.position, ix = m.geometry.index, n = ix ? ix.count : pa.count; m4.multiplyMatrices(inv, m.matrixWorld);
+      for(let i = 0; i + 2 < n; i += 3) for(let j = 0; j < 3; j++){ v.fromBufferAttribute(pa, ix ? ix.getX(i + j) : i + j).applyMatrix4(m4); P.push(v.x, v.y, v.z); } });
+    const nt = P.length / 9, C = new Float32Array(nt * 4);
+    for(let i = 0; i < nt; i++){ const k = i * 9, cx = (P[k] + P[k+3] + P[k+6]) / 3, cy = (P[k+1] + P[k+4] + P[k+7]) / 3, cz = (P[k+2] + P[k+5] + P[k+8]) / 3; let r = 0;
+      for(let j = 0; j < 9; j += 3) r = Math.max(r, Math.hypot(P[k+j] - cx, P[k+j+1] - cy, P[k+j+2] - cz)); C.set([cx, cy, cz, r], i * 4); }
+    return this._soup = { gun, P: new Float32Array(P), C };
+  }
+  /* je povrch zbraně blíž než R od bodu p (souřadnice zbraně)? sub = seznam trojúhelníků poblíž ruky */
+  soupHit(G, sub, p, R){ const P = G.P, C = G.C, T = _fgT;
+    for(let n = 0; n < sub.length; n++){ const i = sub[n], j = i * 4, dx = p.x - C[j], dy = p.y - C[j+1], dz = p.z - C[j+2], rr = R + C[j+3]; if(dx*dx + dy*dy + dz*dz > rr*rr) continue;
+      const k = i * 9; T.a.set(P[k], P[k+1], P[k+2]); T.b.set(P[k+3], P[k+4], P[k+5]); T.c.set(P[k+6], P[k+7], P[k+8]); T.closestPointToPoint(p, _fgQ); if(_fgQ.distanceToSquared(p) <= R*R) return true; }
+    return false; }
+  /* 7. 12. (podle toho, jak to dělají VR hry – Meta Interaction SDK): póza prstů podle dotyku. Každý kloub se dovírá, dokud se kulička na konci (a v půlce)
+     jeho článku nedotkne povrchu zbraně; kulička má poloměr prstu, takže nepropadne otvory v předpažbí. Kloub, který se ničeho nedotkne, dostane úhel z tabulky.
+     f.fix = prsty, které zůstávají z tabulky (ukazovák u spouště). Palec: kořen se přiklopí k zbrani do dotyku, pak dva články. */
+  fingerTouch(side, f, gm){
+    const B = this.bones, S = this._fg[side], h = B[side + 'Hand'], D = Math.PI / 180, k = S.det, G = this.gunSoup(), out = Object.assign({}, f, { Thumb: (f.Thumb || [0, 0, 0, 0, 0]).slice(), tsw: 0 });
+    const inv = new THREE.Matrix4().copy(gm).invert(), sc = new THREE.Vector3().setFromMatrixColumn(gm, 0).length(), p = new THREE.Vector3(), p0 = new THREE.Vector3(), p1 = new THREE.Vector3(), dir = new THREE.Vector3(), q = new THREE.Quaternion(), hq = new THREE.Quaternion();
+    for(const n in S.rest) if(B[n]) B[n].quaternion.copy(S.rest[n]);
+    h.updateWorldMatrix(false, true); h.getWorldQuaternion(hq); const xW = S.x.clone().applyQuaternion(hq), zW = S.z.clone().applyQuaternion(hq);
+    B[side + 'HandMiddle1'].getWorldPosition(p).applyMatrix4(inv); const sub = [], lim = 0.17 / sc, C = G.C;
+    for(let i = 0, n = C.length / 4; i < n; i++){ const j = i * 4, d = lim + C[j+3]; if((p.x - C[j]) ** 2 + (p.y - C[j+1]) ** 2 + (p.z - C[j+2]) ** 2 < d * d) sub.push(i); }
+    const hit = (w, R)=> this.soupHit(G, sub, p.copy(w).applyMatrix4(inv), R * rk / sc);
+    /* obecné dovření: set(a) nastaví kloub na úhel a (°), test() řekne, jestli se článek dotýká; vrací úhel dotyku, nebo null */
+    let rk = 1;      /* násobek poloměru kuliček: 1,15 = dotyk, 0,75 = zaboření (bříško prstu se o 2 mm zmáčkne) */
+    /* kloub se dovírá, dokud se článek nezaboří; dotyk sám nestačí (prst ležící na ploše se má ohnout přes její hranu). Zabořený hned na začátku se otevírá.
+       Když se nezaboří vůbec: poslední úhel, kdy se dotýkal; když se ani nedotkl, null (úhel z tabulky). */
+    const DEEP = globalThis.__deep ?? 0.7, close = (set, test, max, min = -12, skip = false)=>{ const at = (a, r)=>{ rk = r; set(a); const h = test(); rk = 1; return h; };
+      /* projde celý rozsah a vezme poslední přechod volno → zabořeno (prostředník pravé ruky tak „podleze" lučík a dovře se až na pažbičku) */
+      const st = 4; let a = 0;
+      /* největší dovření, při kterém se článek ještě nezaboří. Zabořený už natažený: otevře se po první volný úhel (a tam zůstane). */
+      if(at(0, DEEP)){ if(!skip){ while(a > min){ a -= 2; if(!at(a, DEEP)) break; } return a; }
+        while(a <= max && at(a, DEEP)) a += st; if(a > max) return null; }      /* skip: překážka hned u kořene (lučík) – začne se až za ní */
+      const a0 = a; for(a += st; a <= max; a += st) if(at(a, DEEP)) break;
+      if(a > max){ for(let b = a0; b <= max; b += st) if(at(b, 1.1)) return b; return null; }      /* nikde se nezaboří (prst míjí zbraň): první dotyk, jinak úhel z tabulky */
+      let lo = a - st, up = a; for(let i = 0; i < 3; i++){ const m = (lo + up) / 2; if(at(m, DEEP)) up = m; else lo = m; } return lo; };
+    const FR = [0.0088, 0.0078, 0.0068], fix = f.fix || [];
+    ['Index', 'Middle', 'Ring', 'Pinky'].forEach((F, fi)=>{ const def = f[F] || [0, 0, 0], max = (f.max && f.max[F]) || [92, 105, 75], sp = (f.spread || [])[fi] || 0, bs = [1, 2, 3].map(j => B[side + 'Hand' + F + j]), res = [0, 0, 0];
+      if(bs.some(b => !b)) return;
+      for(let j = 0; j < 3; j++){ const b = bs[j], rest = S.rest[b.name], nx = j < 2 ? bs[j + 1] : (b.children.find(c => c.isBone) || null), prev = j ? bs[j - 1] : h;
+        const set = a => { b.quaternion.copy(rest); if(!j && sp) rotateWorld(b, q.setFromAxisAngle(zW, sp * D * k)); rotateWorld(b, q.setFromAxisAngle(xW, a * D * k)); };
+        if(fix.includes(F)){ set(def[j]); res[j] = def[j]; continue; }
+        /* konec článku: další kloub; u posledního článku bez koncové kosti směr předchozího článku otočený o úhel kloubu, 0,8 jeho délky */
+        let ang = 0; const test = ()=>{ b.getWorldPosition(p0); if(nx) nx.getWorldPosition(p1); else { prev.getWorldPosition(p1); dir.subVectors(p0, p1); const L = dir.length() * 0.8; dir.normalize().applyAxisAngle(xW, ang * D * k); p1.copy(p0).addScaledVector(dir, L); }
+          /* dotýká se bříško (střed článku); kloub na konci jen menší kuličkou – jinak by další článek musel jít „dovnitř"; u posledního článku i špička */
+          if(hit(p1, FR[j] * (j < 2 ? (globalThis.__endk ?? 0.5) : 1))) return true; p1.add(p0).multiplyScalar(0.5); return hit(p1, FR[j] + 0.0008); };
+        /* f.skip = prsty, které mají hned u kořene překážku, pod kterou se dovřou (prostředník pod lučíkem): hledá se až od 0; ostatní se smí o pár stupňů otevřít, když leží na ploše */
+        const sk = !j && (f.skip || []).includes(F); let a = close(v => { ang = v; set(v); }, test, max[j], sk ? 0 : -12, sk);
+        if(j === 2 && a != null) a = Math.min(a, res[1] * 0.6 + 12);      /* poslední článek se u člověka neohne víc než zhruba 2/3 prostředního */ res[j] = a == null ? Math.min(def[j], max[j]) : a; set(res[j]); }
+      out[F] = res; });
+    /* palec */
+    const t1 = B[side + 'HandThumb1'], t2 = B[side + 'HandThumb2'], t3 = B[side + 'HandThumb3'];
+    if(t1 && t2 && t3 && f.thumbDir && !fix.includes('Thumb')){ const T = out.Thumb, ax = new THREE.Vector3(), a0 = new THREE.Vector3(), b0 = new THREE.Vector3(), tip = new THREE.Vector3();
+      this.fingerPose(side, Object.assign({}, out, { Thumb: [0, 0, 0, 0, 0], tsw: 0 }));      /* prsty podle výsledku, palec směrem z tabulky a rovný */
+      const q1 = t1.quaternion.clone(); t1.getWorldPosition(a0); t2.getWorldPosition(b0); ax.subVectors(b0, a0).normalize().cross(zW).normalize();      /* otočení kolem této osy kladně = palec k zbrani */
+      const pts = ()=>{ t2.getWorldPosition(p0); t3.getWorldPosition(p1); if(hit(p1, 0.0095)) return true; p1.add(p0).multiplyScalar(0.5); return hit(p1, 0.0105); };      /* kořen palce (t2) se netestuje – leží u dlaně, která je na zbrani přitisknutá */
+      const sw = close(a => { t1.quaternion.copy(q1); rotateWorld(t1, q.setFromAxisAngle(ax, a * D)); }, pts, f.tswMax ?? 45, -40); out.tsw = sw == null ? 0 : sw;
+      t1.quaternion.copy(q1); rotateWorld(t1, q.setFromAxisAngle(ax, out.tsw * D));
+      t1.getWorldPosition(a0); t2.getWorldPosition(b0); ax.subVectors(b0, a0).normalize().cross(zW).normalize();      /* stejná osa ohybu jako ve fingerPose (tam se úhel bere záporně) */
+      const q2 = t2.quaternion.clone(), q3 = t3.quaternion.clone(); let ang = 0;
+      const c2 = close(a => { t2.quaternion.copy(q2); rotateWorld(t2, q.setFromAxisAngle(ax, a * D)); }, ()=>{ t3.getWorldPosition(p1); return hit(p1, 0.0095); }, 50, -10);
+      T[3] = c2 == null ? T[3] : -c2; t2.quaternion.copy(q2); rotateWorld(t2, q.setFromAxisAngle(ax, -T[3] * D));
+      const tipT = ()=>{ t2.getWorldPosition(p0); t3.getWorldPosition(p1); dir.subVectors(p1, p0); const L = dir.length() * 0.8; dir.normalize().applyAxisAngle(ax, ang * D); tip.copy(p1).addScaledVector(dir, L); return hit(tip, 0.008); };
+      const c3 = close(a => { ang = a; t3.quaternion.copy(q3); rotateWorld(t3, q.setFromAxisAngle(ax, a * D)); }, tipT, 60, -10); T[4] = c3 == null ? T[4] : -c3; }
+    return out;
+  }
+  /* starší pokus (paprsky místo kuliček) – nepoužívá se: každý kloub se ohýbá po krocích, dokud osa článku nenarazí na zbraň, pak se o kousek vrátí (tloušťka prstu).
+     Kloub, který na nic nenarazí, dostane úhel z tabulky. max = nejvyšší úhly [kořen, střed, špička]. */
+  fingerFit(side, f){
+    const B = this.bones, S = this._fg[side], h = B[side + 'Hand'], D = Math.PI / 180, k = S.det, out = { spread: f.spread, Thumb: (f.Thumb || [0, 0, 0, 0, 0]).slice() };
+    for(const n in S.rest) if(B[n]) B[n].quaternion.copy(S.rest[n]);
+    h.updateWorldMatrix(false, true); h.getWorldQuaternion(_fq);
+    const xW = S.x.clone().applyQuaternion(_fq), zW = S.z.clone().applyQuaternion(_fq), p0 = new THREE.Vector3(), p1 = new THREE.Vector3(), dir = new THREE.Vector3(), q = new THREE.Quaternion();
+    const seg = (b, nx, prev)=>{ b.getWorldPosition(p0); if(nx) nx.getWorldPosition(p1); else { prev.getWorldPosition(p1); p1.subVectors(p0, p1).multiplyScalar(0.8).add(p0); }      /* poslední článek bez koncové kosti: 0,8 délky předchozího */
+      /* zkouší se jen vzdálenější část článku (kloub na začátku už na povrchu leží od předchozího článku) a čára posunutá o poloměr prstu na stranu dlaně */
+      const len = dir.subVectors(p1, p0).length(); dir.multiplyScalar(1 / len); pal.copy(dir).applyAxisAngle(ax0, Math.PI / 2 * k);
+      p0.addScaledVector(dir, len * 0.35).addScaledVector(pal, FING_R); return this.fingerRay(p0, dir, len * 0.65) >= 0; };
+    const pal = new THREE.Vector3(), ax0 = new THREE.Vector3();
+    const curl = (b, nx, prev, axis, rest, pre, max, def, back)=>{ let a = 0, hit = false; ax0.copy(axis);
+      for(; a <= max; a += 3){ b.quaternion.copy(rest); if(pre) pre(b); rotateWorld(b, q.setFromAxisAngle(axis, a * D * k)); if(seg(b, nx, prev)){ hit = true; break; } }
+      a = hit ? Math.max(0, a - back) : Math.min(def, max); b.quaternion.copy(rest); if(pre) pre(b); rotateWorld(b, q.setFromAxisAngle(axis, a * D * k)); return a; };
+    ['Index', 'Middle', 'Ring', 'Pinky'].forEach((F, fi)=>{ const def = f[F] || [0, 0, 0], max = (f.max && f.max[F]) || [88, 105, 75], sp = (f.spread || [])[fi] || 0, bs = [1, 2, 3].map(j => B[side + 'Hand' + F + j]), res = [0, 0, 0];
+      if(bs.some(b => !b)){ out[F] = def; return; }
+      for(let j = 0; j < 3; j++){ const nx = j < 2 ? bs[j + 1] : (bs[2].children.find(c => c.isBone) || null);
+        res[j] = curl(bs[j], nx, j ? bs[j - 1] : h, xW, S.rest[bs[j].name], !j && sp ? b => rotateWorld(b, q.setFromAxisAngle(zW, sp * D * k)) : null, max[j], def[j], 2); }
+      out[F] = res; });
+    /* palec: natočení kořene z tabulky, dva další klouby do dotyku */
+    const t = out.Thumb, t1 = B[side + 'HandThumb1'], t2 = B[side + 'HandThumb2'], t3 = B[side + 'HandThumb3'];
+    if(t1 && t2 && t3){ const yW = S.y.clone().applyQuaternion(_fq); t1.quaternion.copy(S.rest[t1.name]);
+      rotateWorld(t1, q.setFromAxisAngle(xW, t[0] * D * k)); rotateWorld(t1, q.setFromAxisAngle(yW, t[1] * D * k)); rotateWorld(t1, q.setFromAxisAngle(zW, t[2] * D * k));
+      t1.getWorldPosition(p0); t2.getWorldPosition(p1); const ta = p1.clone().sub(p0).normalize().cross(zW).normalize(), tm = (f.max && f.max.Thumb) || [60, 70];
+      t[3] = curl(t2, t3, t1, ta, S.rest[t2.name], null, tm[0], t[3], 2); t[4] = curl(t3, t3.children.find(c => c.isBone) || null, t2, ta, S.rest[t3.name], null, tm[1], t[4], 2); }
+    return out;
+  }
+  fingerGrip(I, gm, rP, lP, onR, onL = onR, freeL = null, freeR = null){
+    if(!this._fg || this._fg.c !== this.char) this.fingerSetup(); if(this._fg.off) return;
+    const B = this.bones, F = globalThis.__fg || FGRIP, gT = I.gripTop, gB = I.gripBot;
+    for(const s of ['R', 'L']){ const side = s === 'R' ? 'Right' : 'Left', S = this._fg[side], tn = I.pistol && F['P' + s] ? 'P' + s : s === 'R' && !I.pistol && (I.straight ?? gT[1] > -0.04) && F.SR ? 'SR' : s, f0 = F[tn], ov = GRIPW[this.wid] && GRIPW[this.wid][tn], f = ov ? Object.assign({}, f0, ov) : f0      /* doladění pro tuhle zbraň z editoru uchop.html (anim/uchop.json) */, ua      /* rovná pažba (M14, M40, SKS, Mosin, M79): krk pažby začíná hned pod osou hlavně */ = B[side + 'Arm'], fo = B[side + 'ForeArm'], hd = B[side + 'Hand'];
+      (this._ftn || (this._ftn = {}))[s] = tn;
+      if(!(s === 'R' ? onR : onL)){ this.fingerPose(side, (s === 'L' ? freeL : freeR) || F.rest); continue; }
+      if(s === 'R' || I.pistol){ _fc.set(0, (gT[1] + gB[1]) / 2, (gT[2] + gB[2]) / 2); _fa.set(0, gT[1] - gB[1], gT[2] - gB[2]); } else { _fc.set(0, I.foreY ?? 0, I.foreZ); _fa.set(0, 0, -1); }
+      _fc.x += f.c[0]; _fc.y += f.c[1]; _fc.z += f.c[2]; _fc.multiplyScalar(GUN_K).applyMatrix4(gm);
+      /* cílové osy ruky v souřadnicích zbraně: x = osa rukojeti / předpažbí, z = kam míří dlaň (k ose), y dopočítané; pak doladění otočením kolem x (wrap), z (tilt), y (roll) */
+      _fx.copy(_fa).normalize(); _fz.set(f.n[0], f.n[1], f.n[2]); _fz.addScaledVector(_fx, -_fz.dot(_fx)).normalize(); _fy.crossVectors(_fz, _fx).multiplyScalar(S.det);
+      const D = Math.PI / 180; _fm.makeBasis(_fx, _fy, _fz); _fq.setFromRotationMatrix(S.det < 0 ? _fm.makeBasis(_fx, _fy, _fz.clone().negate()) : _fm);
+      const ax = [_fx.clone(), _fy.clone(), _fz.clone()];
+      for(const [i, a] of [[0, f.wrap], [2, f.tilt], [1, f.roll]]) if(a){ _fp.setFromAxisAngle(ax[i], a * D); for(const v of ax) v.applyQuaternion(_fp); }
+      for(const v of ax) v.transformDirection(gm); (this._fax || (this._fax = {}))[s] = ax;      /* osy úchopu pro editor (tažení palce) */
+      /* levá ruka má zrcadlovou soustavu (z = −x×y) – kvaternion se skládá z pravotočivé (x, y, −z) na obou stranách */
+      const zs = S.det; _fq.setFromRotationMatrix(_fm.makeBasis(ax[0], ax[1], _ft.copy(ax[2]).multiplyScalar(zs)));
+      _fp.setFromRotationMatrix(_fm.makeBasis(S.x, S.y, _ft.copy(S.z).multiplyScalar(zs))).invert(); _fq.multiply(_fp);      /* světové natočení kosti ruky */
+      /* bod dlaně (pk = kde mezi zápěstím a kořenem prostředníku, pd = hloubka pod kostí, px = posun k ukazováku) má ležet r od osy úchopu */
+      _ft.copy(S.y).multiplyScalar(S.len * f.pk).addScaledVector(S.z, f.pd).addScaledVector(S.x, f.px || 0).applyQuaternion(_fq);
+      /* vzdálenost dlaně od osy: paprskem proti povrchu zbraně (jednou na zbraň a ruku), f.r je jen záloha */
+      const fit = (globalThis.__fit ?? 0) && f.fit !== 0;      /* dotyk kuličkami (fingerTouch) je zatím vypnutý: výsledek se mezi postoji mění (jednou obejme, jindy zůstane otevřený) – zapnutí pro zkoušku: __fit = 1 */ let rr = f.r * GUN_K, slide = 0, an = 0, a2 = 0;      /* fit = prsty podle dotyku (fingerFit): na zbraních s otvory a tenkými stěnami vychází náhodně, proto vypnuto a prsty jsou z tabulky */
+      if(f.palm !== 0){ const c = this._fgr || (this._fgr = {}); if(c.gun !== this.gun){ for(const k in c) delete c[k]; c.gun = this.gun; this._fgc = {}; this._fgM = null; }
+        if(c[s] === undefined){ const h = this.fingerRay(_fgA.copy(_fc).addScaledVector(ax[2], -0.15), ax[2], 0.15); c[s] = h < 0 ? null : 0.15 - h + (f.gap ?? 0.001); }
+        if(c[s] != null) rr = c[s]; }
+      const C0 = _fgC.copy(_fc).addScaledVector(ax[2], -rr), pole = s === 'R' ? rP : lP;
+      _fc.copy(C0).sub(_ft);      /* cíl zápěstí */
+      /* levá ruka: když paže na předpažbí nedosáhne (ik2 by zápěstí zkrátilo a prsty by vjely do zbraně), sjede úchop po zbrani blíž k tělu */
+      if(s === 'L'){ ua.getWorldPosition(_fa); fo.getWorldPosition(_fgA); hd.getWorldPosition(_fgB); const reach = (_fa.distanceTo(_fgA) + _fgA.distanceTo(_fgB)) * 0.95;
+        _fgA.set(0, 0, 1).transformDirection(gm); for(let i = 0; i < 10 && _fc.distanceTo(_fa) > reach; i++){ slide++; C0.addScaledVector(_fgA, 0.012); _fc.addScaledVector(_fgA, 0.012); } }
+      ik2(ua, fo, hd, _fc, pole);
+      /* ruka se v dlani pootočí (kolem kolmice dlaně) za předloktím, jinak je zápěstí při nesení u boku zlomené; nejvýš fmax stupňů */
+      if(f.follow){ fo.getWorldPosition(_fa); _fa.subVectors(_fc, _fa); _fa.addScaledVector(ax[2], -_fa.dot(ax[2])).normalize();
+        an = Math.atan2(_ft.crossVectors(ax[1], _fa).dot(ax[2]), ax[1].dot(_fa)) * f.follow; const mx = (f.fmax ?? 30) * D; an = Math.max(-mx, Math.min(mx, an));
+        _fp.setFromAxisAngle(ax[2], an); _fq.premultiply(_fp);
+        _ft.copy(S.y).multiplyScalar(S.len * f.pk).addScaledVector(S.z, f.pd).addScaledVector(S.x, f.px || 0).applyQuaternion(_fq); _fc.copy(C0).sub(_ft); ik2(ua, fo, hd, _fc, pole); }
+      /* ruka se kolem osy úchopu pootočí za předloktím (ohyb zápěstí dlaň–hřbet): válcový úchop to snese a zápěstí se při nesení šikmo / sprintu neláme; nejvýš xmax stupňů */
+      if(f.flex ?? F.flex){ fo.getWorldPosition(_fa); _fh1.subVectors(_fc, _fa); _fh1.addScaledVector(ax[0], -_fh1.dot(ax[0])).normalize();
+        _fh2.copy(S.y).applyQuaternion(_fq); _fh2.addScaledVector(ax[0], -_fh2.dot(ax[0])).normalize();
+        a2 = Math.atan2(_ft.crossVectors(_fh2, _fh1).dot(ax[0]), _fh2.dot(_fh1)) * (f.flex ?? F.flex); const mx = (f.xmax ?? F.xmax ?? 30) * D; a2 = Math.max(-mx, Math.min(mx, a2));
+        _fp.setFromAxisAngle(ax[0], a2); _fq.premultiply(_fp); _fh1.copy(C0).addScaledVector(ax[2], rr); C0.sub(_fh1).applyQuaternion(_fp).add(_fh1);
+        _ft.copy(S.y).multiplyScalar(S.len * f.pk).addScaledVector(S.z, f.pd).addScaledVector(S.x, f.px || 0).applyQuaternion(_fq); _fc.copy(C0).sub(_ft); }
+      ik2(ua, fo, hd, _fc, pole);
+      hd.parent.getWorldQuaternion(_fp); hd.quaternion.copy(_fp.invert().multiply(_fq));
+      /* zkrut ruky proti předloktí se z větší části přenese do předloktí (kůže na zápěstí se jinak zkroutí do špičky) */
+      if(f.tw){ const r0 = hd.userData.rest0; if(r0){ _fp.copy(r0).invert().multiply(hd.quaternion); let tw = wrapPi(2 * Math.atan2(_fp.x * S.y.x + _fp.y * S.y.y + _fp.z * S.y.z, _fp.w));
+        fo.getWorldPosition(_ft); hd.getWorldPosition(_fa); _fa.sub(_ft).normalize(); rotateWorld(fo, _fp.setFromAxisAngle(_fa, tw * f.tw)); hd.parent.getWorldQuaternion(_fp); hd.quaternion.copy(_fp.invert().multiply(_fq)); } }
+      hd.updateWorldMatrix(false, true);
+      /* prsty se dovírají, dokud se nedotknou zbraně (fingerFit); výsledek se pamatuje, dokud se ruka na zbrani nepootočí nebo neposune */
+      let pose = f;
+      /* levá ruka na předpažbí: čím tenčí předpažbí proti M16 (foreR 0,031), tím víc se prsty dovřou */
+      if(!fit && s === 'L' && !I.pistol && I.foreR && f.thin !== 0){ let c = this._fgs; if(!c || c.f !== f || c.r !== I.foreR){ const k = Math.max(0.9, Math.min(1.9, Math.pow(0.031 / I.foreR, f.thin ?? 1))), o = Object.assign({}, f);
+          for(const n of ['Index', 'Middle', 'Ring', 'Pinky']) o[n] = f[n].map(v => Math.min(95, v * k)); c = this._fgs = { f, r: I.foreR, pose: o }; } pose = c.pose; }
+      /* směr palce se drží zbraně (os úchopu před pootočením ruky za předloktím), jinak vleže a při sprintu trčel nahoru */
+      const td = pose.thumbDir; this._thW = td && s === 'R' ? (this._thV || (this._thV = new THREE.Vector3())).set(0, 0, 0).addScaledVector(ax[0], td[0]).addScaledVector(ax[1], td[1]).addScaledVector(ax[2], td[2]).normalize() : null;      /* jen pravá ruka; u levé (zrcadlená soustava) to palec stáčelo dolů, bere se směr v osách ruky */
+      /* prsty podle dotyku se zbraní; pamatuje se pro každé pootočení ruky na zbrani (po ~7°) */
+      if(fit){ const C = this._fgc || (this._fgc = {}), key = tn + Math.round(an * 8) + ':' + Math.round(a2 * 8) + ':' + slide; pose = C[key] || (C[key] = this.fingerTouch(side, f, gm)); }
+      this.fingerPose(side, pose); this._thW = null;
+    }
+  }
+  showOwnHands(on){
+    if(this.def.hands && this.hands){ this.char.traverse(o => { if(!o.isSkinnedMesh || !o.geometry.index) return; o.userData.g0 ||= o.geometry; o.geometry = on ? o.userData.g0 : noHandGeo(o, o.userData.g0); }); return; }
+    for(const n of ['LeftHand', 'RightHand']) if(this.bones[n]) this.bones[n].scale.setScalar(on ? 1 : 0.02); }
+  /** 7. 12.: výměna celé postavy za jiný model se stejnou kostrou (oblečený ↔ svlečený voják z Meshy). Animace pokračují tam, kde byly. */
+  swapChar(scene){
+    if(!scene || this.dead) return;
+    const old = this.char, oldA = this.actions, ownH = this.bones.RightHand ? this.bones.RightHand.scale.x > 0.5 : true;
+    this.char = SkeletonUtils.clone(scene); this.holder.add(this.char); old.removeFromParent();
+    this.bones = {}; this.char.traverse(o => { if(o.isBone) this.bones[o.name] = o; });
+    this.rest = {}; for(const n of ['LeftUpLeg', 'LeftLeg', 'RightUpLeg', 'RightLeg']) if(this.bones[n]) this.rest[n] = this.bones[n].quaternion.clone();
+    for(const n of ['LeftHand', 'RightHand']) if(this.bones[n]) this.bones[n].userData.rest0 = this.bones[n].quaternion.clone();
+    this.mixer.stopAllAction(); this.mixer = new THREE.AnimationMixer(this.char); this.actions = {};
+    for(const [k, clip] of Object.entries(this.clips)){
+      const a = this.mixer.clipAction(clip), o = oldA[k]; a.enabled = true;
+      if(DEATHS.includes(k)){ a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+      a.setEffectiveWeight(o ? o.getEffectiveWeight() : 0); if(o && (o.isRunning() || !DEATHS.includes(k))){ a.play(); a.time = o.time; }
+      this.actions[k] = a; }
+    this.armLen = 0; this._noHead = null; this.geo0 = null; this.mat0 = null;
+    this.showOwnHands(ownH); this.mixer.update(0);
+  }
+  /* v63: plavec s pistolí – pravá paže natažená dopředu těsně nad hladinou, pistole v ní (levá ruka dál tempa z klipu) */
+  /* plynulý přechod zbraně do zvláštní polohy (jedna ruka, záda) a zpět: zbraň k cíli dojíždí, po skončení se z ní vrací do rukou (gunBl v update) */
+  /* arc = vybočení cesty (v souřadnicích postavy), aby zbraň cestou na záda a zpět obešla rameno a neprošla trupem */
+  gunEase(k, arc){
+    if(!this.geOn){ this.geOn = true; this.geP = (this.gNp || this.gun.position).clone(); this.geQ = (this.gNq || this.gun.quaternion).clone(); this.geK = 0; }
+    this.geK += (1 - this.geK) * k; this.geArc = arc || null;
+    this.geP.lerp(this.gun.position, k); this.geQ.slerp(this.gun.quaternion, k); this.gun.position.copy(this.geP); this.gun.quaternion.copy(this.geQ); this.gunBl = 1;
+    if(arc) this.gun.position.addScaledVector(arc, Math.sin(Math.PI * this.geK));
+  }
+  swimPistol(st, right, up, pose){
+    const B = this.bones, I = this.hw ? (st.info !== this.hwSrc ? (this.hwSrc = st.info, this.hwI = { ...st.info, ...this.hw }) : this.hwI) : st.info;
+    if(!I?.wristR || !B.RightArm) return;
+    const H = this.def.h || 1, S = this.root.worldToLocal(B.RightArm.getWorldPosition(new THREE.Vector3()));
+    this.kick = (this.kick || 0) * Math.pow(0.002, 1/60);
+    const gq = pose ? _q.setFromEuler(_eu.set(pose.e[0], pose.e[1], pose.e[2], 'YXZ')) : _q.setFromEuler(_eu.set(-0.06 + this.kick * 0.12, 0.08, -0.3, 'YXZ'));
+    const id = this.weights.swimidle || 0;      // šlapání vody: tělo stojí, ruka s pistolí níž a víc vpravo (jinak byla u obličeje)
+    const wT = S.clone().add(pose ? _t1.set(pose.w[0], pose.w[1], pose.w[2]).multiplyScalar(H) : _t1.set(-0.06 + 0.08 * id, 0.04 - 0.2 * id, -0.40 + 0.04 * id).multiplyScalar(H));      // zápěstí: před ramenem, u hladiny (postava hledí do −z)
+    if(pose && B.neck){
+      /* přeskok: zbraň drží polohu vůči hrudníku (dřív vůči zemi – tělo se pod ní naklánělo a paže kolem ní „kroužila") */
+      B.Hips.getWorldPosition(_t1); B.neck.getWorldPosition(_t2); const u = _vy.subVectors(_t2, _t1).normalize();
+      B.LeftArm.getWorldPosition(_t1); B.RightArm.getWorldPosition(_t2); const l = _vr.subVectors(_t1, _t2).normalize(), f = _vf.crossVectors(l, u).normalize(); l.crossVectors(u, f);
+      wT.copy(_t2).addScaledVector(l, -pose.w[0] * H).addScaledVector(u, pose.w[1] * H).addScaledVector(f, -pose.w[2] * H); this.root.worldToLocal(wT);
+      _m.makeBasis(_vt.copy(l).negate(), u, _vk.copy(f).negate()); _vq1.setFromRotationMatrix(_m); this.root.getWorldQuaternion(_vq2).invert(); _vq2.multiply(_vq1);      /* natočení hrudníku vůči postavě */
+      gq.premultiply(_vq3.identity().slerp(_vq2, pose.follow ?? 0.85)); }
+    this.gun.quaternion.copy(gq); this.gun.position.copy(wT).sub(_t2.set(...I.wristR).multiplyScalar(GUN_K).applyQuaternion(gq));
+    if(pose) this.gunEase(pose.k ?? 0.2);
+    this.gun.updateMatrixWorld(true);
+    const gm = this.gun.matrixWorld, rT = new THREE.Vector3(...I.wristR).addScaledVector(_s.set(...I.armDirR), 0.015).multiplyScalar(GUN_K).applyMatrix4(gm);
+    ik2(B.RightArm, B.RightForeArm, B.RightHand, rT, _t3.copy(right).multiplyScalar(0.6).addScaledVector(up, -1));
+    if(this.handR){ this.handR.position.set(0, 0, 0); this.handR.quaternion.identity();
+      const c = this.handR.children[0], bd = c?.userData.bend; if(bd){ c.updateWorldMatrix(true, false); B.RightForeArm.getWorldPosition(_t1);
+        _t2.subVectors(_t1, rT).transformDirection(_m.copy(c.matrixWorld).invert()); _q.setFromUnitVectors(_t3.set(-1, 0, 0), _t2);
+        const an = 2 * Math.acos(Math.min(1, Math.abs(_q.w))); if(an > 1.35) _q.slerp(_wq.identity(), 1 - 1.35 / an); bd.q.value.set(_q.x, _q.y, _q.z, _q.w); } }
+  }
+  /* v63: póza průlezu oknem podle klíčových póz (VA). Čas: st.vaultK (editor animací), jinak vlastní časovač od začátku průlezu.
+     st.vaultFrame = { o:[x,y,z] střed okna u podlahy, f:[fx,fz] směr lezení } – bez něj (plot, zábradlí) se okno odhadne před místem, kde průlez začal. */
+  /** v63 zkouška: obléknout / sundat kus výstroje (gear.js). Kus se načte a přiváže ke kostře při prvním oblečení. */
+  setGear(id, on){
+    const g = this.gear[id] || (this.gear[id] = id === 'vystroj' ? { on:true, mesh:null, p:null, done:true } : { on:false, mesh:null, p:null });
+    if(id === 'vystroj' && this.def.bare && g.on === !!on) return;      /* už je (nebo se právě mění) – nevolat znovu */
+    g.on = !!on;
+    /* 7. 12.: celá výstroj = výměna modelu (def.bare = svlečený voják se stejnou kostrou) */
+    if(id === 'vystroj' && this.def.bare){ g.done = false; const want = g.on;
+      (want ? Promise.resolve(this.scene0) : loadModel({ ...this.def, file:this.def.bare })).then(sc => { if(g.on === want){ this.swapChar(sc); g.done = true; } });
+      return; }
+    /* výstroj, která je přímo v souboru postavy (gear_<id>) */
+    if(!g.mesh){ this.char.traverse(o => { if(o.userData.gear === id && o.isSkinnedMesh) g.mesh = o; }); if(g.mesh) g.done = true; }
+    if(g.mesh && g.done && !g.p){ g.mesh.visible = g.on; return; }
+    /* starý (slitý) voják: kus se nesundává jako samostatný model, ale z těla zmizí jeho trojúhelníky a pod ním se ukáže doplněk (hlava pod helmou) */
+    /* v63 zkouška: 'hlava' = nová hlava z Meshy (gear.js hlava_us / hlava_vc na kosti Head), z těla zmizí stará hlava i s helmou / kloboukem */
+    if(id === 'hlava'){ let body = null; this.char.traverse(o => { if(o.isSkinnedMesh && !o.userData.gear && !body) body = o; }); if(!body) return;
+      if(!this.mat0){ this.mat0 = body.material; this.geoA = this.geo0 || body.geometry; }
+      this.newHead = !!on; this.applyBody(body);
+      const hid = this.us ? 'hlava_us' : 'hlava_vc';
+      if(g.mesh){ g.mesh.visible = g.on; return; }
+      if(on && !g.p) g.p = wearGear(this.char, hid, this.def.file, m => { m.color.setScalar(this.def.b ?? 1.45); addFill(m); if(this.def.fill != null) m.emissive.setScalar(this.def.fill); })
+        .then(m => { g.mesh = m; g.done = true; if(m) m.visible = g.on; });
+      return; }
+    /* v63 zkouška: 'vybava' = celá výstroj na těle (šle, opasek, sumky, ručník…) stažená a přemalovaná (strip.js) */
+    if(id === 'vybava'){ g.done = true; let body = null; this.char.traverse(o => { if(o.isSkinnedMesh && !o.userData.gear && !body) body = o; }); if(!body) return;
+      if(!this.mat0){ this.mat0 = body.material; this.geoA = this.geo0 || body.geometry; }
+      const S = on ? null : stripFor({ geometry:this.geoA, material:this.mat0, skeleton:body.skeleton }, this.def.file); if(!on && !S) return;
+      if(on){ body.material = this.mat0; this.geo0 = this.geoA; }
+      else { if(!this.matS){ this.matS = this.mat0.clone(); for(const key in S.maps) this.matS[key] = S.maps[key]; fillMats.add(this.matS); } body.material = this.matS; this.geo0 = S.geometry; }
+      this.stripped = !on; this.applyBody(body); return; }
+    const cut = this.def.cut?.[id];
+    if(cut){ g.done = true; let body = null; this.char.traverse(o => { if(o.isSkinnedMesh && !o.userData.gear && !body) body = o; }); if(!body) return;
+      if(!this.geo0) this.geo0 = body.geometry; body.geometry = on ? this.geo0 : bodyWithout({ geometry:this.geo0, material:body.material, skeleton:body.skeleton }, this.def.file + (this.stripped ? '+s' : ''), id, cut);
+      if(!on && !g.fill && cut.fill){ const b0 = body.geometry; body.geometry = this.geo0; g.fill = cutFill(body, this.def.file, cut); body.geometry = b0; if(g.fill) fillMats.add(g.fill.material); }
+      if(g.fill) g.fill.visible = !on; return; }
+    if(g.mesh){ g.mesh.visible = g.on; return; }
+    if(on && !g.p) g.p = wearGear(this.char, id, this.def.file, m => { m.color.setScalar(GEAR[id]?.b ?? this.def.b ?? 1.45); addFill(m); if(this.def.fill != null) m.emissive.setScalar(this.def.fill); })
+      .then(m => { g.mesh = m; g.done = true; if(m) m.visible = g.on; });
+  }
+  /** v63 zkouška: geometrie těla podle sundaných kusů – základ (svlečený / původní), pak bez staré hlavy (nová hlava) nebo bez helmy. */
+  applyBody(body){
+    const base = this.geo0 || body.geometry, h = this.gear.helma;
+    if(this.newHead){ const c = this._noHead || (this._noHead = new Map()); let g = c.get(base);
+      if(!g){ const si = base.attributes.skinIndex, sw = base.attributes.skinWeight, hb = new Set(); body.skeleton.bones.forEach((b, i) => { if(/^head/i.test(b.name)) hb.add(i); });
+        const hw = i => { let w = 0; for(let q = 0; q < 4; q++) if(hb.has(si.getComponent(i, q))) w += sw.getComponent(i, q); return w; }, I = base.index, keep = [];
+        for(let t = 0; t < I.count; t += 3){ const a = I.getX(t), b = I.getX(t+1), cc = I.getX(t+2); if(hw(a) > 0.5 && hw(b) > 0.5 && hw(cc) > 0.5) continue; keep.push(a, b, cc); }
+        g = new THREE.BufferGeometry(); for(const k in base.attributes) g.setAttribute(k, base.attributes[k]); g.setIndex(keep); g.boundingSphere = base.boundingSphere; c.set(base, g); }
+      body.geometry = g; return; }
+    body.geometry = h && !h.on && this.def.cut?.helma ? bodyWithout({ geometry:base, material:this.mat0 || body.material, skeleton:body.skeleton }, this.def.file + (this.stripped ? '+s' : ''), 'helma', this.def.cut.helma) : base;
+  }
+  vaultPose(st){
+    const B = this.bones, a = VA; if(!B.Hips || !B.LeftUpLeg || !B.LeftArm) return;
+    const k = st.vaultK ?? Math.min(1, this.vT / (a.T || 1.5)), P = vaultSample(a, k);
+    if(!st.vaultFrame && !this.vF){ const p = this.root.getWorldPosition(new THREE.Vector3()), f0 = new THREE.Vector3(0, 0, -1).applyQuaternion(this.root.getWorldQuaternion(new THREE.Quaternion())); f0.y = 0; f0.normalize();
+      const d = -(a.from ?? -0.8); this.vF = { o:[p.x + f0.x*d, p.y, p.z + f0.z*d], f:[f0.x, f0.z] }; }
+    const F = st.vaultFrame || this.vF, fl = Math.hypot(F.f[0], F.f[1]) || 1;
+    const f = _vf.set(F.f[0]/fl, 0, F.f[1]/fl), r = _vr.set(-f.z, 0, f.x), o = _vo.set(F.o[0], F.o[1], F.o[2]), Y = _vy.set(0, 1, 0);
+    const W = (v, out)=>out.copy(o).addScaledVector(r, v[0]).addScaledVector(Y, v[1]).addScaledVector(f, v[2]);
+    // tělo čelem ke směru lezení (nezávisle na tom, kam se hráč při lezení dívá) a předklon
+    const rqi = this.root.getWorldQuaternion(_vq1).invert();
+    _vq2.setFromAxisAngle(Y, Math.atan2(-f.x, -f.z)).multiply(_vq3.setFromEuler(_eu.set(P.pitch || 0, Math.PI, 0, 'YXZ')));
+    this.holder.quaternion.copy(rqi).multiply(_vq2); this.holder.position.set(0, 0, 0); this.holder.updateMatrixWorld(true);
+    // boky na místo z pózy
+    B.Hips.getWorldPosition(_vp); W(P.hip, _vt).sub(_vp).applyQuaternion(rqi); this.holder.position.add(_vt); this.holder.updateMatrixWorld(true);
+    // záda a hlava
+    for(const n of ['Spine', 'Spine01', 'Spine02']) if(B[n]) rotateWorld(B[n], _q.setFromAxisAngle(r, -(P.bend || 0)/3));
+    for(const [n, w] of [['neck', 0.4], ['Head', 0.6]]) if(B[n]) rotateWorld(B[n], _q.setFromAxisAngle(r, (P.head || 0)*w));
+    this.char.updateMatrixWorld(true);
+    // nohy: kotníky na místo, kolena dopředu
+    _vk.copy(f).addScaledVector(Y, 0.1);
+    if(B.LeftFoot) ik2(B.LeftUpLeg, B.LeftLeg, B.LeftFoot, W(P.fL, _vt), _vk);
+    if(B.RightFoot && B.RightUpLeg) ik2(B.RightUpLeg, B.RightLeg, B.RightFoot, W(P.fR, _vt), _vk);
+    // ruce: zápěstí na místo, lokty do stran a dolů
+    for(const [s, u, fo, h, t] of [[-1, B.LeftArm, B.LeftForeArm, B.LeftHand, P.hL], [1, B.RightArm, B.RightForeArm, B.RightHand, P.hR]]){
+      if(!u || !fo || !h) continue; _vk.copy(r).multiplyScalar(0.6*s).addScaledVector(f, -0.35).addScaledVector(Y, -1);
+      ik2(u, fo, h, W(t, _vt), _vk); }
+    this.char.updateMatrixWorld(true);
+  }
+  shot(){ this.kick = 1; this.firedT = 0; }
+  reload(dur){ if(!this.dead){ this.relDur = Math.max(1, dur); this.relT = this.relDur; } }     // přebíjení viditelné pro ostatní
+  throwNade(){ if(!this.dead){ this.throwT = THROW_T; this.relT = 0; } }                        // hod granátem pravou rukou                  // výstřel: zpětný ráz + zbraň do ramene
+  hit(){ this.flinch = 1; this.flinchSide = Math.random() < 0.5 ? -1 : 1; }
+  setDead(d){
+    if(d === this.dead) return; this.dead = d;
+    if(d){
+      this.death = this.actions[DEATHS[Math.floor(Math.random() * DEATHS.length)]];
+      this.death.reset(); this.death.time = 0.1; this.death.setEffectiveWeight(0); this.death.play(); this.deathW = 0;
+      this.showOwnHands(true); if(this.hands) this.hands.visible = false; this.relT = 0; this.throwT = 0; this.healW = 0; this.healT = 0; if(this.band) this.band.visible = false;
+      this.dropV = 0; this.dropYaw = this.gun.rotation.y;                     // zbraň vypadne z rukou na zem
+    } else {
+      if(this.death) this.death.stop(); this.death = null;
+      if(this.hands) this.hands.visible = true;
+      this.gun.visible = true; this.showOwnHands(!this.hands); this.aim = 1; this.plantH = null; this.shLocal = null; this.armLen = 0;
+    }
+  }
+  updateDead(dt){
+    this.deathW = Math.min(1, this.deathW + dt / 0.16);                       // plynulý přechod do pádu
+    for(const n in this.weights) this.actions[n].setEffectiveWeight(this.weights[n] * (1 - this.deathW));
+    this.death.setEffectiveWeight(this.deathW);
+    this.mixer.update(dt);
+    // v53: pád na záda končí v mocapu s pažemi rozpaženými do stran (vypadalo to jako nenaanimovaná postava v „T“) – paže se přitáhnou k tělu a ohnou v lokti, každá jinak
+    if(this.death === this.actions.fallback && this.bones.LeftArm && this.bones.Hips){
+      const B = this.bones, k = this.deathW * sm01(0.25, 0.8, this.death.time / Math.max(0.3, this.death.getClip().duration));
+      if(k > 0.01){
+        this.char.updateMatrixWorld(true); const hips = B.Hips.getWorldPosition(new THREE.Vector3()), head = (B.Head || B.neck || B.Hips).getWorldPosition(new THREE.Vector3());
+        for(const [arm, fore, hand, amt, bend, toHead] of [[B.LeftArm, B.LeftForeArm, B.LeftHand, 0.62, 0.55, 0], [B.RightArm, B.RightForeArm, B.RightHand, 0.34, 0.5, 0.6]]){
+          if(!arm || !fore || !hand) continue;
+          arm.getWorldPosition(_t2); fore.getWorldPosition(_t3); _t4.subVectors(_t3, _t2).normalize(); _t5.subVectors(hips, _t2).normalize();
+          rotateWorld(arm, _q.setFromUnitVectors(_t4, _t1.copy(_t4).lerp(_t5, amt*k).normalize())); arm.updateWorldMatrix(false, true);
+          fore.getWorldPosition(_t3); hand.getWorldPosition(_t2); _t4.subVectors(_t2, _t3).normalize(); _t5.copy(hips).lerp(head, toHead).sub(_t3).normalize();
+          rotateWorld(fore, _q.setFromUnitVectors(_t4, _t1.copy(_t4).lerp(_t5, bend*k).normalize())); fore.updateWorldMatrix(false, true);
+        }
+      }
+    }
+    const g = this.gun;
+    if(g.position.y > 0.07){
+      this.dropV += 9.8 * dt; g.position.y = Math.max(0.07, g.position.y - this.dropV * dt);
+      g.quaternion.slerp(_q.setFromEuler(new THREE.Euler(0, this.dropYaw + 0.4, Math.PI / 2, 'YXZ')), Math.min(1, dt * 7));
+    }
+    this.last = null;
+  }
+  update(dt, st){
+    // st: { moving, crouch, sprint, pitch, alive, swim, info, firing?, vel? }
+    this.setDead(!st.alive);
+    if(this.dead){ this._mb = null; this.updateDead(dt); return; }
+    const lerpK = r => Math.min(1, dt * r);
+    /* MV = pohyb zbraně vedený hrudníkem (7. 12. 2026): zbraň se při nesení drží hrudního koše z klipu (poloha i natočení), má setrvačnost podle hmotnosti,
+       klipy chůze / běhu se při prolnutí srovnají fází kroku. rig.mv = 0 nebo __mv = 0 = starý výpočet (srovnání na test-pohyb.html). */
+    const MV = this.mv ?? globalThis.__mv ?? 1;
+    // ---- skutečný směr a rychlost pohybu z posunu postavy
+    const rootQ = this.root.getWorldQuaternion(new THREE.Quaternion());
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(rootQ), up = new THREE.Vector3(0, 1, 0), fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(rootQ);
+    const pos = this.root.getWorldPosition(new THREE.Vector3());
+    if(st.vel) this.vel.copy(st.vel);
+    else if(this.last && dt > 0){ _s.subVectors(pos, this.last).divideScalar(dt); _s.y = 0; if(_s.length() < 30) this.vel.lerp(_s, lerpK(10)); }
+    this.last = pos;
+    const speed = this.vel.length(), moving = st.moving && speed > 0.35;
+    const rel = moving ? Math.atan2(this.vel.dot(right), this.vel.dot(fwd)) : 0;     // 0 vpřed, + doprava, ±π vzad
+    const backward = moving && Math.abs(rel) > 1.9;
+    // ---- výběr a prolínání klipů nohou
+    const T = {}; let legYaw = 0;
+    const ts = (name, sp, lo = 0.6, hi = 1.8) => { this.actions[name].timeScale = THREE.MathUtils.clamp(sp / NAT[name], lo, hi); };
+    if(st.crouch){
+      if(!moving){ T.crouchwalk = 1; this.actions.crouchwalk.timeScale = 0; }
+      else {
+        const c = Math.cos(rel), sn = Math.sin(rel);
+        T.crouchwalk = Math.max(0, c); T.crouchback = Math.max(0, -c); T.crouchright = Math.max(0, sn); T.crouchleft = Math.max(0, -sn);
+        const sum = T.crouchwalk + T.crouchback + T.crouchright + T.crouchleft;
+        for(const k in T){ T[k] /= sum; ts(k, speed, 0.7, 1.9); }
+      }
+    } else if(!moving){ T.idle = 1; }
+    else if(backward){
+      legYaw = wrapPi(rel - Math.PI);
+      if(speed < 2.4){ T.backwalk = 1; ts('backwalk', speed, 0.7, 2.2); }
+      else { T.jog = 1; this.actions.jog.timeScale = -THREE.MathUtils.clamp(speed / NAT.jog, 0.6, 1.3); }     // rychlé couvání: klus pozpátku
+    } else {
+      legYaw = THREE.MathUtils.clamp(rel, -1.25, 1.25);                              // úkrok: spodní tělo do směru pohybu
+      if(st.sprint && Math.abs(rel) < 0.6){ T.riflerun = 1; ts('riflerun', speed, 0.8, 1.3); }
+      else if(speed < 1.75 + (MV ? (this.gait >= 1 ? -0.22 : 0.22) : 0)){ this.gait = 0; T.walk = 1; ts('walk', speed, 0.7, 1.4); }      /* MV: pásmo kolem hranice, ať se klipy u ní nepřepínají tam a zpět */
+      else if(speed < 3.0 + (MV ? (this.gait >= 2 ? -0.22 : 0.22) : 0)){ this.gait = 1; T.gunrun = 1; ts('gunrun', speed, 0.85, 1.55); }      // pomalý běh v podřepu se zbraní (při míření, s kulometem)
+      else { this.gait = 2; T.jog = 1; this.actions.jog.timeScale = THREE.MathUtils.clamp(speed / (this.us ? NAT_US_JOG : NAT.jog), 0.8, 1.3); }      // US: běh B (plný krok, přirozené tempo), VC: kratší klus                                // klus s krátkým krokem (dřív atletický běh s koleny vysoko)
+    }
+    // lezení po žebříku: jen klip lezení (rychlost podle svislého pohybu), zbraň je na zádech (schovaná)
+    const climbing = !!st.ladder && !!this.actions.climb;
+    if(climbing){
+      for(const k in T) delete T[k]; T.climb = 1;
+      const vy = this.lastY !== undefined && dt > 0 ? (pos.y - this.lastY)/dt : 0; this.climbV = (this.climbV || 0) + (vy - (this.climbV || 0)) * lerpK(8);
+      this.actions.climb.timeScale = THREE.MathUtils.clamp(this.climbV / 1.1, -1.8, 1.8);
+    }
+    this.lastY = pos.y;
+    // leh: nehybná póza vleže se zbraní, při pohybu plazení; ruce postavy místo rukou „přilepených" ke zbrani
+    const prone = !!st.prone && !climbing && !!this.actions.prone;
+    if(prone){
+      for(const k in T) delete T[k];
+      T.prone = 1; this.actions.prone.timeScale = 0; this.actions.prone.time = 0;      // plazení se dělá pohybem kostí níž (klip po břiše v knihovně není)
+    }
+    // plavání: tempa u hladiny, při zastavení šlapání vody; zbraň na zádech (schovaná)
+    const swimming = !!st.swim && !climbing && !!this.actions.swim;
+    if(swimming){
+      for(const k in T) delete T[k];
+      if(moving){ T.swim = 1; this.actions.swim.timeScale = THREE.MathUtils.clamp(speed / 1.2, 0.8, 1.6); } else T.swimidle = 1;
+    }
+    // ošetřování sebe (obvaz / lékárnička): zbraň na chvíli zmizí (visí na popruhu), levé předloktí před tělo a pravá ruka kolem něj motá obvaz
+    const healWant = !!st.heal && !climbing && !prone && !swimming && !st.unarmed;
+    this.healW = (this.healW || 0) + ((healWant ? 1 : 0) - (this.healW || 0)) * lerpK(healWant ? 9 : 7);
+    const healing = this.healW > 0.04; if(healWant) this.healT = (this.healT || 0) + dt; else if(!healing) this.healT = 0;
+    if(this.band && !(healing && !climbing && !prone && !swimming)) this.band.visible = false;
+    // v62 prolézání oknem / přelézání plotu / vylézání na překážku (hlášení: „jen projede vestoje se zbraní"): klip lezení, zbraň schovaná,
+    // tělo se zvedne a předkloní, takže oknem proleze hlavou napřed (pohyb holderu níž)
+    const vaulting = !!st.vault && !climbing && !prone && !swimming && !!this.actions.climb;
+    /* v63: průlez oknem / přes plot podle klíčových póz (anim/vault.json) – boky, ruce a nohy drží IK, klip je jen klidový postoj */
+    /* v63: plot a zábradlí (bez okna) = nasnímaný přeskok s puškou v rukou; zbraň zůstává, klip jede od začátku */
+    /* okno (st.vaultFrame) = nasnímaný proskok nohama napřed, obě ruce na parapetu, zbraň na zádech */
+    const vName = vaulting && st.vault === 1 ? (this.vcOn ? this.vcName : st.vaultFrame ? 'vaultwin' : ((st.vaultBar ? st.vaultBar.top - pos.y : 1.1) >= VS_HIGH ? 'vaulthigh' : 'vaultside')) : null, vClip = !!vName && !!this.actions[vName], V = vClip ? VS[vName] : null;
+    if(vClip){ if(!this.vcOn){ this.vcOn = true; this.vcName = vName; this.vcT = 0; this.vPin = null; this.vPinLeft = null; this.vPinRight = null; this.geOn = false; this.vcF = st.vaultFrame || null; this.actions[vName].time = V.t0; this.actions[vName].timeScale = 1; } this.vcT += dt; } else this.vcOn = false;
+    const vPose = vaulting && st.vault === 1 && !vClip && !!VA?.keys?.length;
+    if(vPose){ if(!this.vOn){ this.vOn = true; this.vT = 0; this.vF = st.vaultFrame || null; } this.vT += dt; }
+    else if(this.vOn){ this.vOn = false; this.holder.position.set(0, 0, 0); this.holder.rotation.set(0, Math.PI, 0); }
+    if(vClip){ for(const k in T) delete T[k]; T[vName] = 1; }
+    else if(vPose){ for(const k in T) delete T[k]; T.idle = 1; }
+    else if(vaulting){ for(const k in T) delete T[k]; T.climb = 1; this.actions.climb.timeScale = 1.6; }
+    this.vaultK = (this.vaultK || 0) + ((vaulting ? 1 : 0) - (this.vaultK || 0)) * lerpK(vaulting ? 10 : 7);
+    /* v63 (hlášení 222948): plavec drží pistoli v pravé ruce (jako z vlastního pohledu), levou dělá tempa – dřív ostatní neviděli zbraň, ale on střílel */
+    const swimPist = swimming && !!st.info?.pistol && !!this.handR && st.alive !== false;
+    const vBack = vClip && !!V.win, vHide = vaulting && !vClip, vOne = vClip && !vBack && !!this.handR && !!st.info?.wristR, oneH = swimPist || vOne;      /* oneH = zbraň jen v pravé ruce, levá ruka je ruka postavy; vBack = zbraň na zádech (pistole schovaná) */
+    /* návrat pušky ze zad: dokud je puška za ramenem, paže po ní nesahají dozadu (jdou podle klipu), chytí ji až vedle těla */
+    const vRet = this.vRet = !vClip && !!this.geBack && this.gunBl > 0.3; if(vBack) this.geBack = true; else if(!(this.gunBl > 0.01)) this.geBack = false;
+    const ownH = climbing || prone || swimming || !!st.unarmed || healing || vHide || vOne || vBack || vRet, gunOn = (!climbing && !swimming && !st.unarmed && !healing && !vHide && !(vBack && st.info?.pistol)) || swimPist;      // unarmed = civilista v misi
+    if(this.ownH !== ownH || this.gun.visible !== gunOn || this.swimPist !== oneH){ this.ownH = ownH; this.gun.visible = gunOn; this.showOwnHands(ownH || !this.hands); if(this.hands) this.hands.visible = !ownH || oneH;
+      if(this.handL) this.handL.visible = !oneH; if(this.handR) this.handR.visible = true; if(oneH && this.bones.RightHand) this.bones.RightHand.scale.setScalar(0.02); this.swimPist = oneH; this.pOneOn = null; }
+    /* MV: klip, který se právě začíná přimíchávat, naskočí ve stejné fázi kroku jako ten, co hraje (levé stehno nejvíc vpředu = ph0) – při změně rychlosti se nohy „nepřekříží" */
+    if(MV && !globalThis.__noAlign){ let dn = null, dw = 0.2; for(const n of LOCO) if((this.weights[n] || 0) > dw){ dw = this.weights[n]; dn = n; }
+      if(dn && this.actions[dn].timeScale > 0) for(const n of LOCO){ const cn = this.clips[n], cd = this.clips[dn]; if(n === dn || !T[n] || (this.weights[n] || 0) > 0.03 || cn?.userData?.ph0 == null || cd.userData?.ph0 == null) continue;
+        const ph = (((this.actions[dn].time - cd.userData.ph0) / cd.duration) % 1 + 1) % 1; this.actions[n].time = (cn.userData.ph0 + ph * cn.duration) % cn.duration; } }
+    /* MV: prolnutí stoj / chůze / běh má měkký náběh i dojezd (dvoustupňové) – dřív váha klipu vyrazila naplno v prvním snímku a ramena při změně rychlosti poskočila */
+    const soft = MV && !globalThis.__noSoft && !climbing && !vaulting && !prone && !swimming && !st.crouch, wT = this.wT || (this.wT = {});
+    for(const n in this.weights){
+      if(soft && (n === 'idle' || LOCO.includes(n))){ wT[n] = (wT[n] ?? this.weights[n]) + ((T[n] || 0) - (wT[n] ?? this.weights[n])) * lerpK(11); this.weights[n] += (wT[n] - this.weights[n]) * lerpK(11); this.actions[n].setEffectiveWeight(this.weights[n]); continue; }
+      wT[n] = this.weights[n];
+      this.weights[n] += ((T[n] || 0) - this.weights[n]) * lerpK(climbing || vaulting || n === 'climb' ? 14 : prone || n === 'prone' ? 5 : 8);
+      this.actions[n].setEffectiveWeight(this.weights[n]);
+    }
+    this.legYaw += wrapPi(legYaw - this.legYaw) * lerpK(7);
+    /* 7. 12.: three.js kost znovu nezapíše, když klip vrátí stejnou hodnotu jako minule (stojící póza, začátek smyčky, zastavený klip dřepu / lehu). Naše dopočty z minulého snímku
+       (náklon a zkrut trupu, boky, paže, hlava) by na ní zůstaly a přičetly se podruhé – trup na jeden snímek škubl. Před mixerem se proto kostem vrátí póza, jakou z něj minule dostaly. */
+    if(MV && this._mb && this._mbC === this.char) for(let i = 0; i < this._mb.length; i++) this._mb[i].quaternion.copy(this._mq[i]);
+    this.mixer.update(dt);
+    if(MV){ if(!this._mb || this._mbC !== this.char){ this._mbC = this.char; this._mb = Object.values(this.bones); this._mq = this._mb.map(b => b.quaternion.clone()); } else for(let i = 0; i < this._mb.length; i++) this._mq[i].copy(this._mb[i].quaternion); }
+    // klus: omezení zákopu (pata nesmí létat až k hýždím) a o něco kratší krok – voják s výstrojí, ne atlet
+    { const wj = this.us ? 0 : this.weights.jog || 0;      // US běží plným krokem (vybraný běh B), omezení kroku jen u VC
+      if(wj > 0.02) for(const [n, maxA, k] of LEG_LIMITS){
+        const b = this.bones[n], r0 = this.rest[n]; if(!b || !r0) continue;
+        const ang = 2 * Math.acos(Math.min(1, Math.abs(r0.dot(b.quaternion))));
+        let f = k; if(ang * k > maxA) f = maxA / ang;
+        f = 1 + (f - 1) * wj;
+        if(f < 0.999) b.quaternion.copy(_q.copy(r0).slerp(b.quaternion, f));
+      } }
+    // hladina je 1,25 m nad polohou plavce: při plavání vleže záda těsně pod hladinou, při šlapání vody hlava nad ní (dřív −0,22 = obličej pod vodou, venku jen temeno přilby)
+    this.holder.position.y = swimming ? 0.74*(this.weights.swim || 0) - 0.03*(this.weights.swimidle || 0) : st.swim ? -0.75 : 0;
+    { const vk = this.vaultK || 0, up = st.vault === 2 ? 0.35 : 1;      // vault 2 = vylézání nahoru (tělo se předklání méně, výšku dělá sám pohyb)
+      if(vClip){ this.vaultK = 0; /* po doskoku se tělo nesmí předklonit jako při starém lezení */ this.holder.rotation.set(0, Math.PI, 0); this.holder.position.y += (V.win ? THREE.MathUtils.clamp((this.vcF?.s ?? 0.85) - V.base, -0.12, 0.3) + V.lift : st.vaultBar ? THREE.MathUtils.clamp(st.vaultBar.top - pos.y - V.base, 0, 0.55) : V.lift) * sm01(0, 0.25, this.vcT) * (1 - sm01(V.T - 0.4, V.T, this.vcT)); }
+      else if(!vPose && (vk > 0.01 || this.holder.rotation.x)){ this.holder.rotation.set(vk > 0.01 ? 0.95*vk*up : 0, Math.PI, 0, 'YXZ'); this.holder.position.y += 0.42*vk*(st.vault === 2 ? 0 : 1); } }
+    this.char.updateMatrixWorld(true);
+    if(vPose){ this.vaultPose(st); return; }
+    if(vClip){
+      /* přeskok s oporou: levá ruka zůstane ležet na plotě tam, kam dopadla (jinak by po něm klouzala – postavu posouvá hra, ne klip), zbraň drží jen pravá ruka stranou od těla */
+      const B2 = this.bones, tc = V.t0 + this.vcT, VS_PIN = V.pin;
+      if(V.win){
+        /* okno: obě ruce drží na parapetu (místo se určí při dopadu rukou), zbraň visí šikmo přes záda */
+        /* dlaně leží na parapetu po stranách těla (pevné místo v otvoru okna); ruka se pustí, až na parapet nedosáhne */
+        const vf = this.vcF, WH = VS_WHAND;
+        if(vf && tc >= VS_PIN[0] - 0.16 && tc < VS_PIN[2]) for(const sd of ['Left', 'Right']){ const hb = B2[sd + 'Hand'], ua = B2[sd + 'Arm'], fa = B2[sd + 'ForeArm']; if(!hb || !ua || !fa) continue; const key = 'vPin' + sd, kw = key + 'W';
+          if(!this[key]){ const tx = -vf.f[1], tz = vf.f[0], sg = (right.x * tx + right.z * tz >= 0 ? 1 : -1) * (sd === 'Left' ? -1 : 1);
+            this[key] = new THREE.Vector3(vf.o[0] + tx * sg * WH.side + vf.f[0] * WH.in, vf.o[1] + (vf.s ?? 0.85) + WH.up, vf.o[2] + tz * sg * WH.side + vf.f[1] * WH.in); this[kw] = 0; }
+          ua.getWorldPosition(_t1); fa.getWorldPosition(_t2); hb.getWorldPosition(_t5); const L = _t1.distanceTo(_t2) + _t2.distanceTo(_t5), d = _t1.distanceTo(this[key]);
+          const past = (_t1.x - this[key].x) * vf.f[0] + (_t1.z - this[key].z) * vf.f[1];      /* o kolik je rameno už za oknem: pak se ruka odrazí a pustí (jinak by se zápěstí lámalo dozadu) */
+          const want = sm01(VS_PIN[0] - 0.16, VS_PIN[0], tc) * (1 - sm01(VS_PIN[1], VS_PIN[2], tc)) * (1 - sm01(L * 1.02, L * 1.3, d)) * (1 - sm01(WH.past, WH.past + 0.24, past)); this[kw] += (want - this[kw]) * lerpK(20);
+          _t5.lerpVectors(_t5, this[key], this[kw]); ik2(ua, fa, hb, _t5, _t4.copy(right).multiplyScalar(sd === 'Left' ? -0.7 : 0.7).addScaledVector(fwd, -0.7));
+          /* dlaň naplocho: prsty míří šikmo ven a ve směru průlezu */
+          if(this[kw] > 0.02 && WH.flat){ const tx = -vf.f[1], tz = vf.f[0], sg = (this[key].x - vf.o[0]) * tx + (this[key].z - vf.o[2]) * tz >= 0 ? 1 : -1;
+            hb.getWorldQuaternion(_vq1); _vp.set(0, 1, 0).applyQuaternion(_vq1); _vt.set(vf.f[0] + tx * sg * WH.out, -0.1, vf.f[1] + tz * sg * WH.out).normalize(); _q.setFromUnitVectors(_vp, _vt); _vq2.identity().slerp(_q, sm01(0, 0.5, this[kw]) * WH.flat); rotateWorld(hb, _vq2); } }
+        if(this.gun.visible && B2.neck){ B2.Hips.getWorldPosition(_t1); B2.neck.getWorldPosition(_t2); const u = _vy.subVectors(_t2, _t1).normalize();
+          B2.LeftArm.getWorldPosition(_t1); B2.RightArm.getWorldPosition(_t2); const l = _vr.subVectors(_t1, _t2).normalize(), f = _vf.crossVectors(l, u).normalize(), G = this.us ? VS_BACK : VS_BACK_VC;
+          _vo.addVectors(_t1, _t2).multiplyScalar(0.5).addScaledVector(f, G.p[2]).addScaledVector(u, G.p[1]).addScaledVector(l, G.p[0]);
+          const zz = _vp.copy(u).multiplyScalar(-1).addScaledVector(l, -G.tilt).addScaledVector(f, -(G.lean || 0)).normalize(), xx = _vt.copy(f).multiplyScalar(-1); xx.addScaledVector(zz, -xx.dot(zz)).normalize(); const yy = _vk.crossVectors(zz, xx);
+          _m.makeBasis(xx, yy, zz); _vq1.setFromRotationMatrix(_m); this.root.getWorldQuaternion(_vq2).invert(); this.gun.quaternion.copy(_vq2.multiply(_vq1)); this.gun.position.copy(this.root.worldToLocal(_vo)); this.gunEase(0.16, VS_ARC); }
+        return;
+      }
+      if(tc >= VS_PIN[0] - 0.1 && tc < VS_PIN[2] && B2.LeftHand){ B2.LeftHand.getWorldPosition(_t5);
+        if(!this.vPin){ this.vPin = _t5.clone(); const vb = st.vaultBar;      /* místo opory: na vršku překážky (když ji hra zná), jinak tam, kam ruka v klipu dopadla */
+          if(vb){ const sn = (_t5.x - vb.p[0]) * vb.n[0] + (_t5.z - vb.p[1]) * vb.n[1]; this.vPin.x -= vb.n[0] * sn; this.vPin.z -= vb.n[1] * sn; this.vPin.y = vb.top + 0.05; } }
+        _t5.lerpVectors(_t5, this.vPin, sm01(VS_PIN[0] - 0.1, VS_PIN[0], tc) * (1 - sm01(VS_PIN[1], VS_PIN[2], tc))); ik2(B2.LeftArm, B2.LeftForeArm, B2.LeftHand, _t5, _t4.copy(right).multiplyScalar(-0.7).addScaledVector(fwd, -0.7)); }
+      if(vOne) this.swimPistol(st, right, up, VS_GUN); else if(this.gun.visible) this.gun.visible = false;
+      return;
+    }
+    if(swimming){
+      // plavání: hlava nad vodou – trup se prohne v zádech a krk s hlavou se zvednou, voják se dívá dopředu (klip sám má obličej ve vodě)
+      const ws = this.weights.swim || 0;
+      if(ws > 0.02){ const B2 = this.bones;
+        for(const [n, a] of [['Spine', 0.10], ['Spine01', 0.14], ['Spine02', 0.16], ['neck', 0.42], ['Head', 0.50]]) if(B2[n]) rotateWorld(B2[n], _q.setFromAxisAngle(right, a * ws));
+        this.char.updateMatrixWorld(true); }
+      if(swimPist) this.swimPistol(st, right, up);
+    }
+    if(climbing || swimming) return;
+    if(prone){
+      // plazení po břiše: střídavě se přitahuje koleno do strany a opačný loket vpřed, trup se lehce vlní
+      this.crawlW = (this.crawlW || 0) + ((moving ? 1 : 0) - (this.crawlW || 0)) * lerpK(6);
+      if(this.crawlW > 0.02){
+        this.crawlPh = (this.crawlPh || 0) + Math.max(0.5, speed) * dt * 4.6; const B2 = this.bones, w = this.crawlW, sR = Math.sin(this.crawlPh), sL = -sR, pR = Math.max(0, sR), pL = Math.max(0, sL);
+        const rot = (n, axis, ang)=>{ if(B2[n] && Math.abs(ang) > 1e-4) rotateWorld(B2[n], _q.setFromAxisAngle(axis, ang)); };
+        rot('Hips', up, 0.10*sR*w); rot('Hips', fwd, 0.10*sR*w); rot('Spine', up, -0.16*sR*w);
+        rot('RightUpLeg', up, 0.85*pR*w); rot('RightLeg', up, -1.25*pR*w); rot('LeftUpLeg', up, -0.85*pL*w); rot('LeftLeg', up, 1.25*pL*w);
+        rot('LeftArm', up, 0.22*sR*w); rot('RightArm', up, 0.22*sR*w);
+        this.char.updateMatrixWorld(true);
+      }
+      // zbraň leží v pravé ruce, hlaveň vpřed nízko nad zemí
+      const hp = this.root.worldToLocal(this.bones.RightHand.getWorldPosition(new THREE.Vector3())), I = st.info || {};
+      const gy = ((I.gripTop?.[1] ?? -0.05) + (I.gripBot?.[1] ?? -0.14)) / 2 * GUN_K, gz = ((I.gripTop?.[2] ?? 0.04) + (I.gripBot?.[2] ?? 0.09)) / 2 * GUN_K;
+      this.gun.position.set(hp.x, Math.max(0.1, hp.y - gy * 0.6), hp.z - gz); this.gun.rotation.set(0, 0, 0);
+      if(this.def.fingers && I.gripTop && !I.pistol){      /* vleže drží zbraň vlastní ruce s prsty: pravá pažbičku, levá předpažbí, lokty do stran a dolů */
+        this.gun.updateMatrixWorld(true);
+        this.fingerGrip(I, this.gun.matrixWorld, right.clone().multiplyScalar(0.9).addScaledVector(up, -0.8), right.clone().multiplyScalar(-0.9).addScaledVector(up, -0.8), true); }
+      return;
+    }
+    // ---- stav horní poloviny těla
+    this.firedT = (this.firedT ?? 9) + dt;
+    const firing = st.firing || this.firedT < 1.4;
+    this.relT = Math.max(0, (this.relT || 0) - dt); this.throwT = Math.max(0, (this.throwT || 0) - dt);
+    const relK = this.relT > 0 ? 1 - this.relT / this.relDur : -1, thrK = this.throwT > 0 ? 1 - this.throwT / THROW_T : -1;
+    let relEnv = relK >= 0 ? sm01(0, 0.12, relK) * (1 - sm01(0.86, 1, relK)) : 0, thrEnv = thrK >= 0 ? sm01(0, 0.2, thrK) * (1 - sm01(0.75, 1, thrK)) : 0;
+    /* MV: přerušená akce (hod granátu uprostřed přebíjení, smrt animace…) nesmí zbraní a rukou škubnout – obálky dojíždějí plynule */
+    if(MV){ this.relS = (this.relS || 0) + (relEnv - (this.relS || 0)) * lerpK(16); this.thrS = (this.thrS || 0) + (thrEnv - (this.thrS || 0)) * lerpK(16); relEnv = this.relS; thrEnv = this.thrS; }
+    const wantAim = thrK >= 0 ? 0 : st.info?.pistol ? 1 : firing && !(st.sprint && moving && !st.firing) ? 1 : 0;      // pistoli drží pořád před sebou      // míří jen při střelbě nebo v mířidlech, jinak nese zbraň před tělem
+    this.aim += (wantAim - this.aim) * lerpK(wantAim ? 9 : 5);
+    this.port += ((st.sprint && moving && !st.info?.pistol ? 1 : 0) - this.port) * lerpK(6);
+    this.pitch += (st.pitch - this.pitch) * lerpK(12);
+    this.kick *= Math.pow(0.0008, dt); this.flinch *= Math.pow(0.02, dt);
+    const A = this.aim, B = this.bones;
+    // ---- boky: při stání nohy drží směr a přešlápnou až při větším otočení; při pohybu míří do směru chůze
+    const yawOf = (bone)=>{ _d.set(0, 0, 1).transformDirection(bone.matrixWorld); return Math.atan2(_d.dot(right), _d.dot(fwd)); };
+    const rootH = heading(fwd), bladed = st.crouch ? 0.25 : 0.45;
+    let hipsWant;
+    if(moving){ hipsWant = this.legYaw; this.plantH = rootH + hipsWant; this.replant = false; }
+    else {
+      if(this.plantH === null) this.plantH = rootH + bladed;
+      let relP = wrapPi(this.plantH - rootH);
+      if(Math.abs(relP - bladed) > 0.8) this.replant = true;
+      if(this.replant){ relP += (bladed - relP) * lerpK(9); if(Math.abs(relP - bladed) < 0.04) this.replant = false; this.plantH = rootH + relP; }
+      hipsWant = relP;
+    }
+    /* MV: cíl natočení boků se při rozchodu a zastavení mění plynule (stoj má boky šikmo o 0,45 rad, chůze rovně – dřív skok cíle v jednom snímku) */
+    if(MV && dt > 0){ this.hipsW = (this.hipsW ?? hipsWant) + wrapPi(hipsWant - (this.hipsW ?? hipsWant)) * lerpK(9); hipsWant = this.hipsW; }
+    const chestWant = bladed * A + (1 - A) * THREE.MathUtils.clamp(this.legYaw * 0.3, -0.35, 0.35);
+    /* MV: při zastavení se oprava natočení boků a hrudníku dotáhne plynule (dřív skokem v jednom snímku – trup při zastavení škubl) */
+    { const e = wrapPi(yawOf(B.Hips) - hipsWant); this.hErr = moving || (MV && dt > 0) ? (this.hErr ?? e) + wrapPi(e - (this.hErr ?? e)) * lerpK(moving ? 6 : 14) : e; }
+    if(B.Hips) rotateWorld(B.Hips, _q.setFromAxisAngle(up, this.hErr));
+    const chestNow = B.Spine ? yawOf(B.Spine) : hipsWant;
+    const windup = thrK >= 0 ? sm01(0.16, 0.42, thrK) - 1.8 * sm01(0.42, 0.62, thrK) + 0.8 * sm01(0.62, 1, thrK) : 0;      // + záklon při nápřahu, − předklon při odhodu      // nápřah a švih trupem
+    { const e = wrapPi(chestNow - chestWant); this.cErr = moving || (MV && dt > 0) ? (this.cErr ?? e) + wrapPi(e - (this.cErr ?? e)) * lerpK(moving ? 5 + 12 * A : 14) : e; }
+    // náklon trupu: zbraň míří rukama, trup se s výškou míření naklání jen mírně (dřív se voják lámal v pase)
+    const pl = THREE.MathUtils.clamp(this.pitch, -0.8, 0.8);
+    // běhové klipy mají trup hodně předkloněný – narovnáme ho (voják se zbraní běží vzpřímeněji)
+    const runLean = (this.weights.jog || 0) * 0.075 + (this.weights.gunrun || 0) * 0.06 + (this.weights.riflerun || 0) * 0.05;
+    /* v62: s pistolí ramena čelem k cíli (klipy míření mají postoj bokem pro pušku – levá paže pak byla zalomená a pravá u těla) */
+    const pTw = st.info?.pistol ? 0.13 : 0;
+    const lean = pl * 0.1 * A + pl * 0.04 * (1 - A) + (st.crouch ? 0 : -0.04 * A) + runLean + this.flinch * 0.22 + windup * 0.07 + relEnv * 0.06, twist = this.cErr / 3 - windup * 0.1 + pTw;
+    this.leanK = (this.leanK || 0) + ((st.lean || 0) - (this.leanK || 0)) * lerpK(8);      // výklon: trup se nakloní do strany
+    const side = this.flinch * 0.12 * this.flinchSide + this.leanK * 0.16;
+    for(const n of ['Spine02', 'Spine01', 'Spine']) if(B[n]){
+      rotateWorld(B[n], _q.setFromAxisAngle(up, twist));
+      rotateWorld(B[n], _q.setFromAxisAngle(right, lean));
+      if(side) rotateWorld(B[n], _q.setFromAxisAngle(fwd, side));
+    }
+    // ---- zbraň: v rameni při míření/střelbě, jinak nesená oběma rukama těsně před tělem
+    if(this.hw && st.info !== this.hwSrc){ this.hwSrc = st.info; this.hwI = st.info ? { ...st.info, ...this.hw } : null; }
+    const I = this.hw ? this.hwI : st.info, butt = (I?.buttZ ?? 0.33) * GUN_K, H = this.def.h || 1;
+    const sh = this.root.worldToLocal(B.RightArm.getWorldPosition(new THREE.Vector3()));
+    const shL = this.root.worldToLocal(B.LeftArm.getWorldPosition(new THREE.Vector3()));
+    if(!this.shLocal){ this.shLocal = sh.clone(); this.shLocalL = shL.clone(); }
+    else { const k = MV ? lerpK(45) : lerpK(14); this.shLocal.lerp(sh, k); this.shLocalL.lerp(shL, k); }          // vyhlazení třesu ramen (MV: jen proti šumu – zbraň jde s rameny, dřív za nimi zaostávala)
+    const S = this.shLocal, C = S.clone().add(this.shLocalL).multiplyScalar(0.5);            // C = střed hrudníku mezi rameny
+    /* MV: natočení hrudního koše (z ramen a páteře, v souřadnicích postavy) a jeho pomalý průměr; rozdíl = pohyb hrudníku v rytmu kroku, který zbraň a lokty převezmou */
+    let cdq = null;
+    if(MV && B.neck && B.Spine01){ const nk = this.root.worldToLocal(B.neck.getWorldPosition(_t1)), s1 = this.root.worldToLocal(B.Spine01.getWorldPosition(_t2));
+      const x = _vr.subVectors(sh, shL).normalize(), u = _vy.subVectors(nk, s1), z = _vf.crossVectors(x, u).normalize(), y = _vk.crossVectors(z, x);
+      _vq1.setFromRotationMatrix(_m.makeBasis(x, y, z)); if(!this.cqS) this.cqS = _vq1.clone();
+      /* jen rytmus kroku, ne změna postoje: když se trup odkloní víc (jiný klip – běh v předklonu, zastavení), průměr ho dožene rychle a přenášená výchylka je nejvýš ~17° */
+      else if(dt > 0){ const a0 = this.cqS.angleTo(_vq1); this.cqS.slerp(_vq1, lerpK(3.2 + 16 * THREE.MathUtils.clamp((a0 - 0.26) / 0.2, 0, 1))); }
+      cdq = (this.cdq || (this.cdq = new THREE.Quaternion())).copy(this.cqS).invert().premultiply(_vq1); this.cq = (this.cq || new THREE.Quaternion()).copy(_vq1);
+      { const a1 = 2 * Math.acos(Math.min(1, Math.abs(cdq.w))), lim = globalThis.__mvLim ?? 0.3; if(a1 > lim) cdq.copy(_vq2.identity().slerp(cdq, lim / a1)); } }
+    const pOne = !!MV && !!I?.pistol && !!I.oneHand && !!this.handL && !!this.hands;      /* pistole v jedné ruce: levá paže je volná a doprovází krok */
+    // míření: pažba v pravém rameni
+    const qAim = new THREE.Quaternion().setFromEuler(new THREE.Euler(this.pitch + this.kick * 0.035, 0, 0, 'YXZ'));
+    const upA = new THREE.Vector3(0, 1, 0).applyQuaternion(qAim);
+    const pAim = S.clone().add(new THREE.Vector3(-0.07, 0, 0)).addScaledVector(upA, -0.035)
+      .addScaledVector(_s.set(0, 0, -1).applyQuaternion(qAim), butt - 0.05 - this.kick * 0.028);
+    // nesení: zbraň šikmo přes tělo, hlaveň vlevo dolů (běh) nebo vlevo vzhůru (sprint); poloha se počítá od středu mezi úchopy,
+    // aby obě ruce na zbraň pohodlně dosáhly s pokrčenými lokty
+    const P_ = this.port;
+    const qCarry = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.26 + 0.86 * P_ + this.pitch * 0.2, 0.96 + 0.1 * P_, -0.15, 'YXZ'));
+    const midL = I?.wristR ? _e.set(...I.wristR).add(_s.set(...I.wristL)).multiplyScalar(0.5 * GUN_K) : _e.set(0, -0.09, -0.05);
+    const midT = C.clone().add(new THREE.Vector3(0.0, (-0.22 + 0.07 * P_) * H, -0.2 * H));
+    const pCarry = midT.sub(midL.clone().applyQuaternion(qCarry));
+    const gq = qCarry.clone().slerp(qAim, A);
+    this.gun.position.copy(pCarry).lerp(pAim, A);
+    if(I?.pistol){
+      // pistole: obouruč před tělem. V klidu „pohotovost“ u hrudi s hlavní mírně dolů, při střelbě natažené paže a mířidla ve výšce očí.
+      const up2 = firing && thrK < 0 && relK < 0 ? 1 : 0; this.pRaise = (this.pRaise ?? up2) + (up2 - (this.pRaise ?? up2)) * lerpK(up2 ? 11 : 6);
+      const R_ = this.pRaise, hdY = B.Head ? this.root.worldToLocal(B.Head.getWorldPosition(_t1)).y : C.y + 0.26 * H;
+      const ang = (this.pitch + this.kick * 0.05) * R_ - 0.75 * (1 - R_);                                  // v pohotovosti hlaveň šikmo k zemi (paže ~40° dolů, zápěstí rovně)
+      const yUp = (hdY + 0.085 * H - (I.sightY || 0.02) * GUN_K) - C.y, yLow = -0.23 * H;                 // v62: níž a dál od těla, paže skoro natažené šikmo dolů (dřív u hrudi – pravý loket trčel do strany a zápěstí bylo zlomené)
+      _t2.set(0, yLow + (yUp - yLow) * R_, -(0.46 + 0.15 * R_) * H).applyAxisAngle(_t3.set(1, 0, 0), this.pitch * 0.85 * R_);      // míření nahoru/dolů = otáčení paží kolem ramen
+      this.gun.position.set(C.x + 0.015 + (pOne ? (S.x - C.x) * 0.8 * (1 - relEnv) : 0), C.y + _t2.y, C.z + _t2.z);      /* v jedné ruce míří před pravým ramenem, ne před středem hrudi */
+      gq.setFromEuler(_eu.set(ang, 0, 0, 'YXZ'));
+      /* v62 (Filip: „ruka strašně zakřivená“): v pohotovosti je pravá paže natažená v jedné linii s rukou na pažbičce – pistole se posadí od ramene
+         po délce paže ve směru předloktí naskenované ruky (armDirR), takže zápěstí zůstává rovné a hlaveň míří šikmo k zemi před vojákem */
+      if(I.wristR && I.armDirR && R_ < 0.999){ const L = (this.armLen || 0.48 * H) * 0.98;
+        const ad = _t4.set(...I.armDirR).normalize().applyQuaternion(gq), wr = _t5.set(...I.wristR).multiplyScalar(GUN_K).applyQuaternion(gq);
+        _t2.copy(S).addScaledVector(ad, -L).sub(wr);      // střed pistole tak, aby zápěstí bylo na natažené paži z pravého ramene
+        this.gun.position.lerp(_t2, 1 - R_); }
+      if(pOne) this.gun.position.x += (S.x - 0.03 - this.gun.position.x) * 0.85 * (1 - relEnv);      /* v jedné ruce je pistole u pravého boku / před pravým ramenem, ne před břichem */
+    }
+    if(MV && cdq){
+      /* zbraň jde s hrudníkem: při nesení skoro celá (0,85), při míření míň (zbraň drží směr, pažba ale zůstává v rameni – poloha se bere z ramene). Otáčí se kolem středu hrudi. */
+      const kr = (globalThis.__mvK ?? 1) * (I?.pistol ? (pOne ? 0.55 : 0.35) : 0.85 + (0.3 - 0.85) * A);
+      _vq2.identity().slerp(cdq, kr); this.gun.position.sub(C).applyQuaternion(_vq2).add(C); gq.premultiply(_vq2);
+      /* setrvačnost: zbraň zaostává za zrychlením a otáčením těla podle své hmotnosti (profil zbraně: mass, výchozí 1, pistole 0,3) a tlumeně se dorovná.
+         Pružina s tlumením: x'' = −G·a − 2ζω·x' − ω²·x; těžší zbraň = nižší ω → větší výchylka a pomalejší dojezd (rozběh a zastavení s M60). */
+      if(dt > 0){ const m = I?.mass ?? (I?.pistol ? 0.3 : 1), w = (globalThis.__mvW ?? 15) / Math.sqrt(m), z = 0.62, P = this.inP || (this.inP = new THREE.Vector3()), Vv = this.inV || (this.inV = new THREE.Vector3()), pv = this.inVel || (this.inVel = this.vel.clone());
+        const acc = _t1.subVectors(this.vel, pv).divideScalar(dt); pv.copy(this.vel); acc.applyQuaternion(_vq3.copy(rootQ).invert()); if(acc.length() > 30) acc.setLength(30);
+        const n = Math.max(1, Math.ceil(Math.min(dt, 0.1) * 120)), h = Math.min(dt, 0.1) / n;
+        for(let i = 0; i < n; i++){ Vv.addScaledVector(acc, -(globalThis.__mvG ?? 0.5) * h).addScaledVector(Vv, -2 * z * w * h).addScaledVector(P, -w * w * h); P.addScaledVector(Vv, h); } if(P.length() > 0.1){ P.setLength(0.1); Vv.multiplyScalar(0.5); }
+        const ry = Math.atan2(-fwd.x, -fwd.z), rate = this.ryP == null ? 0 : wrapPi(ry - this.ryP) / dt; this.ryP = ry;
+        const lag = THREE.MathUtils.clamp(-rate * (globalThis.__mvY ?? 0.022) * Math.sqrt(m), -0.22, 0.22); this.inY = (this.inY || 0) + (lag - (this.inY || 0)) * lerpK(8 / Math.sqrt(m)); }
+      if(this.inP){ const k = 1 - 0.6 * A; this.gun.position.addScaledVector(this.inP, k);
+        _vq2.setFromEuler(_eu.set(-this.inP.z * 1.2 * k, (this.inY || 0) * k + this.inP.x * 1.2 * k, 0, 'YXZ')); this.gun.position.sub(C).applyQuaternion(_vq2).add(C); gq.premultiply(_vq2); }
+    }
+    if(moving && !MV){
+      this.stepPh = (this.stepPh || 0) + dt * Math.max(1.2, speed) * 4.2;
+      const k = Math.min(1, speed / 3.5) * (1 - A * 0.75) * H, sp = Math.sin(this.stepPh), s2 = Math.sin(this.stepPh * 2);
+      this.gun.position.x += sp * 0.012 * k; this.gun.position.y += s2 * 0.012 * k;
+      gq.multiply(_q.setFromEuler(_eu.set(s2 * 0.035 * k, sp * 0.05 * k, sp * 0.06 * k, 'YXZ')));
+    }
+    if(I?.pistol){
+      // pistole při přebíjení: zůstává před hrudí, hlaveň šikmo vzhůru a mírně naklopená (zásobník se zasouvá zespodu); při hodu ji levá ruka drží v klidu u těla
+      if(relEnv > 0){ gq.multiply(_q.setFromEuler(_eu.set(0.62 * relEnv, 0.10 * relEnv, 0.38 * relEnv, 'YXZ'))); this.gun.position.y += 0.07 * relEnv * H; this.gun.position.z += 0.07 * relEnv * H; }
+      if(thrEnv > 0){ gq.multiply(_q.setFromEuler(_eu.set(0.12 * thrEnv, 0.3 * thrEnv, 0, 'YXZ'))); this.gun.position.x -= 0.07 * thrEnv * H; this.gun.position.z += 0.06 * thrEnv * H; }
+    } else {
+    if(relEnv > 0){ gq.multiply(_q.setFromEuler(_eu.set(-0.38 * relEnv, 0.12 * relEnv, 0.5 * relEnv, 'YXZ'))); this.gun.position.y -= 0.07 * relEnv * H; this.gun.position.z += 0.05 * relEnv * H; }
+    if(thrEnv > 0){ gq.multiply(_q.setFromEuler(_eu.set(-0.3 * thrEnv, 0.25 * thrEnv, 0, 'YXZ'))); this.gun.position.y -= 0.1 * thrEnv * H; }
+    }
+    /* doladění polohy zbraně pro jednotlivé zbraně z editoru uchop.html: gunCarry (nesení) a gunAim (míření / střelba), p = posun [vpravo, nahoru, dozadu] v metrech, r = natočení [sklon, do strany, náklon] ve stupních */
+    { const go = GRIPW[this.wid], gc = go && go.gunCarry, ga = go && go.gunAim; if(gc || ga){ const aw = I?.pistol ? (this.pRaise || 0) : A, D = Math.PI / 180, v = (k, i)=> (gc && gc[k] ? gc[k][i] || 0 : 0) * (1 - aw) + (ga && ga[k] ? ga[k][i] || 0 : 0) * aw;
+      this.gun.position.x += v('p', 0) * H; this.gun.position.y += v('p', 1) * H; this.gun.position.z += v('p', 2) * H; gq.multiply(_q.setFromEuler(_eu.set(v('r', 0) * D, v('r', 1) * D, v('r', 2) * D, 'YXZ'))); } }
+    this.gun.quaternion.copy(gq);
+    // pažba nesmí zajet do těla: body podél pažby proti trupu (kapsle boky–hrudník–krk), zbraň se odsune před tělo
+    if(I && B.Spine01 && B.neck && A < 0.95 && !I.pistol){
+      this.char.updateMatrixWorld(true);
+      const hp = this.root.worldToLocal(B.Hips.getWorldPosition(_t1)), s1 = this.root.worldToLocal(B.Spine01.getWorldPosition(_t2)), nk = this.root.worldToLocal(B.neck.getWorldPosition(_t3));
+      const z0 = I.gripTop?.[2] ?? 0.05, z1 = I.buttZ ?? 0.33, R = 0.17 * H;
+      let push = 0;
+      for(const f of [0.25, 0.5, 0.75, 1]){
+        _t4.set(0, -0.02 * GUN_K, (z0 + (z1 - z0) * f) * GUN_K).applyQuaternion(gq).add(this.gun.position);
+        push = Math.max(push, R - Math.min(segDist(_t4, hp, s1), segDist(_t4, s1, nk)));
+      }
+      if(push > 0) this.gun.position.z -= Math.min(0.16, push) * (1 - A);      // vpřed (postava hledí do −z)
+    }
+    // pojistka dosahu: kdyby některá ruka na úchop nedosáhla, zbraň se přitáhne k tělu
+    if(I?.wristR){
+      if(!this.armLen){ B.RightArm.getWorldPosition(_a); B.RightForeArm.getWorldPosition(_b); B.RightHand.getWorldPosition(_c);
+        this.armLen = (_a.distanceTo(_b) + _b.distanceTo(_c)) * 0.93; }
+      for(let it = 0; it < 2; it++){
+        for(const [w, shp] of [[I.wristR, S], [I.wristL, this.shLocalL]]){
+          if(pOne && shp !== S && relEnv < 0.05) continue;      /* pistole v jedné ruce: levá ruka na ni nesahá */
+          _d.set(...w).multiplyScalar(GUN_K).applyQuaternion(gq).add(this.gun.position);     // úchop v souřadnicích postavy
+          _p.subVectors(_d, shp); const over = _p.length() - this.armLen;
+          if(over > 0) this.gun.position.addScaledVector(_p.normalize(), -over);
+        }
+      }
+    }
+    /* vojáci s prsty: pojistka dosahu levé ruky zatáhla při míření pažbu 11–18 cm za rameno (skrz tělo). Botka pažby smí být nejdál kousek před ramenním kloubem;
+       levá ruka, která pak na předpažbí nedosáhne, sjede po zbrani blíž (fingerGrip). Při nesení se znovu zkontroluje pažba proti trupu. */
+    if(this.def.fingers && I && !I.pistol){
+      if(A > 0){ _t4.set(0, -0.02 * GUN_K, butt).applyQuaternion(gq).add(this.gun.position); const lim = S.z - (globalThis.__buttF ?? 0.04) * H; if(_t4.z > lim) this.gun.position.z -= (_t4.z - lim) * A; }
+      if(A < 0.95 && B.Spine01 && B.neck){ const hp = this.root.worldToLocal(B.Hips.getWorldPosition(_t1)), s1 = this.root.worldToLocal(B.Spine01.getWorldPosition(_t2)), nk = this.root.worldToLocal(B.neck.getWorldPosition(_t3));
+        const z0 = I.gripTop?.[2] ?? 0.05, z1 = I.buttZ ?? 0.33, R = 0.17 * H; let push = 0;
+        for(const f of [0.25, 0.5, 0.75, 1]){ _t4.set(0, -0.02 * GUN_K, (z0 + (z1 - z0) * f) * GUN_K).applyQuaternion(gq).add(this.gun.position); push = Math.max(push, R - Math.min(segDist(_t4, hp, s1), segDist(_t4, s1, nk))); }
+        if(push > 0) this.gun.position.z -= Math.min(0.2, push) * (1 - A); }
+    }
+    /* po přeskoku / proskoku se zbraň vrací do rukou plynule (z jedné ruky nebo ze zad), ne skokem */
+    if(this.gunBl > 0.01 && this.geP){ this.gun.position.lerp(this.geP, this.gunBl); this.gun.quaternion.slerp(this.geQ, this.gunBl); if(this.geArc) this.gun.position.addScaledVector(this.geArc, Math.sin(Math.PI * this.gunBl)); this.gunBl *= Math.pow(0.0015, dt); } else { this.gunBl = 0; this.geArc = null; }
+    if(!this.gNp){ this.gNp = new THREE.Vector3(); this.gNq = new THREE.Quaternion(); } this.gNp.copy(this.gun.position); this.gNq.copy(this.gun.quaternion);
+    this.gun.updateMatrixWorld(true);
+    // ---- paže při ošetřování: levé předloktí vodorovně před břichem, pravá ruka krouží kolem něj s obvazem
+    if(this.band) this.band.visible = healing;
+    if(healing){
+      const w = sm01(0, 1, this.healW), toW = v => this.root.localToWorld(v);
+      const lNow = B.LeftHand.getWorldPosition(new THREE.Vector3()), rNow = B.RightHand.getWorldPosition(new THREE.Vector3());
+      const lT = toW(C.clone().add(new THREE.Vector3(0.03, -0.20 * H, -0.27 * H)));
+      ik2(B.LeftArm, B.LeftForeArm, B.LeftHand, lNow.lerp(lT, w), _t4.copy(right).multiplyScalar(-0.7).addScaledVector(up, -1));
+      B.LeftForeArm.getWorldPosition(_t1); B.LeftHand.getWorldPosition(_t2);
+      const ax = _t3.subVectors(_t2, _t1).normalize(), wc = _t1.clone().lerp(_t2, 0.62);              // místo obvazu: předloktí blíž k zápěstí
+      const u = up.clone().addScaledVector(ax, -up.dot(ax)).normalize(), v = new THREE.Vector3().crossVectors(ax, u), th = (this.healT || 0) * 6.5;
+      const rT = wc.clone().addScaledVector(u, Math.cos(th) * 0.075 * H).addScaledVector(v, Math.sin(th) * 0.075 * H).addScaledVector(ax, Math.sin(th * 0.5) * 0.02);
+      ik2(B.RightArm, B.RightForeArm, B.RightHand, rNow.lerp(rT, w), _t4.copy(right).multiplyScalar(0.8).addScaledVector(up, -0.8));
+      if(!this.band){      // obvaz: bílý pruh na předloktí (roste) a role v pravé ruce
+        const m = new THREE.MeshLambertMaterial({ color: '#e6e0cf' });
+        this.band = new THREE.Group(); this.bandWrap = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.047, 1, 14, 1, true), m); this.bandRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.05, 10), m);
+        m.side = THREE.DoubleSide; this.band.add(this.bandWrap, this.bandRoll); this.root.add(this.band);
+      }
+      const len = 0.03 + 0.09 * Math.min(1, (this.healT || 0) / 1.6);                                   // obvaz přibývá od zápěstí k lokti
+      this.bandWrap.scale.set(H, len, H); this.bandWrap.quaternion.setFromUnitVectors(_t5.set(0, 1, 0), ax);
+      this.root.worldToLocal(this.bandWrap.position.copy(_t2).addScaledVector(ax, -(0.035 + len / 2)));
+      this.bandWrap.quaternion.premultiply(_q.copy(this.root.getWorldQuaternion(_pq)).invert());
+      B.RightHand.getWorldPosition(_t4); this.root.worldToLocal(this.bandRoll.position.copy(_t4).addScaledVector(up, -0.03));
+      this.bandRoll.quaternion.copy(this.bandWrap.quaternion); this.bandRoll.visible = healWant;
+    } else
+    // ---- paže: zápěstí postavy navazují na ruce svírající zbraň
+    if(I){
+      const gm = this.gun.matrixWorld;
+      let rT, lT, rP, lP;
+      if(I.wristR && this.hands){
+        // přebíjení: levá ruka k zásobníku / podavači, dolů k sumce a zpět
+        const offL = _offL.set(0, 0, 0), offR = _offR.set(0, 0, 0);
+        let freeL = 0, freeR = 0;      // 0 = ruka drží zbraň (natočení podle zbraně), 1 = ruka je volná (natočí se podle předloktí, ať není zápěstí zlomené)
+        if(relK >= 0 && this.handL){
+          const hy = (I.foreY ?? 0) - 0.02, hz = I.foreZ + 0.03, g = I.magBox?.grip, f = I.feed;
+          const to = g ? _a.set(0.004, g[0] - hy, g[1] - hz) : f ? _a.set(f[0] - I.wristL[0], f[1] - hy, f[2] - hz) : _a.set(0, -0.1, 0.15);
+          const a1 = sm01(0.04, 0.15, relK), a2 = sm01(0.19, 0.32, relK), a3 = sm01(0.48, 0.64, relK), a4 = sm01(0.70, 0.84, relK);
+          offL.copy(to).multiplyScalar(a1 - a4);
+          // dolů k sumce: místo je dané tělem (přední sumka na opasku), ne zbraní – dřív ruka podle natočení zbraně odlétala mimo dosah paže
+          const hipY = this.root.worldToLocal(B.Hips.getWorldPosition(_t1)).y;
+          _t2.set(this.shLocalL.x * 0.62, hipY + 0.09 * H, C.z - 0.19 * H); this.root.localToWorld(_t2);      // přední sumka na opasku vlevo od přezky
+          _b.copy(_t2).applyMatrix4(_m.copy(gm).invert()).multiplyScalar(1 / GUN_K).sub(_c.set(...I.wristL).addScaledVector(_s.set(...I.armDirL), 0.015));
+          offL.lerp(_b, a2 - a3);
+          freeL = Math.max(0, a2 - a3);
+        }
+        if(MV){ /* dráha levé ruky při přebíjení dojíždí plynule i po přerušení (dřív ruka od sumky skočila zpět na zbraň) */ const s = this.offLs || (this.offLs = new THREE.Vector3()); s.lerp(offL, lerpK(18)); offL.copy(s); this.freeLs = (this.freeLs || 0) + (freeL - (this.freeLs || 0)) * lerpK(18); freeL = this.freeLs; }
+        rT = new THREE.Vector3(...I.wristR).addScaledVector(_s.set(...I.armDirR), 0.015).multiplyScalar(GUN_K).applyMatrix4(gm);
+        lT = new THREE.Vector3(...I.wristL).addScaledVector(_s.set(...I.armDirL), 0.015).add(offL).multiplyScalar(GUN_K).applyMatrix4(gm);
+        if(relK >= 0 && this.handL && this.armLen){      // pojistka: ruka nikdy dál, než kam dosáhne paže (jinak by visela ve vzduchu bez zápěstí)
+          B.LeftArm.getWorldPosition(_t3); _p.subVectors(lT, _t3); const over = _p.length() - this.armLen;
+          if(over > 0){ lT.copy(_t3).addScaledVector(_p.normalize(), this.armLen);
+            offL.copy(lT).applyMatrix4(_m.copy(gm).invert()).multiplyScalar(1 / GUN_K).sub(_c.set(...I.wristL).addScaledVector(_s.set(...I.armDirL), 0.015)); }
+        }
+        if(thrK >= 0 && this.handR){
+          // hod: pravá ruka od pažbičky za hlavu a švihem vpřed (dráha v souřadnicích postavy)
+          const p0 = this.root.worldToLocal(rT.clone()), p1 = S.clone().add(_a.set(0.17, 0.27, 0.13).multiplyScalar(H)), p2 = S.clone().add(_a.set(0.02, 0.22, -0.5).multiplyScalar(H));
+          // nejdřív sáhne pro granát do přední sumky na opasku vpravo, pak nápřah za hlavu a hod
+          const hipY2 = this.root.worldToLocal(B.Hips.getWorldPosition(_t1)).y, pg = new THREE.Vector3(S.x * 0.62, hipY2 + 0.09 * H, C.z - 0.19 * H);
+          const p = thrK < 0.16 ? p0.lerp(pg, sm01(0, 0.16, thrK)) : thrK < 0.42 ? pg.lerp(p1, sm01(0.16, 0.42, thrK)) : thrK < 0.62 ? p1.lerp(p2, sm01(0.42, 0.62, thrK)) : p2.lerp(p0, sm01(0.62, 1, thrK));
+          const w = this.root.localToWorld(p);
+          freeR = sm01(0, 0.14, thrK) * (1 - sm01(0.82, 1, thrK));
+          offR.copy(w).applyMatrix4(_m.copy(gm).invert()).multiplyScalar(1 / GUN_K).sub(_a.set(...I.wristR).addScaledVector(_s.set(...I.armDirR), 0.015));
+          rT.copy(w);
+        }
+        if(this.handL) this.handL.position.copy(offL);
+        if(this.handR) this.handR.position.copy(offR);
+        this._free = [freeL, freeR];
+        rP = new THREE.Vector3(...I.armDirR).transformDirection(gm); lP = new THREE.Vector3(...I.armDirL).transformDirection(gm);
+      } else {
+        rT = new THREE.Vector3(0.035, (I.gripTop[1] + I.gripBot[1]) / 2 - 0.01, (I.gripTop[2] + I.gripBot[2]) / 2 + 0.065).multiplyScalar(GUN_K).applyMatrix4(gm);
+        lT = new THREE.Vector3(-0.03, I.foreY - I.foreR - 0.03, I.foreZ + 0.075).multiplyScalar(GUN_K).applyMatrix4(gm);
+        rP = right.clone().multiplyScalar(0.8).addScaledVector(up, -1); lP = right.clone().multiplyScalar(-0.6).addScaledVector(up, -1);
+        if(this.def.fingers && relK >= 0){      /* přebíjení vlastní rukou s prsty: levá k zásobníku / podavači, dolů k sumce na opasku a zpět */
+          const g = I.magBox?.grip, f = I.feed, a1 = sm01(0.04, 0.15, relK), a2 = sm01(0.19, 0.32, relK), a3 = sm01(0.48, 0.64, relK), a4 = sm01(0.70, 0.84, relK);
+          const pm = (g ? _a.set(-0.035, g[0] - 0.03, g[1] + 0.02) : f ? _a.set(f[0] - 0.05, f[1] - 0.02, f[2]) : _a.set(-0.03, -0.12, 0.12)).multiplyScalar(GUN_K).applyMatrix4(gm);
+          const hipY = this.root.worldToLocal(B.Hips.getWorldPosition(_t1)).y;
+          _t2.set(this.shLocalL.x * 0.62, hipY + 0.09 * H, C.z - 0.19 * H); this.root.localToWorld(_t2);
+          lT.lerp(pm, a1 - a4).lerp(_t2, a2 - a3);
+          if(this.armLen){ B.LeftArm.getWorldPosition(_t3); _p.subVectors(lT, _t3); if(_p.length() > this.armLen) lT.copy(_t3).addScaledVector(_p.normalize(), this.armLen); }
+        }
+        if(this.def.fingers && thrK >= 0){      /* hod: stejná dráha pravé ruky jako u skenovaných rukou */
+          const p0 = this.root.worldToLocal(rT.clone()), p1 = S.clone().add(_a.set(0.17, 0.27, 0.13).multiplyScalar(H)), p2 = S.clone().add(_a.set(0.02, 0.22, -0.5).multiplyScalar(H));
+          const hipY2 = this.root.worldToLocal(B.Hips.getWorldPosition(_t1)).y, pg = new THREE.Vector3(S.x * 0.62, hipY2 + 0.09 * H, C.z - 0.19 * H);
+          const p = thrK < 0.16 ? p0.lerp(pg, sm01(0, 0.16, thrK)) : thrK < 0.42 ? pg.lerp(p1, sm01(0.16, 0.42, thrK)) : thrK < 0.62 ? p1.lerp(p2, sm01(0.42, 0.62, thrK)) : p2.lerp(p0, sm01(0.62, 1, thrK));
+          rT.copy(this.root.localToWorld(p));
+        }
+      }
+      // lokty při nesení zbraně víc dolů a od těla
+      rP.lerp(right.clone().multiplyScalar(0.7).addScaledVector(up, -0.5).addScaledVector(fwd, -0.9), 1 - A);
+      lP.lerp(right.clone().multiplyScalar(-0.8).addScaledVector(up, -0.7).addScaledVector(fwd, -0.3), 1 - A);
+      /* MV: směr loktů při nesení jde s hrudníkem (dřív byl pevný vůči „kapsli" postavy a lokty proti trupu plavaly) */
+      if(MV && cdq){ _vq2.copy(rootQ).multiply(_vq3.identity().slerp(cdq, 1 - 0.6 * A)).multiply(_vq1.copy(rootQ).invert()); rP.applyQuaternion(_vq2); lP.applyQuaternion(_vq2); }
+      if(I.pistol){ rP.copy(right).multiplyScalar(0.28).addScaledVector(up, -1); lP.copy(right).multiplyScalar(-0.28).addScaledVector(up, -1); }      // pistole: lokty dolů a jen lehce od těla (dřív trčel pravý loket do strany)
+      if(thrK >= 0) rP.copy(right).multiplyScalar(0.9).addScaledVector(up, thrK < 0.2 ? -0.9 : thrK < 0.5 ? -0.25 : -0.6).addScaledVector(fwd, thrK < 0.5 && thrK >= 0.2 ? -0.35 : 0);      // při nápřahu loket do strany a mírně dozadu
+      if(this.vRet){ /* ruce postavy sahají po pušce, která sjíždí z ramene; až jsou u ní, vymění se za ruce na zbrani */ const gb = this.gunBl;
+        B.RightHand.getWorldPosition(_t1); _t1.lerp(rT, 1 - sm01(0.3, 0.8, gb)); ik2(B.RightArm, B.RightForeArm, B.RightHand, _t1, rP);
+        B.LeftHand.getWorldPosition(_t2); _t2.lerp(lT, 1 - sm01(0.3, 0.62, gb)); ik2(B.LeftArm, B.LeftForeArm, B.LeftHand, _t2, lP); }
+      else ik2(B.RightArm, B.RightForeArm, B.RightHand, rT, rP);
+      /* MV, pistole v jedné ruce: volná levá paže visí u boku a kývá se proti pravé noze (úhel bere z pravého stehna v klipu, takže drží rytmus kroku); při běhu se loket pokrčí.
+         Na přebití ruka dojde k pistoli a teprve u ní se vymění za ruku na zbrani. */
+      let wFree = 0;
+      if(pOne && this.cq && this.armLen){ const want = relK >= 0 ? 1 - sm01(0.0, 0.1, relK) * (1 - sm01(0.9, 1, relK)) : 1; this.freeW = (this.freeW ?? want) + (want - (this.freeW ?? want)) * lerpK(12); wFree = this.freeW;
+        const qW = _vq1.copy(rootQ).multiply(this.cq), cx = _vr.set(1, 0, 0).applyQuaternion(qW), cy = _vy.set(0, 1, 0).applyQuaternion(qW), cz = _vf.set(0, 0, 1).applyQuaternion(qW);
+        B.RightUpLeg.getWorldPosition(_t1); B.RightLeg.getWorldPosition(_t2); const sw = _t2.sub(_t1).normalize().dot(fwd), run = Math.min(1, speed / 4.3), L = this.armLen / 0.93;
+        const th = THREE.MathUtils.clamp(sw * (0.55 + 0.35 * run) + 0.06 + 0.1 * run, -0.55, 0.8), r = L * (0.97 - 0.2 * run);
+        B.LeftArm.getWorldPosition(_t1); _t3.copy(cy).multiplyScalar(-Math.cos(th)).addScaledVector(cz, -Math.sin(th)).addScaledVector(cx, -0.13).normalize();
+        _t5.copy(_t1).addScaledVector(_t3, r).addScaledVector(cz, -0.16 * run * L * (0.6 + 0.4 * Math.max(0, sw))).addScaledVector(cy, 0.1 * run * L).addScaledVector(cx, 0.05 * run * L);
+        _t5.lerp(lT, 1 - wFree); ik2(B.LeftArm, B.LeftForeArm, B.LeftHand, _t5, _t4.copy(fwd).multiplyScalar(-1).addScaledVector(right, -0.45).addScaledVector(up, -0.25).lerp(lP, 1 - wFree)); }
+      if(MV && this.handL && this.pOneOn !== (wFree > 0.15)){ const on = this.pOneOn = wFree > 0.15; this.handL.visible = !on && !this.swimPist; if(B.LeftHand && !this.def.hands && !this.ownH) B.LeftHand.scale.setScalar(on ? 1 : 0.02); }
+      if(wFree > 0){ /* ruku řídí větev výše */ } else
+      if(!this.vRet && (!I.pistol || (I.wristR && this.handL))) ik2(B.LeftArm, B.LeftForeArm, B.LeftHand, lT, lP);      // pistole drží obě skenované ruce – levá paže k nim musí dosáhnout, jinak visí u těla
+      if(this.def.ownHands && !I.pistol && I.gripTop && thrK < 0 && relK < 0 && !this.vRet) this.fistGrip(I, gm, rP, lP);
+      if(this.def.fingers){ const ok = I.gripTop && !this.vRet, hold = relK >= 0 && relK > 0.1 && relK < 0.8;      /* při přebíjení drží pravá ruka dál pažbičku, levá má prsty kolem zásobníku; při hodu drží zbraň levá */
+        this.fingerGrip(I, gm, rP, lP, ok && thrK < 0, ok && relK < 0, hold ? (globalThis.__fg || FGRIP).mag : null, thrK >= 0.1 && thrK < 0.6 ? (globalThis.__fg || FGRIP).nade : null); }      /* granát v dlani do odhodu, pak se ruka otevře */
+      // volná ruka (sahá do sumky, hází): otočí se kolem zápěstí tak, aby navazovala na předloktí – jinak má ruka směr podle zbraně a zápěstí vypadá zlomené
+      if(I.wristR && this.hands){
+        const fr = this._free || [0, 0], gqi = _pq.copy(this.gun.getWorldQuaternion(_wq)).invert();
+        // při hodu má pravá ruka místo „prstu na spoušti“ vlastní dlaň postavy (navazuje na předloktí a nevypadá, že ukazuje prstem)
+        if(this.handR){ const own = fr[1] > 0.3; if(this.handR.visible === own){ this.handR.visible = !own; if(B.RightHand && !this.def.hands) B.RightHand.scale.setScalar(own ? 1 : 0.02); } }
+        for(const [hand, k, fore, wr, ad, T] of [[this.handL, fr[0], B.LeftForeArm, I.wristL, I.armDirL, lT], [this.handR, fr[1], B.RightForeArm, I.wristR, I.armDirR, rT]]){
+          if(!hand) continue;
+          if(k < 0.01){ hand.quaternion.identity(); continue; }
+          fore.getWorldPosition(_t1); _t2.subVectors(_t1, T).normalize().applyQuaternion(gqi);                       // skutečný směr zápěstí → loket v souřadnicích zbraně
+          _q.setFromUnitVectors(_t3.set(...ad).normalize(), _t2); hand.quaternion.identity().slerp(_q, k);
+          _t4.set(...wr); hand.position.add(_t4).sub(_t5.copy(_t4).applyQuaternion(hand.quaternion));                  // otáčení kolem zápěstí
+        }
+        // ohyb v zápěstí: předloktí skenované ruky do směru skutečného předloktí postavy (v souřadnicích sítě ruky je osa paže −x)
+        for(const [hand, fore, T] of [[this.handL, B.LeftForeArm, lT], [this.handR, B.RightForeArm, rT]]){
+          const c = hand?.children[0], bd = c?.userData.bend; if(!bd) continue;
+          c.updateWorldMatrix(true, false); fore.getWorldPosition(_t1);
+          _t2.subVectors(_t1, T).transformDirection(_m.copy(c.matrixWorld).invert());
+          _q.setFromUnitVectors(_t3.set(-1, 0, 0), _t2);
+          const an = 2 * Math.acos(Math.min(1, Math.abs(_q.w))); if(an > 1.35) _q.slerp(_wq.identity(), 1 - 1.35 / an);      // nejvýš ~77°, ať se ruka nezkroutí
+          bd.q.value.set(_q.x, _q.y, _q.z, _q.w);
+        }
+      }
+    }
+    // ---- hlava: drží se zpříma a dívá se směrem míření; z animace zůstává jen malá část pohybu
+    if(B.Head){
+      for(const [bone, w] of [[B.neck, 0.5], [B.Head, 0.85]]){
+        if(!bone) continue;
+        bone.updateWorldMatrix(true, false);
+        const hp = THREE.MathUtils.clamp(this.pitch, -0.7, 0.7) * (0.75 - 0.2 * A) - 0.06 * THREE.MathUtils.smoothstep(A, 0.3, 0.7) - 0.5 * (this.healW || 0);      // plynule, ne skokem (A kolem 0,5 dřív cukalo hlavou)
+        const f = _a.copy(fwd).multiplyScalar(Math.cos(hp)).addScaledVector(up, Math.sin(hp)).normalize();      // kam hledí (svět)
+        const u = _b.copy(up).addScaledVector(f, -up.dot(f)).normalize(), x = _c.crossVectors(u, f);
+        _q.setFromRotationMatrix(_m.makeBasis(x, u, f));                                 // kost: +z vpřed, +y vzhůru
+        bone.getWorldQuaternion(_wq); _wq.slerp(_q, w);
+        bone.parent.getWorldQuaternion(_pq); bone.quaternion.copy(_pq.invert().multiply(_wq)); bone.updateWorldMatrix(false, true);
+      }
+    }
+  }
+}
+
+/** Přidá k procedurální postavě (root z world.buildSoldier) animovaný model, jakmile se načte. */
+export function attachSoldier(root, team, variant = 0, wid = team === 'us' ? 'm16' : 'ak47'){
+  const vs = variantsOf(team);
+  if(!vs.length) return;
+  const def = typeof variant === 'string' ? (SOLDIER_TEST[variant] || vs[0]) : vs[Math.abs(variant) % vs.length];
+  Promise.all([loadModel(def), loadClips(), def.hands ? rigidHands(wid, def).then(h => h || loadHands(wid)) : loadHands(wid)]).then(async ([scene, clips, hands]) => {
+    let d = def;
+    if(!scene){ d = vs[0]; scene = await loadModel(d); }         // chybějící varianta → základní model
+    if(!scene || !root.parent) return;
+    const ud = root.userData;
+    ud.body.visible = false;
+    const gun = ud.gun; gun.removeFromParent(); gun.scale.setScalar(1);
+    const oldMove = ud.oldMove || globalThis.__mv === 0;      /* srovnání „před": původní klipy + starý výpočet (test-pohyb.html, nebo __mv = 0 před načtením hry) */
+    if(oldMove) clips = Object.fromEntries(Object.entries(clips).map(([k, c]) => [k, c.userData?.raw || c]));
+    ud.rig = new Rig(root, scene, clips, gun, d, hands); ud.rig.wid = wid; if(oldMove) ud.rig.mv = 0;      /* wid: pro doladění úchopu podle zbraně (GRIPW) */
+  });
+}
+
+// ---------------------------------------------------------------- sedící postava beze zbraně (radista ve velitelství, jen ozdoba)
+// Vrací Promise<{ obj, update(dt) } | null>. Postava sedí ve výšce seatH, dívá se ve směru -z objektu obj, nohy a ruce drží inverzní kinematika:
+// pravá ruka ladí vysílačku (bod dial), levá leží na stole (bod rest) a občas zvedne sluchátko k uchu.
+const _sq = new THREE.Quaternion(), _sv = new THREE.Vector3(), _sx = new THREE.Vector3(), _st = new THREE.Vector3(), _sp = new THREE.Vector3();
+/* v65: posádka vrtulníku – crew:1 = bez sluchátka a houpání ruky, lean = předklon trupu, feet = [do strany ×, výška, vpřed] chodidel, head = funkce(t) → [otočení, sklon] hlavy;
+   dial / rest jsou pole čtená každý snímek (dají se za běhu přepisovat – ruce střelce jdou za kulometem) */
+export function seatedSoldier(team, variant = 0, { seatH = 0.46, dial = [0.2, 0.9, -0.5], rest = [-0.22, 0.82, -0.42], crew = 0, lean = 0.16, feet = [1.15, 0.1, -0.46], head = null } = {}){
+  const vs = variantsOf(team); if(!vs.length) return Promise.resolve(null);
+  const def = vs[Math.abs(variant) % vs.length];
+  return loadModel(def).then(scene => {
+    if(!scene) return null;
+    const obj = new THREE.Group(), holder = new THREE.Group(); holder.rotation.y = Math.PI; holder.scale.setScalar(def.h || 1); obj.add(holder);
+    const char = SkeletonUtils.clone(scene); holder.add(char);
+    const B = {}; char.traverse(o => { if(o.isBone) B[o.name] = o; });
+    if(!B.Hips || !B.LeftUpLeg || !B.LeftArm) return null;
+    const restQ = new Map(); for(const b of Object.values(B)) restQ.set(b, b.quaternion.clone());
+    obj.updateMatrixWorld(true);
+    const hipY = B.Hips.getWorldPosition(new THREE.Vector3()).y, footQ = {};
+    for(const n of ['LeftFoot', 'RightFoot']) if(B[n]) footQ[n] = B[n].getWorldQuaternion(new THREE.Quaternion());      // chodidlo naplocho (vůči obj)
+    holder.position.y = seatH + 0.1 - hipY;
+    let t = Math.random()*20, ear = 0;
+    const W = (a, o = _st) => obj.localToWorld(o.set(a[0], a[1], a[2]));
+    const setWQ = (bone, qObj) => { obj.getWorldQuaternion(_sq).multiply(qObj); bone.parent.getWorldQuaternion(_pq); bone.quaternion.copy(_pq.invert().multiply(_sq)); bone.updateWorldMatrix(false, true); };
+    const turn = (bone, ax, ang) => { if(!bone) return; obj.getWorldQuaternion(_sq); _sx.copy(ax).applyQuaternion(_sq); rotateWorld(bone, _q.setFromAxisAngle(_sx, ang)); };
+    const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
+    function update(dt){
+      t += dt; obj.updateMatrixWorld(true);
+      for(const [b, q] of restQ) b.quaternion.copy(q);
+      const call = !crew && (t % 17) > 11.5 && (t % 17) < 15.8; ear += ((call ? 1 : 0) - ear)*Math.min(1, dt*3.2);      // občas zvedne sluchátko
+      turn(B.Spine, X, -lean - Math.sin(t*0.6)*0.025); turn(B.Spine02, X, -lean*0.6);                                 // mírný předklon nad stolem
+      if(head){ const h = head(t); turn(B.Head, Y, h[0]); turn(B.Head, X, h[1]); }
+      else { turn(B.neck, X, -0.12*(1 - ear)); turn(B.Head, Y, Math.sin(t*0.31)*0.22 + ear*0.25); turn(B.Head, X, -0.14*(1 - ear) + Math.sin(t*1.7)*0.02); }
+      holder.updateMatrixWorld(true);
+      for(const [s, sg] of [['Left', 1], ['Right', -1]]){      // model se dívá do +z, holder je otočený – levá noha je na straně -x objektu... strany řeší znaménko sg
+        const up = B[s + 'UpLeg'], lo = B[s + 'Leg'], ft = B[s + 'Foot']; if(!up || !lo || !ft) continue;
+        up.getWorldPosition(_sv); obj.worldToLocal(_sv); const side = _sv.x;
+        ik2(up, lo, ft, W([side*feet[0], feet[1], feet[2] - (sg > 0 ? 0.05 : 0)], _st), obj.getWorldQuaternion(_sq) && _sp.set(0, 1, -0.35).applyQuaternion(_sq));
+        if(footQ[s + 'Foot']) setWQ(ft, footQ[s + 'Foot']);
+      }
+      for(const s of ['Left', 'Right']){
+        const up = B[s + 'Arm'], lo = B[s + 'ForeArm'], hd = B[s + 'Hand']; if(!up || !lo || !hd) continue;
+        up.getWorldPosition(_sv); obj.worldToLocal(_sv); const right = _sv.x > 0;
+        let p;
+        if(right) p = crew ? dial : [dial[0] + Math.sin(t*2.3)*0.012, dial[1] + Math.sin(t*1.1)*0.01, dial[2]];
+        else { B.Head.getWorldPosition(_sv); obj.worldToLocal(_sv); const ex = _sv.x - 0.13, ey = _sv.y + 0.02, ez = _sv.z - 0.1;      // sluchátko k uchu: bod vedle hlavy (podle skutečné polohy hlavy)
+          p = [rest[0] + (ex - rest[0])*ear, rest[1] + (ey - rest[1])*ear, rest[2] + (ez - rest[2])*ear]; }
+        obj.getWorldQuaternion(_sq); ik2(up, lo, hd, W(p, _st), _sp.set(right ? 0.8 : -0.8, -1, 0.5).applyQuaternion(_sq));
+      }
+    }
+    update(0);
+    return { obj, update, bones: B };
+  });
+}

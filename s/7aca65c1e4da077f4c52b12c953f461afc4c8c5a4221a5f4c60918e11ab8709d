@@ -1,0 +1,236 @@
+// ===================================================================
+//  DELTA 67 — dveře, okenice a přelézání (v57, přepracováno ve v58)
+//  map.doors: kind 'door' (jedno křídlo, otevřené stojí kolmo ven a nedá se jím projít) a 'win' (okenice – dvě křídla, otevřené leží na zdi).
+//  Klávesa F při pohledu zblízka přímo na křídlo je otevře / zavře, stav drží server (zprávy 'door' a 'doors').
+//  Zavřené křídlo drží hráče i boty, střely dřevem projdou. Když v cestě někdo stojí, nezavře se.
+//  Okna (map.windows): mezerník těsně u otevřeného okna = prolezení. Ploty (map.props kind 'fence'): mezerník = přelezení.
+//  Při prolézání je zbraň schovaná (game.js: vmRoot.visible).
+// ===================================================================
+import * as THREE from 'three';
+
+export function createDoors({ scene, map, me, send, A, people = ()=>[] }){
+  const D = map.doors || [], WN = map.windows || [], n = D.length;
+  const cur = new Float32Array(n).fill(1);      // 1 = otevřené, 0 = zavřené
+  // křídla: pant (hx, hz), úhel zavřeného (c) a otevřeného (o) křídla, šířka
+  const leaves = [], first = new Int32Array(n + 1);
+  // v61 chýše: okenice je jedna rohož zavěšená nahoře, vyklopená ven a podepřená klackem (flaps); zavřená visí přes okno
+  const flaps = [], flapOf = new Int32Array(n).fill(-1), FLAP_A = 1.05;
+  for(let i = 0; i < n; i++){ const d = D[i], off = d.wt + 0.035; first[i] = leaves.length;
+    if(d.kind === 'win' && d.skin === 'hut'){ flapOf[i] = flaps.length; flaps.push({ i, x:d.x + d.nx*(d.wt + 0.05), z:d.z + d.nz*(d.wt + 0.05), yaw:Math.atan2(d.nx, d.nz) }); }
+    else if(d.kind === 'win'){
+      if(d.ax === 'x'){ const z = d.z + d.nz*off; leaves.push({ i, hx:d.x - d.w/2, hz:z, c:0, o:-d.nz*Math.PI, w:d.w/2 }, { i, hx:d.x + d.w/2, hz:z, c:Math.PI, o:Math.PI + d.nz*Math.PI, w:d.w/2 }); }
+      else { const x = d.x + d.nx*off; leaves.push({ i, hx:x, hz:d.z - d.w/2, c:-Math.PI/2, o:-Math.PI/2 + d.nx*Math.PI, w:d.w/2 }, { i, hx:x, hz:d.z + d.w/2, c:Math.PI/2, o:Math.PI/2 - d.nx*Math.PI, w:d.w/2 }); }
+    } else if(d.ax === 'x') leaves.push({ i, hx:d.x - d.w/2 + 0.02, hz:d.z, c:0, o:-d.nz*Math.PI/2, w:d.w - 0.04 });
+    else leaves.push({ i, hx:d.x, hz:d.z - d.w/2 + 0.02, c:-Math.PI/2, o:-Math.PI/2 + d.nx*Math.PI/2, w:d.w - 0.04 });
+  }
+  first[n] = leaves.length;
+  let im = null, note = '', noteT = 0;
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), scl = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  let fim = null, sim = null; const qx = new THREE.Quaternion(), ax1 = new THREE.Vector3(1, 0, 0), v0 = new THREE.Vector3(), v1 = new THREE.Vector3();
+  /* v63: kdo prolézá oknem chýše, rohož si rukama nadzvedne (jinak by jí prošel hlavou); liftFlap ji drží nahoře, pak spadne */
+  const lift = new Float32Array(n), liftT = new Float64Array(n), FLAP_UP = 1.95;
+  function liftFlap(id, ms = 160){ if(flapOf[id] >= 0) liftT[id] = performance.now() + ms; }
+  /* v63: vykopnutý / prostřelený / shozený klacek spadne na zem pod okno a leží tam, dokud okenici někdo zase neotevře (dropT = začátek pádu) */
+  const dropT = new Float64Array(n), DROP_T = 0.45, F_REDRAW = new Set(), bumpT = new Float64Array(n), v2 = new THREE.Vector3(), v3 = new THREE.Vector3(), qa = new THREE.Quaternion();
+  function dropStick(i){ if(flapOf[i] >= 0 && !dropT[i]) dropT[i] = performance.now(); }
+  function placeFlap(i){ const d = D[i], F = flaps[flapOf[i]], j = flapOf[i], k = cur[i], e0 = k*k*(3 - 2*k), lf = lift[i]*lift[i]*(3 - 2*lift[i]), a0 = 0.04 + (FLAP_A - 0.04)*e0, a = a0 + (FLAP_UP - a0)*lf, e = lf > 0.04 ? 0 : e0, H = d.h + 0.1, top = d.y + d.h + 0.05;
+    pos.set(F.x, top, F.z); q.setFromAxisAngle(up, F.yaw); qx.setFromAxisAngle(ax1, -a); q.multiply(qx); scl.set(d.w + 0.12, H, 1); m4.compose(pos, q, scl); fim.setMatrixAt(j, m4);
+    // klacek: od vnější hrany parapetu ke spodní hraně rohože (jen když je okenice aspoň pootevřená)
+    const tx = -d.nz, tz = d.nx, side = d.w*0.3;
+    if(dropT[i]){      /* padá: z polohy podpěry (při plném otevření) se převrátí ven a dolů a lehne si na zem šikmo podél zdi */
+      const sF = Math.sin(FLAP_A)*H, cF = Math.cos(FLAP_A)*H, kk = Math.min(1, (performance.now() - dropT[i])/1000/DROP_T), g = kk*kk;
+      v0.set(F.x + tx*side + d.nx*0.03, d.y + 0.02, F.z + tz*side + d.nz*0.03); v1.set(F.x + tx*side + d.nx*sF, top - cF, F.z + tz*side + d.nz*sF); const L = v0.distanceTo(v1);
+      if(F.gy === undefined) F.gy = map.height(v0.x + d.nx*0.3, v0.z + d.nz*0.3);
+      v2.set(v0.x + d.nx*0.32, F.gy + 0.018, v0.z + d.nz*0.32); v3.set(tx*0.85 + d.nx*0.5, 0, tz*0.85 + d.nz*0.5).normalize();      // ležící: pata 0,3 m od zdi, klacek šikmo podél zdi
+      v1.sub(v0).normalize(); q.setFromUnitVectors(up, v1); qa.setFromUnitVectors(up, v3); q.slerp(qa, g);
+      pos.lerpVectors(v0, v2, kk); pos.y = v0.y + (v2.y - v0.y)*g; scl.set(1, L, 1); m4.compose(pos, q, scl); sim.setMatrixAt(j, m4); return; }
+    const s = Math.sin(a)*H, c = Math.cos(a)*H;
+    v0.set(F.x + tx*side + d.nx*0.03, d.y + 0.02, F.z + tz*side + d.nz*0.03); v1.set(F.x + tx*side + d.nx*s, top - c, F.z + tz*side + d.nz*s);
+    const L = v0.distanceTo(v1); v1.sub(v0).normalize(); q.setFromUnitVectors(up, v1); scl.set(1, e > 0.25 ? L : 0.0001, 1); m4.compose(v0, q, scl); sim.setMatrixAt(j, m4); }
+  function place(i){ if(flapOf[i] >= 0) return placeFlap(i); const d = D[i], k = cur[i], e = k*k*(3 - 2*k), win = d.kind === 'win';
+    for(let j = first[i]; j < first[i + 1]; j++){ const L = leaves[j];
+      pos.set(L.hx, d.y + (win ? 0.01 : 0.02), L.hz); q.setFromAxisAngle(up, L.c + (L.o - L.c)*e); scl.set(L.w, d.h - (win ? 0.02 : 0.06), win ? 0.7 : 1); m4.compose(pos, q, scl); im.setMatrixAt(j, m4); } }
+  if(flaps.length){
+    const cv = document.createElement('canvas'); cv.width = cv.height = 128; const c = cv.getContext('2d'); c.fillStyle = '#93866a'; c.fillRect(0, 0, 128, 128);
+    for(let y = 0; y < 8; y++) for(let x = 0; x < 8; x++){ const hz = (x + y) % 2 === 0; c.fillStyle = hz ? '#a99b7d' : '#8b7d61'; c.fillRect(x*16 + 1, y*16 + 1, 14, 14); c.fillStyle = 'rgba(60,40,15,.35)';
+      for(let s = 3; s < 16; s += 4){ if(hz) c.fillRect(x*16 + 1, y*16 + s, 14, 1); else c.fillRect(x*16 + s, y*16 + 1, 1, 14); } }
+    c.strokeStyle = '#6b4a22'; c.lineWidth = 7; c.strokeRect(3, 3, 122, 122);      // bambusový rám
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    fim = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 0.035).translate(0, -0.5, 0), new THREE.MeshLambertMaterial({ map:tex }), flaps.length); fim.castShadow = true; fim.receiveShadow = true; fim.frustumCulled = false;
+    sim = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.014, 0.017, 1, 5).translate(0, 0.5, 0), new THREE.MeshLambertMaterial({ color:'#7a5a30' }), flaps.length); sim.castShadow = true; sim.frustumCulled = false;
+    for(const F of flaps){ cur[F.i] = D[F.i].open ? 1 : 0; placeFlap(F.i); }
+    scene.add(fim, sim);
+  }
+  if(leaves.length){
+    const cv = document.createElement('canvas'); cv.width = 128; cv.height = 256; const c = cv.getContext('2d');
+    c.fillStyle = '#b9b3a6'; c.fillRect(0, 0, 128, 256);
+    for(let k = 0; k < 4; k++){ c.fillStyle = `rgba(${40 + k*9},${30 + k*7},${20 + k*4},${0.10 + (k % 2)*0.08})`; c.fillRect(k*32, 0, 32, 256); c.fillStyle = 'rgba(0,0,0,.45)'; c.fillRect(k*32, 0, 2, 256); }
+    for(let k = 0; k < 90; k++){ c.fillStyle = `rgba(0,0,0,${0.03 + Math.random()*0.06})`; c.fillRect(Math.random()*128, Math.random()*256, 1 + Math.random()*2, 12 + Math.random()*50); }
+    c.fillStyle = 'rgba(0,0,0,.28)'; c.fillRect(0, 44, 128, 14); c.fillRect(0, 196, 128, 14);      // svlaky
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const geo = new THREE.BoxGeometry(1, 1, 0.055).translate(0.5, 0.5, 0);
+    im = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ map:tex }), leaves.length); im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false;
+    const col = new THREE.Color();
+    for(let i = 0; i < n; i++){ if(flapOf[i] >= 0) continue; const d = D[i]; cur[i] = d.open ? 1 : 0; place(i);
+      for(let j = first[i]; j < first[i + 1]; j++) im.setColorAt(j, col.set(d.skin === 'hut' ? '#c9a868' : d.kind === 'win' ? '#35584a' : ['#8a6238', '#6f7f5c', '#7d5a3c', '#5f6f7c'][i % 4])); }
+    im.instanceMatrix.needsUpdate = true; if(im.instanceColor) im.instanceColor.needsUpdate = true; scene.add(im);
+  }
+  const say = (t, ms = 1800)=>{ note = t; noteT = performance.now() + ms; };
+  const fwd = ()=>[-Math.sin(me.yaw), -Math.cos(me.yaw)];
+
+  function onMsg(m){
+    if(m.t === 'doors'){ const closed = new Set(m.c || []), part = new Map(m.p || []); for(const d of D) map.setDoor(d.id, !closed.has(d.id), part.has(d.id) ? part.get(d.id) : undefined); }
+    else if(m.t === 'door'){ const d = D[m.id]; if(!d) return;
+      if(m.blk){ say(d.kind === 'win' ? 'V okně někdo je – nejde zavřít' : 'V cestě dveří někdo stojí'); try { A.click(500, 0.06, 0.2); } catch {} return; }
+      if(m.by !== undefined && m.by === me.id && performance.now() - pushAt < 400) return;      // v63 ozvěna vlastního tlačení – křídlo už je na místě (jinak by poskakovalo zpět)
+      if(!m.c && flapOf[d.id] >= 0){ dropT[d.id] = 0; F_REDRAW.add(d.id); }      /* znovu otevřená okenice: klacek je zase pod rohoží */
+      if(m.c && (m.shot || m.kick)) dropStick(d.id);
+      map.setDoor(d.id, !m.c, m.a); if(!m.c && d.kind !== 'win' && d.oi >= 0 && cur[d.id] < 1) map.colliders[d.oi].off = true;      // v62 otvírané křídlo zatím nikoho neodstrčí (zastaví se o něj)
+      if(m.by !== undefined) return;      // zastavení / tlačení křídla: bez cvaknutí kliky
+      if(m.shot || m.kick){ fast[d.id] = 1; const dist = Math.hypot(d.x - me.pos.x, d.z - me.pos.z); if(dist < 40 && !me.inTunnel){ try { A.click(140, 0.14*(1 - dist/40), 0.12); setTimeout(()=>A.click(110, 0.12*(1 - dist/40), 0.18), 170); } catch {} } return; }      // v63 prostřelený klacek: rohož spadne (rychleji než při zavírání rukou)
+      const dist = Math.hypot(d.x - me.pos.x, d.z - me.pos.z); if(dist < 30 && !me.inTunnel){ try { A.click(m.c ? 210 : 320, 0.09*(1 - dist/30), m.c ? 0.16 : 0.3); } catch {} } }
+  }
+  // na co se hráč zblízka dívá: střed křídla (zavřeného i otevřeného) nejblíž ose pohledu
+  function near(){
+    if(!me.alive || me.inTunnel || me.vault) return null;
+    const cp = Math.cos(me.pitch), fx = -Math.sin(me.yaw)*cp, fy = Math.sin(me.pitch), fz = -Math.cos(me.yaw)*cp, ex = me.pos.x, ey = me.pos.y + (me.eye || 1.6), ez = me.pos.z;
+    let best = null, bc = 0.9;      // kosinus úhlu od osy pohledu (≈ 26°)
+    for(const d of D){ if(Math.abs(d.x - ex) > 3.2 || Math.abs(d.z - ez) > 3.2 || Math.abs(me.pos.y - d.y) > 2.2) continue;
+      const pts = [[d.x, d.y + d.h/2, d.z]];
+      if(d.open && d.kind !== 'win' && flapOf[d.id] < 0){ const L = leaves[first[d.id]], k = cur[d.id], e = k*k*(3 - 2*k), ang = L.c + (L.o - L.c)*e; pts.push([L.hx + Math.cos(ang)*L.w/2, d.y + d.h/2, L.hz - Math.sin(ang)*L.w/2]); }      // v63: střed křídla, jak právě stojí (i pootevřeného)
+      for(const p of pts){ const dx = p[0] - ex, dy = p[1] - ey, dz = p[2] - ez, L = Math.hypot(dx, dy, dz); if(L > 2.4) continue;
+        const cs = L < 0.45 ? 1 : (dx*fx + dy*fy + dz*fz)/L; if(cs > bc){ bc = cs; best = d; } } }
+    return best;
+  }
+  // v61: zavřenou okenici chýše otevře jen ten, kdo stojí venku (podepře ji klackem)
+  const inside = d=>(me.pos.x - d.x)*d.nx + (me.pos.z - d.z)*d.nz < 0, hutWin = d=>d.kind === 'win' && d.skin === 'hut';
+  function keyF(){ const d = near(); if(!d) return false; if(hutWin(d) && !d.open && inside(d)){ say('Okenice jde otevřít jen zvenku'); return true; } send({ t:'door', id:d.id }); return true; }
+
+  // ---- okna a ploty
+  function vaultTarget(){
+    if(!me.alive || me.inTunnel || !me.onGround || me.prone || me.swim || me.vault || me.onLadder) return null; const [fx, fz] = fwd();
+    for(const w of WN){ if(Math.abs(me.pos.x - w.x) > 2 || Math.abs(me.pos.z - w.z) > 2 || Math.abs(me.pos.y - w.y) > 0.4) continue;
+      if(w.door !== undefined && D[w.door] && !D[w.door].open) continue;      // zavřenými okenicemi se neleze
+      const dx = me.pos.x - w.x, dz = me.pos.z - w.z, s = dx*w.nx + dz*w.nz, t = w.ax === 'x' ? dx : dz, sg = s >= 0 ? 1 : -1;
+      if(Math.abs(s) > 1.0 || Math.abs(t) > w.w/2 - 0.1 || -(fx*w.nx + fz*w.nz)*sg < 0.55) continue;
+      const hw = w.door !== undefined && D[w.door] && hutWin(D[w.door]);
+      if(hw && s >= 0) continue;      /* v63 (Filip): oknem chýše se dá jen vyskočit ven (rohož visí venku), dovnitř ne */
+      const lim = Math.max(0, w.w/2 - 0.34), tt = Math.max(-lim, Math.min(lim, t)), os = -sg*(hw ? 1.05 : 0.72);      /* z chýše dál od zdi, ať padající rohož mine hlavu */
+      const tx = w.x + w.nx*os + (w.ax === 'x' ? tt : 0), tz = w.z + w.nz*os + (w.ax === 'x' ? 0 : tt);
+      const c = map.collide(tx, tz, w.y, 0.3, 1.1); if(Math.hypot(c[0] - tx, c[1] - tz) > 0.35) continue;
+      return { y:w.y, to:[c[0], c[1]], mid:[w.x + (w.ax === 'x' ? tt : 0), w.z + (w.ax === 'x' ? 0 : tt)], eye:-0.36, what:'okno', shut:w.door !== undefined && D[w.door] && hutWin(D[w.door]) ? w.door : -1 }; }
+    for(const p of map.props){ if(p.kind !== 'fence' || Math.abs(me.pos.x - p.x) > 7 || Math.abs(me.pos.z - p.z) > 7 || Math.abs(me.pos.y - p.y) > 0.5) continue;
+      const ax = p.w > p.d, L = Math.max(p.w, p.d), dx = me.pos.x - p.x, dz = me.pos.z - p.z, s = ax ? dz : dx, t = ax ? dx : dz, sg = s >= 0 ? 1 : -1, nx = ax ? 0 : 1, nz = ax ? 1 : 0;
+      if(Math.abs(s) > 1.0 || Math.abs(t) > L/2 - 0.05 || -(fx*nx + fz*nz)*sg < 0.55) continue;
+      const tx = p.x + (ax ? t : -sg*0.8), tz = p.z + (ax ? -sg*0.8 : t), c = map.collide(tx, tz, p.y, 0.3, 1.1); if(Math.hypot(c[0] - tx, c[1] - tz) > 0.35) continue;
+      return { y:me.pos.y, to:[c[0], c[1]], mid:[p.x + (ax ? t : 0), p.z + (ax ? 0 : t)], eye:0.32, what:'plot', T:JUMP_HI }; }
+    // v62 zábradlí mostu: čelem k němu se dá přelézt (hráč pak spadne do řeky nebo na břeh)
+    for(const i of map.nearby(me.pos.x, me.pos.z, 1.5)){ const c = map.colliders[i]; if(c.k !== 'rail' || c.off || c.t !== 'b' || me.pos.y < c.y1 - 0.3 || me.pos.y > c.y2 - 0.5) continue;
+      const ax = (c.x2 - c.x1) > (c.z2 - c.z1), cz = ax ? (c.z1 + c.z2)/2 : (c.x1 + c.x2)/2, s = (ax ? me.pos.z : me.pos.x) - cz, t = ax ? me.pos.x : me.pos.z, sg = s >= 0 ? 1 : -1, nx = ax ? 0 : 1, nz = ax ? 1 : 0;
+      if(Math.abs(s) > 1.0 || t < (ax ? c.x1 : c.z1) + 0.2 || t > (ax ? c.x2 : c.z2) - 0.2 || -(fx*nx + fz*nz)*sg < 0.55) continue;
+      const tx = ax ? t : cz - sg*0.85, tz = ax ? cz - sg*0.85 : t;
+      return { y:me.pos.y, to:[tx, tz], mid:[ax ? t : cz, ax ? cz : t], eye:0.32, what:'plot', T:c.y2 - me.pos.y >= 1.0 ? JUMP_HI : JUMP_T }; }
+    // v59 vylezení na překážku (pytle, bedny, studna): čelem k ní, vršek 0,7–1,8 m nad nohama a nahoře je místo
+    if(map.climbTop && !me.crouch) for(const d of [0.5, 0.7, 0.9, 1.15, 1.4]){      /* 1,15 a 1,4 m: balvany mají šikmé boky, vršek začíná dál od kraje */ const px = me.pos.x + fx*d, pz = me.pos.z + fz*d, top = map.climbTop(px, pz, me.pos.y); if(top === null) continue;
+      let tx = px + fx*0.3, tz = pz + fz*0.3; const t2 = map.climbTop(tx, tz, me.pos.y); if(t2 === null || Math.abs(t2 - top) > 0.2){ tx = px + fx*0.08; tz = pz + fz*0.08; }
+      const cl = map.ceilAt(tx, tz, top); if(cl !== null && cl < top + 1.2) return null;
+      const c = map.collide(tx, tz, top, 0.3, 1.1); if(Math.hypot(c[0] - tx, c[1] - tz) > 0.25) return null;
+      return { y:me.pos.y, y1:top + 0.02, to:[tx, tz], mid:[me.pos.x, me.pos.z], eye:-0.3, what:'nahoru', T:1.1 }; }
+    return null;
+  }
+  /** Mezerník: u okna nebo plotu čelem k němu začne hráč prolézat / přelézat. Vrací true, pokud se leze (skok se pak neprovede). */
+  function tryVault(){ const v = vaultTarget(); if(!v) return false;
+    me.vault = { t:0, from:[me.pos.x, me.pos.z], mid:v.mid, to:v.to, y:v.y, y1:v.y1, eye:v.eye, T:v.T || VAULT_T, lin:v.what === 'plot', shut:v.shut ?? -1 }; me.vel.set(0, 0, 0); try { A.move('crawl', 0.8); } catch {} return true; }
+  const VAULT_T = 1.1;      /* okno: nasnímaný proskok (vaultwin v soldiers.js) */      // v58: pomaleji (dřív 0,75 s)
+  const JUMP_HI = 0.85;      /* překážka od 1 m (plot 1,1 m): přeskok z rozběhu s jednou rukou na plotě (vaulthigh); nižší: pomalejší s oporou (vaultside). Časy = VS v soldiers.js */
+  const JUMP_T = 1.3;      // v63: plot a zábradlí = nasnímaný přeskok s oporou ruky (klip anim_vaultside, VS_T v soldiers.js)
+  function vaultStep(dt){ const v = me.vault; if(!v) return; v.t += dt/v.T; const k = Math.min(1, v.t), e = v.lin ? k : k*k*(3 - 2*k);      /* přeskok plotu běží rovnoměrně (ruka ostatním sedí na plotě), okno s rozjezdem a dojezdem */
+    if(v.y1 !== undefined){ const ky = Math.min(1, k/0.62), sy = ky*ky*(3 - 2*ky), kx = Math.max(0, (k - 0.38)/0.62), sx = kx*kx*(3 - 2*kx);      // vylezení: nejdřív nahoru (ruce na hraně), pak dopředu
+      me.pos.x = v.from[0] + (v.to[0] - v.from[0])*sx; me.pos.z = v.from[1] + (v.to[1] - v.from[1])*sx; me.pos.y = v.y + (v.y1 - v.y)*sy; me.vel.set(0, 0, 0); me.onGround = true;
+      me.vaultEye = v.eye*Math.sin(Math.PI*k); if(k >= 1){ me.vault = null; me.vaultEye = 0; me.onGround = false; me.vaultEnd = performance.now(); } return; }
+    const a = e < 0.5 ? v.from : v.mid, b = e < 0.5 ? v.mid : v.to, u = e < 0.5 ? e*2 : (e - 0.5)*2;
+    me.pos.x = a[0] + (b[0] - a[0])*u; me.pos.z = a[1] + (b[1] - a[1])*u; me.pos.y = v.y; me.vel.set(0, 0, 0); me.onGround = true;
+    me.vaultEye = v.eye*Math.sin(Math.PI*k);
+    /* v63 (Filip): ven z chýše nohama napřed – nohy vykopnou klacek (k 0,25), rohož drží na zádech, dokud není venku, pak spadne a okno je zavřené */
+    if(v.shut >= 0 && k > 0.2 && k < 0.93) liftFlap(v.shut);
+    if(v.shut >= 0 && k >= 0.25 && !v.kicked){ v.kicked = true; if(D[v.shut].open) send({ t:'door', id:v.shut, kick:1 }); }
+    if(k >= 1){ me.vault = null; me.vaultEye = 0; me.onGround = false; me.vaultEnd = performance.now(); } }
+
+  /* v62 (hlášení): křídlo dveří se zastaví o člověka v cestě.
+     v63 (hlášení): a tam zůstane – když ho zastavím já, pošlu serveru, kde stojí (dřív po odchodu člověka dojelo až do konce).
+     Do pootevřeného i otevřeného křídla jde vejít: hráč ho tlačí před sebou – víc otevře nebo přivře podle strany, ze které jde. Zavřené (dobouchnuté) se tlačením neotevře. */
+  const stuck = new Uint8Array(n), fast = new Uint8Array(n); let ppl = [], pushAt = 0, pushSent = 0, pushId = -1;
+  /* v63 (požadavek): zásah klacku, který podpírá otevřenou okenici chýše – vrací id okna nebo -1. Střela letí dál (klacek je tenký).
+     Paprsek o + d·t (t do maxT) proti úsečce klacku (stejná jako v placeFlap), tolerance 4 cm. */
+  const _a = new THREE.Vector3(), _b = new THREE.Vector3();
+  function stickHit(o, dir, maxT){
+    for(const F of flaps){ const i = F.i, d = D[i]; if(!d.open || cur[i] < 0.9) continue;
+      if(Math.hypot(F.x - o.x, F.z - o.z) > maxT + 2) continue;
+      const k = cur[i], e = k*k*(3 - 2*k), a = 0.04 + (FLAP_A - 0.04)*e, H = d.h + 0.1, top = d.y + d.h + 0.05, s = Math.sin(a)*H, c = Math.cos(a)*H, tx = -d.nz, tz = d.nx, side = d.w*0.3;
+      _a.set(F.x + tx*side + d.nx*0.03, d.y + 0.02, F.z + tz*side + d.nz*0.03); _b.set(F.x + tx*side + d.nx*s, top - c, F.z + tz*side + d.nz*s).sub(_a);      // začátek klacku a jeho směr (délka)
+      // nejbližší body paprsku a úsečky
+      const wx = o.x - _a.x, wy = o.y - _a.y, wz = o.z - _a.z, bb = _b.dot(_b), db = dir.x*_b.x + dir.y*_b.y + dir.z*_b.z, dw = dir.x*wx + dir.y*wy + dir.z*wz, bw = _b.x*wx + _b.y*wy + _b.z*wz, den = bb - db*db;
+      let sc = den > 1e-9 ? (bw - dw*db)/den : 0; sc = Math.max(0, Math.min(1, sc)); let t = sc*db - dw; if(t < 0 || t > maxT) continue;
+      sc = Math.max(0, Math.min(1, (t*db + bw)/bb)); t = Math.max(0, sc*db - dw);
+      const px = o.x + dir.x*t - (_a.x + _b.x*sc), py = o.y + dir.y*t - (_a.y + _b.y*sc), pz = o.z + dir.z*t - (_a.z + _b.z*sc);
+      if(px*px + py*py + pz*pz < 0.04*0.04 && t <= maxT) return i; }
+    return -1; }
+  function leafHits(i, k, who = ppl){ const d = D[i], L = leaves[first[i]], e = k*k*(3 - 2*k), a = L.c + (L.o - L.c)*e, ux = Math.cos(a), uz = -Math.sin(a);
+    for(const p of who){ if(p[1] > d.y + d.h || p[1] < d.y - 1.8) continue; const px = p[0] - L.hx, pz = p[2] - L.hz, s = Math.max(L.w*0.12, Math.min(L.w, px*ux + pz*uz));
+      if(Math.hypot(px - ux*s, pz - uz*s) < 0.3) return true; } return false; }
+  const PUSH_W = 1.9;      // rad/s – jak rychle hráč křídlo odtlačí
+  function pushStep(dt){
+    const v = Math.hypot(me.vel.x, me.vel.z), now = performance.now();
+    const done = ()=>{ if(pushId >= 0){ send({ t:'door', id:pushId, a:D[pushId].a }); pushId = -1; } };
+    if(!me.alive || me.vault || v < 0.5){ done(); return; }
+    for(let i = 0; i < n; i++){ const d = D[i]; if(d.kind === 'win' || flapOf[i] >= 0 || !d.open || Math.abs(cur[i] - (d.a ?? 1)) > 0.02 || Math.abs(d.x - me.pos.x) > 2.2 || Math.abs(d.z - me.pos.z) > 2.2 || Math.abs(me.pos.y - d.y) > 1.2) continue;
+      const L = leaves[first[i]], k = cur[i], e = k*k*(3 - 2*k), ang = L.c + (L.o - L.c)*e, ux = Math.cos(ang), uz = -Math.sin(ang);
+      const px = me.pos.x - L.hx, pz = me.pos.z - L.hz, s = Math.max(0, Math.min(L.w, px*ux + pz*uz)), qx = px - ux*s, qz = pz - uz*s, dist = Math.hypot(qx, qz);
+      if(s < L.w*0.15 || dist > 0.5 || dist < 1e-4) continue;
+      const nx = qx/dist, nz = qz/dist, into = -(me.vel.x*nx + me.vel.z*nz)/v; if(into < 0.4) continue;      // jde do křídla (ne podél)
+      const dux = -Math.sin(ang), duz = -Math.cos(ang), sg = Math.sign(-(dux*nx + duz*nz)); if(!sg) continue;      // křídlo uhne od hráče
+      let ne = e + sg*PUSH_W*dt*into/(L.o - L.c)*Math.sign(L.o - L.c); ne = Math.max(0, Math.min(1, ne));
+      const na = ne >= 1 ? 1 : ne <= 0 ? 0 : 0.5 - Math.sin(Math.asin(1 - 2*ne)/3);      // z úhlu zpět na otevření (inverze smoothstep)
+      if(Math.abs(na - k) < 1e-4) continue;
+      if(leafHits(i, na, ppl.slice(0, -1))) continue;      // na druhé straně někdo stojí
+      map.setDoor(i, na > 0, na); cur[i] = na; place(i); if(im) im.instanceMatrix.needsUpdate = true; pushAt = now;
+      if(pushId !== i){ done(); pushId = i; } if(now - pushSent > 100 || na === 0 || na === 1){ pushSent = now; send({ t:'door', id:i, a:na }); }
+      return; }
+    if(now - pushAt > 150) done(); }
+  function update(dt){
+    if(!im && !fim) return; let ch = false, chF = false;
+    ppl = people(); if(me.alive) ppl.push([me.pos.x, me.pos.y, me.pos.z]); pushStep(dt);
+    for(let i = 0; i < n; i++){ const door = flapOf[i] < 0 && D[i].kind !== 'win', tg = door ? (D[i].a ?? (D[i].open ? 1 : 0)) : D[i].open ? 1 : 0;
+      if(cur[i] === tg){ stuck[i] = 0; fast[i] = 0; continue; } const st = dt/(fast[i] ? 0.16 : 0.4), nk = tg > cur[i] ? Math.min(tg, cur[i] + st) : Math.max(tg, cur[i] - st);
+      if(door && leafHits(i, nk)){      // zaseknuté o člověka
+        if(!stuck[i] && me.alive && leafHits(i, nk, [[me.pos.x, me.pos.y, me.pos.z]])){ map.setDoor(i, cur[i] > 0, cur[i]); send({ t:'door', id:i, a:cur[i] }); }      // v63 zastavilo se o mě: tady zůstane
+        stuck[i] = 1; continue; }
+      stuck[i] = 0; cur[i] = nk; place(i); if(flapOf[i] >= 0) chF = true; else ch = true;
+      if(door && D[i].open && nk >= 1 && D[i].oi >= 0) map.colliders[D[i].oi].off = false; }      // kolize otevřeného křídla platí, až je opravdu otevřené
+    /* rohož je nahoře, když oknem někdo leze, a zůstane opřená o toho, kdo pod ní venku stojí (dřív mu procházela hlavou); spadne, až odejde.
+       v63 (Filip): kdo do otevřené okenice zvenku vrazí (jde proti zdi vestoje), shodí klacek – rohož spadne a okno se zavře */
+    { const now = performance.now(); for(const F of flaps){ const i = F.i, d = D[i]; let tg = now < liftT[i] ? 1 : 0;
+        if(d.open && cur[i] > 0.9 && me.alive && !me.vault && !me.crouch && !me.prone && now > (bumpT[i] || 0)){ const s = (me.pos.x - d.x)*d.nx + (me.pos.z - d.z)*d.nz, t = d.ax === 'x' ? me.pos.x - d.x : me.pos.z - d.z, vin = -(me.vel.x*d.nx + me.vel.z*d.nz);
+          if(s > 0.1 && s < 0.98 && Math.abs(t) < d.w/2 + 0.2 && me.pos.y < d.y - 0.4 && me.pos.y > d.y - 1.4 && vin > 0.9){ bumpT[i] = now + 600; send({ t:'door', id:i, kick:1 }); } }
+        if(dropT[i] && now - dropT[i] < DROP_T*1000 + 60){ placeFlap(i); chF = true; }
+        if(F_REDRAW.delete(i)){ placeFlap(i); chF = true; }
+        if(!tg && d.open) for(const p of ppl){ const s = (p[0] - d.x)*d.nx + (p[2] - d.z)*d.nz; if(s < 0.05 || s > 1.12 || p[1] > d.y - 0.4 || p[1] < d.y - 1.4) continue;
+          const t = d.ax === 'x' ? p[0] - d.x : p[2] - d.z; if(Math.abs(t) < d.w/2 + 0.28){ tg = 1; break; } }
+        if(lift[i] === tg) continue;
+        lift[i] = tg > lift[i] ? Math.min(1, lift[i] + dt*9) : Math.max(0, lift[i] - dt*3.2); placeFlap(i); chF = true; } }
+    if(ch && im) im.instanceMatrix.needsUpdate = true;
+    if(chF){ fim.instanceMatrix.needsUpdate = true; sim.instanceMatrix.needsUpdate = true; }
+  }
+  function hint(){
+    if(!me.alive) return ''; if(performance.now() < noteT) return note;
+    const d = near(); if(d && hutWin(d) && !d.open && inside(d)) return 'Okenice jde otevřít jen zvenku';
+    const dh = d ? `<b>[F]</b> ${d.open ? 'zavřít' : 'otevřít'} ${d.kind === 'win' ? 'okenice' : 'dveře'}` : '';
+    const vh = vaultHint(); return dh && vh ? dh + ' · ' + vh : dh || vh;      /* u otevřeného okna obojí: zavřít okenice i prolézt */
+  }
+  function vaultHint(){
+    const v = vaultTarget(); if(v){ const w = me.vaultWait || 0, n = Math.round(w * 10), key = me.vaultHold > 0 ? 'drž <b>[Mezerník]</b>' + (w > 0 ? ' <span style="letter-spacing:-1px">' + '█'.repeat(n) + '░'.repeat(10 - n) + '</span>' : '') : '<b>[Mezerník]</b>';
+      return key + (v.what === 'plot' ? ' přelézt' : v.what === 'nahoru' ? ' vylézt nahoru' : ' prolézt oknem'); }
+    return '';
+  }
+  return { onMsg, update, keyF, hint, tryVault, vaultStep, near, vaultTarget, stickHit, liftFlap,state:()=>({ n, closed:D.filter(d=>!d.open).length, windows:WN.length, leaves:leaves.length }) };
+}

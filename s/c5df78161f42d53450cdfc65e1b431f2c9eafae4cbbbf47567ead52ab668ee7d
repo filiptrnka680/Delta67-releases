@@ -1,0 +1,164 @@
+// Procedurální 3D modely předmětů (kouřovnice, lékárnička, obvaz, svítilna). Slouží:
+//  – k vykreslení ikon do public/icons/*.png (tools: stránka public/_icons.html se spouští jen při výrobě ikon),
+//  – ve hře jako model v ruce a na zemi.
+// Rozměry v metrech, osa Y nahoru. lite = levnější Lambertův materiál (ve hře), jinak PBR (ikony).
+import * as THREE from 'three';
+import { SMOKE_COLORS, ITEMS } from './map.js';
+
+function canvasTex(w, h, draw, srgb = true){
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); draw(g, w, h);
+  const t = new THREE.CanvasTexture(c); if(srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+}
+function noise(g, w, h, a = 0.08, n = 1800){
+  for(let i=0;i<n;i++){ g.fillStyle = `rgba(${Math.random()<0.5?0:255},${Math.random()<0.5?0:255},${Math.random()<0.5?0:255},${Math.random()*a})`; g.fillRect(Math.random()*w, Math.random()*h, 1+Math.random()*2, 1+Math.random()*2); }
+}
+function scratches(g, w, h, n = 40, col = 'rgba(220,220,200,0.22)'){
+  g.strokeStyle = col; g.lineWidth = 1;
+  for(let i=0;i<n;i++){ const x = Math.random()*w, y = Math.random()*h, l = 4 + Math.random()*22, a = Math.random()*Math.PI; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a)*l, y + Math.sin(a)*l); g.stroke(); }
+}
+function mat(lite, o){
+  if(lite){ const { roughness, metalness, emissiveIntensity, ...r } = o; return new THREE.MeshLambertMaterial(r); }
+  return new THREE.MeshStandardMaterial({ roughness:0.7, metalness:0, ...o });
+}
+const cyl = (rt, rb, h, seg = 24) => new THREE.CylinderGeometry(rt, rb, h, seg);
+function mesh(geo, m, x = 0, y = 0, z = 0){ const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; o.receiveShadow = true; return o; }
+
+// ------------------------------------------------------------- kouřová granát M18 (barva podle víčka a pruhu)
+export function buildSmoke(col = 'white', lite = false){
+  const g = new THREE.Group(), hex = (SMOKE_COLORS[col] || SMOKE_COLORS.white)[1];
+  const body = canvasTex(256, 128, (c, w, h)=>{
+    c.fillStyle = '#5b6340'; c.fillRect(0, 0, w, h);
+    const gr = c.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(255,255,255,0.10)'); gr.addColorStop(1, 'rgba(0,0,0,0.18)'); c.fillStyle = gr; c.fillRect(0, 0, w, h);
+    noise(c, w, h, 0.10, 2500); scratches(c, w, h, 50);
+    c.fillStyle = hex; c.fillRect(0, h*0.10, w, h*0.13);                                  // barevný pruh dle kouře
+    c.fillStyle = 'rgba(0,0,0,0.25)'; c.fillRect(0, h*0.10, w, 2); c.fillRect(0, h*0.23 - 2, w, 2);
+    c.fillStyle = '#e8e2c0'; c.font = 'bold 15px Arial'; c.textAlign = 'center';
+    c.fillText('SMOKE', w*0.25, h*0.52); c.fillText('SMOKE', w*0.75, h*0.52);
+    c.font = '11px Arial'; c.fillText('GRENADE · HC · M18', w*0.25, h*0.68); c.fillText('GRENADE · HC · M18', w*0.75, h*0.68);
+    c.fillStyle = hex; c.font = 'bold 13px Arial'; c.fillText((SMOKE_COLORS[col]||[''])[0].toUpperCase() === 'BÍLÁ' ? 'WHITE' : col.toUpperCase(), w*0.25, h*0.86); c.fillText(col.toUpperCase(), w*0.75, h*0.86);
+  });
+  const mBody = mat(lite, { map:body, roughness:0.6, metalness:0.25 });
+  const mMetal = mat(lite, { color:'#8d9189', roughness:0.35, metalness:0.9 });
+  const mDark = mat(lite, { color:'#26282a', roughness:0.5, metalness:0.7 });
+  const mCap = mat(lite, { color:hex, roughness:0.5, metalness:0.2 });
+  g.add(mesh(cyl(0.0315, 0.0315, 0.125), mBody, 0, 0, 0));
+  g.add(mesh(cyl(0.0295, 0.0315, 0.008), mDark, 0, -0.0665, 0));                    // spodní lem
+  g.add(mesh(cyl(0.0325, 0.0325, 0.006), mMetal, 0, 0.0315, 0));                     // horní lem
+  g.add(mesh(cyl(0.0225, 0.0315, 0.016), mCap, 0, 0.0675, 0));                       // barevné víčko
+  g.add(mesh(cyl(0.0135, 0.0165, 0.024), mMetal, 0, 0.087, 0));                      // zápalník
+  g.add(mesh(cyl(0.011, 0.011, 0.012), mDark, 0, 0.1045, 0));
+  const spoon = mesh(new THREE.BoxGeometry(0.014, 0.088, 0.004), mMetal, 0.0285, 0.052, 0);   // pojistná páka
+  spoon.rotation.z = -0.07; g.add(spoon);
+  const hook = mesh(new THREE.BoxGeometry(0.03, 0.006, 0.004), mMetal, 0.016, 0.098, 0); g.add(hook);
+  const ring = mesh(new THREE.TorusGeometry(0.0125, 0.0018, 8, 20), mMetal, -0.004, 0.112, 0); ring.rotation.y = Math.PI/2; ring.rotation.x = 0.4; g.add(ring);
+  const pin = mesh(cyl(0.0012, 0.0012, 0.034, 6), mMetal, -0.001, 0.099, 0); pin.rotation.z = Math.PI/2; g.add(pin);
+  return g;
+}
+
+// ------------------------------------------------------------- lékárnička (olivová brašna s křížem)
+export function buildMedkit(lite = false){
+  const g = new THREE.Group();
+  const face = canvasTex(256, 192, (c, w, h)=>{
+    c.fillStyle = '#58603a'; c.fillRect(0, 0, w, h); noise(c, w, h, 0.12, 3500); scratches(c, w, h, 60, 'rgba(230,230,200,0.14)');
+    c.strokeStyle = 'rgba(0,0,0,0.35)'; c.lineWidth = 3; c.strokeRect(6, 6, w-12, h-12);
+    c.fillStyle = '#e9e4cf'; c.fillRect(w*0.5-46, h*0.5-46, 92, 92);
+    c.fillStyle = '#b1302a'; c.fillRect(w*0.5-8, h*0.5-34, 16, 68); c.fillRect(w*0.5-34, h*0.5-8, 68, 16);
+    c.fillStyle = '#d9d3b2'; c.font = 'bold 13px Arial'; c.textAlign = 'center'; c.fillText('FIRST AID KIT', w*0.5, h-14); c.fillText('FIELD · MEDICAL', w*0.5, 22);
+  });
+  const side = canvasTex(128, 128, (c, w, h)=>{ c.fillStyle = '#4c5433'; c.fillRect(0, 0, w, h); noise(c, w, h, 0.12, 1200); scratches(c, w, h, 20); });
+  const mFace = mat(lite, { map:face, roughness:0.85 }), mSide = mat(lite, { map:side, roughness:0.85 }), mMetal = mat(lite, { color:'#a9aaa2', roughness:0.3, metalness:0.9 }), mStrap = mat(lite, { color:'#3a3d2a', roughness:0.9 });
+  const box = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.085, 0.16), [mSide, mSide, mSide, mSide, mFace, mSide]); box.castShadow = true; box.receiveShadow = true; g.add(box);
+  const lid = mesh(new THREE.BoxGeometry(0.244, 0.012, 0.164), mSide, 0, 0.0, 0); lid.visible = false; g.add(lid);
+  for(const x of [-0.07, 0.07]){ g.add(mesh(new THREE.BoxGeometry(0.03, 0.09, 0.168), mStrap, x, 0, 0)); }          // popruhy kolem
+  for(const x of [-0.07, 0.07]) g.add(mesh(new THREE.BoxGeometry(0.018, 0.016, 0.006), mMetal, x, 0.012, 0.086));    // přezky
+  const handle = mesh(new THREE.TorusGeometry(0.035, 0.005, 8, 16, Math.PI), mStrap, 0, 0.043, 0); handle.rotation.y = Math.PI/2; g.add(handle);
+  g.rotation.x = -Math.PI/2; const o = new THREE.Group(); o.add(g); g.position.y = 0; return o;          // víko směrem k pozorovateli (osa +z), po otočení čelem
+}
+
+// ------------------------------------------------------------- polní obvaz (balíček s gázou)
+export function buildBandage(lite = false){
+  const g = new THREE.Group();
+  const wrap = canvasTex(256, 128, (c, w, h)=>{ c.fillStyle = '#7b7448'; c.fillRect(0, 0, w, h); noise(c, w, h, 0.15, 2500);
+    c.fillStyle = '#2c2a18'; c.font = 'bold 14px Arial'; c.textAlign = 'center'; c.fillText('DRESSING', w*0.5, 50); c.fillText('FIELD · FIRST AID', w*0.5, 72);
+    c.fillStyle = '#9b2c26'; c.fillRect(w*0.5-4, 86, 8, 26); c.fillRect(w*0.5-13, 95, 26, 8); });
+  const mWrap = mat(lite, { map:wrap, roughness:0.95 });
+  const gauze = canvasTex(128, 64, (c, w, h)=>{ c.fillStyle = '#eee9d4'; c.fillRect(0, 0, w, h); c.strokeStyle = 'rgba(120,110,80,0.35)'; for(let i=0;i<w;i+=3){ c.beginPath(); c.moveTo(i, 0); c.lineTo(i, h); c.stroke(); } for(let j=0;j<h;j+=3){ c.beginPath(); c.moveTo(0, j); c.lineTo(w, j); c.stroke(); } });
+  const mG = mat(lite, { map:gauze, roughness:1 });
+  const pack = mesh(new THREE.BoxGeometry(0.11, 0.03, 0.07), mWrap, -0.03, 0, 0); g.add(pack);
+  const roll = mesh(cyl(0.03, 0.03, 0.07, 28), mG, 0.05, 0.015, 0); roll.rotation.x = Math.PI/2; g.add(roll);
+  const core = mesh(cyl(0.012, 0.012, 0.072, 16), mat(lite, { color:'#d8d2b8' }), 0.05, 0.015, 0); core.rotation.x = Math.PI/2; g.add(core);
+  const tail = mesh(new THREE.BoxGeometry(0.045, 0.002, 0.07), mG, 0.06, -0.012, 0.0); g.add(tail);
+  g.rotation.y = -0.4; const o = new THREE.Group(); o.add(g); return o;
+}
+
+// ------------------------------------------------------------- svítilna M-1950 (zalomená, americká)
+export function buildFlashlight(lite = false){
+  const g = new THREE.Group();
+  const bodyTex = canvasTex(128, 64, (c, w, h)=>{ c.fillStyle = '#5c6440'; c.fillRect(0, 0, w, h); noise(c, w, h, 0.12, 1400); scratches(c, w, h, 24); });
+  const mBody = mat(lite, { map:bodyTex, roughness:0.55, metalness:0.35 }), mMetal = mat(lite, { color:'#b4b5ad', roughness:0.3, metalness:0.95 }), mDark = mat(lite, { color:'#1d1f1a', roughness:0.6, metalness:0.4 });
+  const mLens = mat(lite, { color:'#fff4cc', emissive:'#ffe9a0', emissiveIntensity:0.7, roughness:0.1, metalness:0.0 });
+  const mRed = mat(lite, { color:'#a8322b', roughness:0.5 });
+  g.add(mesh(new THREE.BoxGeometry(0.052, 0.17, 0.034), mBody, 0, 0, 0));                  // tělo na baterie
+  g.add(mesh(new THREE.BoxGeometry(0.058, 0.012, 0.04), mMetal, 0, -0.088, 0));            // spodní víčko
+  g.add(mesh(new THREE.BoxGeometry(0.058, 0.014, 0.04), mMetal, 0, 0.083, 0));             // horní lem
+  const head = mesh(cyl(0.032, 0.026, 0.055, 24), mBody, 0.0, 0.1, 0.034); head.rotation.x = Math.PI/2; g.add(head);                     // hlava s čočkou svisle k tělu
+  const rim = mesh(cyl(0.036, 0.036, 0.008, 24), mMetal, 0, 0.1, 0.064); rim.rotation.x = Math.PI/2; g.add(rim);
+  const lens = mesh(cyl(0.029, 0.029, 0.004, 24), mLens, 0, 0.1, 0.0695); lens.rotation.x = Math.PI/2; g.add(lens);
+  const sw = mesh(new THREE.BoxGeometry(0.018, 0.026, 0.012), mDark, 0, 0.03, 0.021); g.add(sw);                                         // spínač
+  const clip = mesh(new THREE.BoxGeometry(0.03, 0.12, 0.004), mMetal, 0, 0.0, -0.019); g.add(clip);                                     // pérová spona na vestu
+  const clip2 = mesh(new THREE.BoxGeometry(0.03, 0.01, 0.014), mMetal, 0, 0.065, -0.026); g.add(clip2);
+  const stripe = mesh(new THREE.BoxGeometry(0.054, 0.012, 0.036), mRed, 0, -0.065, 0); g.add(stripe);                                    // červený pruh (barevná signální čočka se dá nasadit)
+  g.userData.lensPos = new THREE.Vector3(0, 0.1, 0.071);
+  return g;
+}
+
+// ------------------------------------------------------------- společný vstup
+// ------------------------------------------------------------- ruční granát (ikony v inventáři): US M26 „citron“, VC násadový granát
+export function buildFrag(team = 'us'){
+  const g = new THREE.Group();
+  if(team === 'us'){
+    // tělo: hladký olivový plech se švem uprostřed, žlutý nápis a proužek (trhavá náplň), oprýskaná barva
+    const tx = canvasTex(256, 256, (c, w, h)=>{ c.fillStyle = '#4f5a2f'; c.fillRect(0, 0, w, h); noise(c, w, h, 0.07, 2600);
+      c.fillStyle = 'rgba(30,34,18,.35)'; c.fillRect(0, h*0.485, w, h*0.03);                                   // šev
+      c.fillStyle = '#c9b23a'; c.font = '700 15px monospace'; c.textAlign = 'center';
+      for(const x of [w*0.25, w*0.75]){ c.fillText('GRENADE HAND', x, h*0.6); c.fillText('FRAG M26', x, h*0.67); c.font = '600 11px monospace'; c.fillText('COMP B  LOT 4-67', x, h*0.73); c.font = '700 15px monospace'; }
+      c.fillStyle = '#c9b23a'; c.fillRect(0, h*0.2, w, h*0.022);
+      scratches(c, w, h, 46, 'rgba(150,150,130,0.3)'); scratches(c, w, h, 20, 'rgba(20,22,12,0.35)'); });
+    const body = mesh(new THREE.SphereGeometry(0.0285, 40, 28).scale(1, 1.42, 1), mat(false, { map:tx, roughness:0.62, metalness:0.25 })); g.add(body);
+    g.add(mesh(new THREE.TorusGeometry(0.0288, 0.0008, 6, 40).rotateX(Math.PI/2), mat(false, { color:'#39411f', roughness:0.55, metalness:0.3 })));
+    const steel = mat(false, { color:'#7b7e76', roughness:0.42, metalness:0.85 }), dark = mat(false, { color:'#3d4426', roughness:0.6, metalness:0.4 });
+    g.add(mesh(cyl(0.0105, 0.0135, 0.012, 20), dark, 0, 0.043, 0));
+    g.add(mesh(cyl(0.0088, 0.0098, 0.024, 20), steel, 0, 0.06, 0));                                             // zapalovač
+    g.add(mesh(cyl(0.0112, 0.0112, 0.004, 20), steel, 0, 0.049, 0)); g.add(mesh(cyl(0.006, 0.006, 0.006, 12), steel, 0, 0.075, 0));
+    // pojistná páka: nahoře přes zapalovač, pak po boku těla dolů (kopíruje křivku těla)
+    const lever = mat(false, { color:'#5d6448', roughness:0.5, metalness:0.6 });
+    g.add(mesh(new THREE.BoxGeometry(0.0135, 0.0026, 0.03), lever, 0, 0.0735, 0.011));
+    const pts = []; for(let i=0;i<=14;i++){ const a = 0.33 + i/14*1.25, r = 0.0302; pts.push(new THREE.Vector3(0, Math.cos(a)*r*1.42 + (i === 0 ? 0.031 : 0), Math.sin(a)*r + (i === 0 ? 0.008 : 0))); }
+    const lv = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 28, 0.0016, 4, false).scale(4.2, 1, 1), lever); lv.castShadow = true; g.add(lv);
+    // závlačka s kroužkem
+    g.add(mesh(cyl(0.0009, 0.0009, 0.026, 6).rotateZ(Math.PI/2), steel, -0.004, 0.066, 0));
+    const ring = mesh(new THREE.TorusGeometry(0.0115, 0.0011, 8, 30), mat(false, { color:'#a9aaa2', roughness:0.3, metalness:0.9 }), -0.0255, 0.062, 0.002); ring.rotation.set(0.2, 0.5, 0.1); g.add(ring);
+  } else {
+    // dřevěná násada s léty, litinová hlavice s odlévacím švem, plechová objímka a víčko se šňůrou
+    const wood = canvasTex(128, 256, (c, w, h)=>{ c.fillStyle = '#93703f'; c.fillRect(0, 0, w, h); for(let i=0;i<70;i++){ c.strokeStyle = `rgba(${50 + Math.random()*40},${30 + Math.random()*25},10,${0.12 + Math.random()*0.25})`; c.lineWidth = 0.6 + Math.random()*1.6; const x = Math.random()*w; c.beginPath(); c.moveTo(x, 0); c.bezierCurveTo(x + 6*Math.random() - 3, h*0.3, x + 8*Math.random() - 4, h*0.7, x + 6*Math.random() - 3, h); c.stroke(); } noise(c, w, h, 0.05, 900); });
+    const iron = canvasTex(256, 128, (c, w, h)=>{ c.fillStyle = '#3b4032'; c.fillRect(0, 0, w, h); noise(c, w, h, 0.12, 4200); for(let i=0;i<60;i++){ c.fillStyle = `rgba(120,80,40,${Math.random()*0.16})`; c.beginPath(); c.arc(Math.random()*w, Math.random()*h, 2 + Math.random()*7, 0, 7); c.fill(); } scratches(c, w, h, 30, 'rgba(170,170,150,0.25)'); });
+    g.add(mesh(cyl(0.0118, 0.0136, 0.135, 24), mat(false, { map:wood, roughness:0.78 }), 0, -0.068, 0));
+    g.add(mesh(cyl(0.0146, 0.0146, 0.011, 24), mat(false, { color:'#63665c', roughness:0.45, metalness:0.85 }), 0, -0.14, 0));
+    g.add(mesh(cyl(0.0136, 0.0146, 0.012, 24), mat(false, { color:'#4f5248', roughness:0.5, metalness:0.8 }), 0, -0.004, 0));
+    const mi = mat(false, { map:iron, roughness:0.68, metalness:0.55 });
+    g.add(mesh(cyl(0.0245, 0.0245, 0.075, 32), mi, 0, 0.0395, 0));
+    g.add(mesh(new THREE.SphereGeometry(0.0245, 32, 10, 0, Math.PI*2, 0, Math.PI/2).scale(1, 0.38, 1), mi, 0, 0.077, 0));
+    g.add(mesh(cyl(0.0245, 0.021, 0.006, 32), mi, 0, 0.0, 0));
+    g.add(mesh(cyl(0.0251, 0.0251, 0.003, 32), mat(false, { color:'#2a2e23', roughness:0.6, metalness:0.5 }), 0, 0.03, 0));
+    g.add(mesh(new THREE.BoxGeometry(0.0015, 0.076, 0.0015), mat(false, { color:'#2f3327', roughness:0.6, metalness:0.5 }), 0.0247, 0.0395, 0));
+  }
+  return g;
+}
+export function buildItem(id, lite = false){
+  const it = ITEMS[id]; if(!it) return null;
+  if(it.kind === 'smoke') return buildSmoke(it.col, lite);
+  if(id === 'medkit') return buildMedkit(lite);
+  if(id === 'bandage') return buildBandage(lite);
+  if(id === 'flashlight') return buildFlashlight(lite);
+  return null;
+}

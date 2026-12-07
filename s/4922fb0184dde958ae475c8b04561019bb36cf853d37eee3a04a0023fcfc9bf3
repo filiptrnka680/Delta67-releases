@@ -1,0 +1,185 @@
+<!doctype html><html lang="cs"><head><meta charset="utf-8"><title>Delta 67 – Dílna animací: průlez oknem</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#1b1e18;font:14px/1.35 system-ui,Segoe UI,sans-serif;color:#e6e2d4}
+  #view{position:absolute;left:0;top:0;right:360px;bottom:96px}
+  #side{position:absolute;right:0;top:0;bottom:0;width:360px;background:#23271f;border-left:1px solid #3a4032;overflow:auto;padding:10px 12px;box-sizing:border-box}
+  #bar{position:absolute;left:0;right:360px;bottom:0;height:96px;background:#20241c;border-top:1px solid #3a4032;padding:8px 12px;box-sizing:border-box}
+  h1{font-size:16px;margin:0 0 6px;color:#f0d890} h2{font-size:13px;margin:12px 0 4px;color:#c9c29e;text-transform:uppercase;letter-spacing:.04em}
+  button,select,input{font:inherit;color:#eee;background:#343a2c;border:1px solid #556048;border-radius:4px;padding:3px 8px}
+  button:hover{background:#435038;cursor:pointer} button.on{background:#6d6a2a;border-color:#b5ad4a}
+  input[type=number]{width:62px;padding:2px 4px} input[type=range]{padding:0}
+  .row{display:flex;align-items:center;gap:6px;margin:3px 0} .row label{min-width:92px;color:#cfc8a8}
+  .xyz{display:grid;grid-template-columns:92px 1fr 1fr 1fr;gap:4px;align-items:center;margin:3px 0} .xyz span{color:#cfc8a8}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+  #tl{position:relative;height:34px;margin-top:6px;background:#2c3126;border-radius:4px;cursor:pointer}
+  #tl .key{position:absolute;top:4px;width:10px;height:26px;margin-left:-5px;background:#9a8f48;border-radius:3px}
+  #tl .key.sel{background:#f2d455} #tl .cur{position:absolute;top:0;bottom:0;width:2px;background:#ff7050;margin-left:-1px;pointer-events:none}
+  #help{color:#b9b49a;font-size:12.5px} #help b{color:#e8e0b8} #msg{margin-top:8px;min-height:20px;color:#9fd48c}
+  .muted{color:#8f8b78;font-size:12px}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<div id="view"></div>
+<div id="bar">
+  <div class="row"><button id="play">▶ Přehrát</button><button id="prev">⟨ póza</button><button id="next">póza ⟩</button>
+    <label style="min-width:0">Rychlost</label><select id="speed"><option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option></select>
+    <label style="min-width:0"><input type="checkbox" id="loop" checked> smyčka</label>
+    <span id="kval" style="margin-left:auto;font-variant-numeric:tabular-nums"></span></div>
+  <div id="tl"><div class="cur" id="cur"></div></div>
+</div>
+<div id="side">
+  <h1>Průlez oknem – dílna animace</h1>
+  <div id="help">Klikni do časové osy dole a <b>táhni barevné body</b> v obraze myší – voják se hned přizpůsobí. Když nejsi přesně na póze, přetažením se v tom čase <b>vytvoří nová póza</b>.
+    Otáčení kamery: táhni myší mimo body (pravým tlačítkem posun), kolečko = přiblížení. <b>Mezerník</b> přehraje, <b>Ctrl+Z</b> vrátí krok.
+    Hotovo? <b>Uložit do hry</b> – hra (ostatní hráči při průlezu) použije tuhle animaci po načtení.</div>
+  <h2>Pohled</h2>
+  <div class="row"><button data-cam="bok">Z boku</button><button data-cam="venku">Zvenku</button><button data-cam="uvnitr">Zevnitř</button><button data-cam="shora">Shora</button></div>
+  <div class="row"><label><input type="checkbox" id="xray"> průhledná stěna</label><label><input type="checkbox" id="marks" checked> body</label></div>
+  <div class="row"><label>Voják</label><select id="who"><option value="us:0">USA 1</option><option value="us:1">USA 2</option><option value="us:2">USA 3</option><option value="vc:0">VC 1</option><option value="vc:1">VC 2</option><option value="vc:2">VC 3</option></select></div>
+  <h2>Póza <span id="ptitle" class="muted"></span></h2>
+  <div class="row"><button id="addk">+ póza sem</button><button id="delk">Smazat pózu</button><button id="copyk">Kopírovat</button><button id="pastek">Vložit</button></div>
+  <div class="row"><label>Čas pózy</label><input type="number" id="kk" step="0.01" min="0" max="1"> <span class="muted">0 = začátek, 1 = konec</span></div>
+  <div class="row"><label>Předklon těla</label><input type="range" id="pitch" min="-0.6" max="1.7" step="0.01" style="flex:1"><input type="number" id="pitchN" step="0.05"></div>
+  <div class="row"><label>Ohnutí zad</label><input type="range" id="bend" min="-0.6" max="1.2" step="0.01" style="flex:1"><input type="number" id="bendN" step="0.05"></div>
+  <div class="row"><label>Hlava nahoru</label><input type="range" id="head" min="-0.8" max="1.3" step="0.01" style="flex:1"><input type="number" id="headN" step="0.05"></div>
+  <div class="xyz"><span></span><span class="muted">do strany</span><span class="muted">výška</span><span class="muted">vpřed</span></div>
+  <div id="xyzs"></div>
+  <div class="muted">Vpřed: záporně = ještě venku, 0 = ve stěně, kladně = uvnitř. Parapet je ve výšce 0,85 m.</div>
+  <h2>Celý průlez</h2>
+  <div class="row"><label>Délka (s)</label><input type="number" id="dur" step="0.1" min="0.5" max="4"></div>
+  <div class="row"><button id="save">💾 Uložit do hry</button><button id="clip">Zkopírovat pro Clauda</button></div>
+  <div class="row"><button id="undo">↶ Zpět</button><button id="reload">Načíst uložené</button></div>
+  <div id="msg"></div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { buildGun3, loadViewmodel } from './weapons.js';
+import { attachSoldier, setVaultAnim, vaultSample } from './soldiers.js';
+const $ = id=>document.getElementById(id), msg = (t, bad)=>{ $('msg').textContent = t; $('msg').style.color = bad ? '#ff9a7a' : '#9fd48c'; };
+const SILL = 0.85, TOP = 1.75, WW = 0.9, WALL_T = 0.1;
+const PARTS = [['hip', 'Boky', '#f2d455'], ['hL', 'Levá ruka', '#59a8ff'], ['hR', 'Pravá ruka', '#ff6a5a'], ['fL', 'Levá noha', '#2f6fd0'], ['fR', 'Pravá noha', '#c83a2c']];
+
+// ---------------------------------------------------------------- scéna
+const view = $('view'), R = new THREE.WebGLRenderer({ antialias:true }); view.appendChild(R.domElement);
+R.toneMapping = THREE.ACESFilmicToneMapping; R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#9aa59a'); sc.fog = new THREE.Fog('#9aa59a', 18, 40);
+sc.add(new THREE.HemisphereLight('#d8e0d8', '#4a4030', 1.3));
+const sun = new THREE.DirectionalLight('#ffe2b4', 2.6); sun.position.set(-4, 7, -3); sun.castShadow = true; Object.assign(sun.shadow.camera, { left:-5, right:5, top:5, bottom:-5 }); sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0005; sc.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({ color:'#6b5d45' })); ground.receiveShadow = true; sc.add(ground);
+const floorIn = new THREE.Mesh(new THREE.PlaneGeometry(5, 3).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({ color:'#5a4a36' })); floorIn.position.set(0, 0.003, 1.55); floorIn.receiveShadow = true; sc.add(floorIn);
+// pletená stěna chýše (kreslená textura)
+const tex = (()=>{ const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); g.fillStyle = '#8d7a58'; g.fillRect(0, 0, 128, 128);
+  for(let y = 0; y < 128; y += 16) for(let x = 0; x < 128; x += 16){ const o = ((x + y)/16) % 2; g.fillStyle = o ? '#a08b64' : '#7a6849'; g.fillRect(x + 1, y + 1, 14, 14); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(4, 2.5); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+const wallMat = new THREE.MeshLambertMaterial({ map:tex, transparent:true }), frameMat = new THREE.MeshLambertMaterial({ color:'#4b3420', transparent:true });
+const wall = new THREE.Group(); sc.add(wall);
+const box = (w, h, d, x, y, z, m = wallMat)=>{ const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y, z); b.castShadow = b.receiveShadow = true; wall.add(b); return b; };
+const WL = 5, WH = 2.5, side = (WL - WW)/2;
+box(side, WH, WALL_T, -(WW/2 + side/2), WH/2, 0); box(side, WH, WALL_T, WW/2 + side/2, WH/2, 0);
+box(WW, SILL, WALL_T, 0, SILL/2, 0); box(WW, WH - TOP, WALL_T, 0, TOP + (WH - TOP)/2, 0);
+box(WW + 0.12, 0.06, WALL_T + 0.06, 0, SILL - 0.03, 0, frameMat); box(WW + 0.12, 0.06, WALL_T + 0.06, 0, TOP + 0.03, 0, frameMat);
+box(0.06, TOP - SILL, WALL_T + 0.06, -WW/2 - 0.03, (SILL + TOP)/2, 0, frameMat); box(0.06, TOP - SILL, WALL_T + 0.06, WW/2 + 0.03, (SILL + TOP)/2, 0, frameMat);
+const sign = (t, x, z)=>{ const c = document.createElement('canvas'); c.width = 256; c.height = 64; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.font = 'bold 40px system-ui'; g.textAlign = 'center'; g.fillText(t, 128, 46);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map:new THREE.CanvasTexture(c), transparent:true, depthTest:false })); s.scale.set(1.0, 0.25, 1); s.position.set(x, 0.12, z); sc.add(s); };
+sign('VENKU', 0, -1.6); sign('UVNITŘ', 0, 1.6);
+
+// ---------------------------------------------------------------- kamera (otáčení myší)
+const cam = new THREE.PerspectiveCamera(45, 1, 0.05, 100), orb = { t:new THREE.Vector3(0, 1.0, 0), yaw:-1.1, pit:0.25, d:4.4 };
+const CAMS = { bok:[-Math.PI/2, 0.15, 4.2], venku:[-0.55, 0.3, 4.2], uvnitr:[Math.PI - 0.55, 0.25, 3.6], shora:[-Math.PI/2, 1.35, 4.8] };
+function placeCam(){ cam.position.set(orb.t.x + Math.sin(orb.yaw)*Math.cos(orb.pit)*orb.d, orb.t.y + Math.sin(orb.pit)*orb.d, orb.t.z - Math.cos(orb.yaw)*Math.cos(orb.pit)*orb.d); cam.lookAt(orb.t); }
+function resize(){ const w = view.clientWidth, h = view.clientHeight; R.setSize(w, h); R.setPixelRatio(Math.min(2, devicePixelRatio)); cam.aspect = w/h; cam.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+for(const b of document.querySelectorAll('[data-cam]')) b.onclick = ()=>{ const c = CAMS[b.dataset.cam]; orb.yaw = c[0]; orb.pit = c[1]; orb.d = c[2]; orb.t.set(0, 1.0, 0); };
+
+// ---------------------------------------------------------------- data animace
+let A = null, k = 0, playing = false, sel = -1, hist = [], clipK = null;
+const snap = ()=>{ hist.push(JSON.stringify(A)); if(hist.length > 80) hist.shift(); };
+const sortKeys = ()=>{ const s = A.keys[sel]; A.keys.sort((a, b)=>a.k - b.k); sel = s ? A.keys.indexOf(s) : -1; };
+const keyAt = kk=>A.keys.findIndex(o=>Math.abs(o.k - kk) < 0.004);
+async function load(){ try { const r = await fetch('anim/vault.json?' + Date.now()); A = await r.json(); } catch(e){ msg('Nepodařilo se načíst anim/vault.json: ' + e.message, true); return; }
+  setVaultAnim(A); hist = []; sel = keyAt(k); refresh(); }
+function poseNow(){ return vaultSample(A, k); }
+function newKeyHere(){ const p = poseNow(), o = { k:Math.round(k*1000)/1000 }; for(const f of ['hip', 'pitch', 'bend', 'head', 'hL', 'hR', 'fL', 'fR']) o[f] = Array.isArray(p[f]) ? p[f].map(v=>Math.round(v*1000)/1000) : Math.round((p[f] || 0)*1000)/1000;
+  A.keys.push(o); sel = A.keys.length - 1; sortKeys(); return A.keys[sel]; }
+
+// ---------------------------------------------------------------- voják
+const root = new THREE.Group(); sc.add(root); let info = null, curWho = '';
+async function spawn(who){ curWho = who; const [team, v] = who.split(':'), wid = team === 'us' ? 'm16' : 'ak47';
+  for(const c of [...root.children]) root.remove(c); delete root.userData.rig;
+  info = (await loadViewmodel(wid)).info; const body = new THREE.Group(), gun = buildGun3(wid); root.add(body, gun); root.userData = { body, gun };
+  loadViewmodel(wid).then(x=>{ gun.clear(); gun.add(x.gunOnly.clone()); }); attachSoldier(root, team, +v, wid); }
+$('who').onchange = ()=>spawn($('who').value);
+
+// ---------------------------------------------------------------- body (ruce, nohy, boky) – tažení myší
+const marks = {}; for(const [f, , col] of PARTS){ const m = new THREE.Mesh(new THREE.SphereGeometry(f === 'hip' ? 0.055 : 0.045, 16, 12), new THREE.MeshBasicMaterial({ color:col, depthTest:false, transparent:true, opacity:0.9 })); m.renderOrder = 10; m.userData.f = f; sc.add(m); marks[f] = m; }
+const toW = (v, out)=>out.set(-v[0], v[1], v[2]);      // okno: směr lezení +z, doprava (z pohledu vojáka) = −x
+const ray = new THREE.Raycaster(), mp = new THREE.Vector2(), plane = new THREE.Plane(), hitP = new THREE.Vector3();
+let drag = null, orbit = null;
+function ptr(e){ const r = R.domElement.getBoundingClientRect(); mp.set((e.clientX - r.left)/r.width*2 - 1, -(e.clientY - r.top)/r.height*2 + 1); ray.setFromCamera(mp, cam); }
+R.domElement.addEventListener('contextmenu', e=>e.preventDefault());
+R.domElement.addEventListener('pointerdown', e=>{ R.domElement.setPointerCapture(e.pointerId); ptr(e);
+  const hit = e.button === 0 && $('marks').checked ? ray.intersectObjects(Object.values(marks))[0] : null;
+  if(hit){ playing = false; updPlay(); snap(); let i = keyAt(k); if(i < 0){ newKeyHere(); i = sel; msg('Nová póza v čase ' + k.toFixed(3)); } sel = i;
+    const f = hit.object.userData.f; plane.setFromNormalAndCoplanarPoint(cam.getWorldDirection(new THREE.Vector3()).negate(), hit.object.position); drag = { f }; refresh(); return; }
+  orbit = { x:e.clientX, y:e.clientY, pan:e.button !== 0 }; });
+R.domElement.addEventListener('pointermove', e=>{
+  if(drag){ ptr(e); if(!ray.ray.intersectPlane(plane, hitP)) return; const K = A.keys[sel], v = [-hitP.x, hitP.y, hitP.z].map(x=>Math.round(x*1000)/1000); K[drag.f] = v; refresh(); return; }
+  if(orbit){ const dx = e.clientX - orbit.x, dy = e.clientY - orbit.y; orbit.x = e.clientX; orbit.y = e.clientY;
+    if(orbit.pan){ const rgt = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1); orb.t.addScaledVector(rgt, -dx*orb.d*0.0015).addScaledVector(up, dy*orb.d*0.0015); }
+    else { orb.yaw += dx*0.008; orb.pit = Math.max(-0.4, Math.min(1.5, orb.pit + dy*0.006)); } } });
+addEventListener('pointerup', ()=>{ drag = null; orbit = null; });
+R.domElement.addEventListener('wheel', e=>{ e.preventDefault(); orb.d = Math.max(1.2, Math.min(12, orb.d*Math.exp(e.deltaY*0.001))); }, { passive:false });
+
+// ---------------------------------------------------------------- panel
+const xyzs = $('xyzs');
+for(const [f, name, col] of PARTS){ const d = document.createElement('div'); d.className = 'xyz'; d.innerHTML = `<span><i class="dot" style="background:${col}"></i>${name}</span>` + [0, 1, 2].map(j=>`<input type="number" step="0.02" data-f="${f}" data-j="${j}">`).join(''); xyzs.appendChild(d); }
+for(const inp of xyzs.querySelectorAll('input')) inp.onchange = ()=>{ const K = A.keys[sel]; if(!K) return; snap(); K[inp.dataset.f][+inp.dataset.j] = +inp.value; refresh(); };
+for(const f of ['pitch', 'bend', 'head']){ const s = $(f), n = $(f + 'N'); const set = v=>{ const K = A.keys[sel]; if(!K) return; K[f] = +v; refresh(); };
+  s.onpointerdown = ()=>snap(); s.oninput = ()=>set(s.value); n.onchange = ()=>{ snap(); set(n.value); }; }
+$('kk').onchange = ()=>{ const K = A.keys[sel]; if(!K) return; snap(); K.k = Math.max(0, Math.min(1, +$('kk').value)); sortKeys(); k = K.k; refresh(); };
+$('dur').onchange = ()=>{ snap(); A.T = Math.max(0.5, Math.min(4, +$('dur').value)); refresh(); };
+$('addk').onclick = ()=>{ if(keyAt(k) >= 0) return msg('Tady už póza je.'); snap(); newKeyHere(); refresh(); msg('Přidána póza v čase ' + k.toFixed(3)); };
+$('delk').onclick = ()=>{ if(sel < 0) return msg('Vyber pózu na časové ose.', true); if(A.keys.length <= 2) return msg('Musí zůstat aspoň 2 pózy.', true); snap(); A.keys.splice(sel, 1); sel = -1; refresh(); msg('Póza smazána.'); };
+$('copyk').onclick = ()=>{ const p = sel >= 0 ? A.keys[sel] : poseNow(); clipK = JSON.parse(JSON.stringify(p)); msg('Póza zkopírována.'); };
+$('pastek').onclick = ()=>{ if(!clipK) return msg('Nejdřív zkopíruj pózu.', true); snap(); let K = sel >= 0 ? A.keys[sel] : newKeyHere(); Object.assign(K, { ...clipK, k:K.k }); refresh(); msg('Póza vložena.'); };
+$('undo').onclick = undo; function undo(){ if(!hist.length) return msg('Není co vrátit.'); const kk = A.keys[sel]?.k; A = JSON.parse(hist.pop()); setVaultAnim(A); sel = kk === undefined ? -1 : keyAt(kk); refresh(); msg('Vráceno.'); }
+$('reload').onclick = ()=>{ if(confirm('Zahodit neuložené změny a načíst uloženou animaci?')) load().then(()=>msg('Načteno.')); };
+$('save').onclick = async ()=>{ try { const r = await fetch('/dev/save?kind=anim&name=vault', { method:'POST', body:JSON.stringify(A, null, 1) }); const o = await r.json(); if(!o.ok) throw new Error(o.error || r.status);
+  msg('Uloženo do ' + o.file + '. Ve hře platí po novém načtení hry.'); } catch(e){ msg('Neuloženo: ' + e.message + ' (ukládat jde jen ze hry spuštěné na tomhle počítači – START.bat)', true); } };
+$('clip').onclick = async ()=>{ try { await navigator.clipboard.writeText(JSON.stringify(A)); msg('Zkopírováno – vlož to do chatu Claudovi.'); } catch { msg('Kopírování nejde – použij Uložit do hry.', true); } };
+$('xray').onchange = ()=>{ const o = $('xray').checked ? 0.25 : 1; wallMat.opacity = frameMat.opacity = o; wallMat.depthWrite = frameMat.depthWrite = o === 1; };
+$('play').onclick = ()=>{ playing = !playing; if(playing && k >= 1) k = 0; updPlay(); };
+function updPlay(){ $('play').textContent = playing ? '⏸ Zastavit' : '▶ Přehrát'; $('play').classList.toggle('on', playing); }
+$('prev').onclick = ()=>{ playing = false; updPlay(); const ks = A.keys.filter(o=>o.k < k - 0.004); if(ks.length){ k = ks[ks.length - 1].k; sel = keyAt(k); refresh(); } };
+$('next').onclick = ()=>{ playing = false; updPlay(); const o = A.keys.find(o=>o.k > k + 0.004); if(o){ k = o.k; sel = keyAt(k); refresh(); } };
+addEventListener('keydown', e=>{ if(e.target.tagName === 'INPUT' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+  if(e.code === 'Space'){ e.preventDefault(); $('play').click(); } else if(e.code === 'KeyZ' && (e.ctrlKey || e.metaKey)){ e.preventDefault(); undo(); }
+  else if(e.code === 'ArrowLeft'){ $('prev').click(); } else if(e.code === 'ArrowRight'){ $('next').click(); } else if(e.code === 'Delete'){ $('delk').click(); } });
+// časová osa
+const tl = $('tl'); let tlDrag = false;
+const tlSet = e=>{ const r = tl.getBoundingClientRect(); k = Math.max(0, Math.min(1, (e.clientX - r.left)/r.width)); const i = A.keys.findIndex(o=>Math.abs(o.k - k)*r.width < 7); if(i >= 0) k = A.keys[i].k; sel = i; playing = false; updPlay(); refresh(); };
+tl.addEventListener('pointerdown', e=>{ tlDrag = true; tl.setPointerCapture(e.pointerId); tlSet(e); }); tl.addEventListener('pointermove', e=>{ if(tlDrag) tlSet(e); }); tl.addEventListener('pointerup', ()=>tlDrag = false);
+function refresh(){ if(!A) return;
+  for(const el of [...tl.querySelectorAll('.key')]) el.remove();
+  A.keys.forEach((o, i)=>{ const d = document.createElement('div'); d.className = 'key' + (i === sel ? ' sel' : ''); d.style.left = (o.k*100) + '%'; d.title = 'póza ' + (i + 1) + ' (' + o.k + ')'; tl.appendChild(d); });
+  $('cur').style.left = (k*100) + '%'; $('kval').textContent = `čas ${k.toFixed(3)} · ${(k*A.T).toFixed(2)} s z ${A.T} s · ${A.keys.length} póz`;
+  const K = A.keys[sel], P = K || poseNow(); $('ptitle').textContent = K ? `č. ${sel + 1}` : '(mezi pózami – úpravou vznikne nová)';
+  $('kk').value = K ? K.k : ''; $('dur').value = A.T;
+  for(const f of ['pitch', 'bend', 'head']){ $(f).value = P[f] || 0; $(f + 'N').value = (+(P[f] || 0)).toFixed(2); }
+  for(const inp of xyzs.querySelectorAll('input')) if(document.activeElement !== inp) inp.value = (+P[inp.dataset.f][+inp.dataset.j]).toFixed(2);
+}
+// úprava pole mezi pózami vytvoří pózu
+for(const inp of document.querySelectorAll('#side input')) inp.addEventListener('focus', ()=>{ if(sel < 0 && A && inp.id !== 'dur' && inp.type !== 'checkbox'){ snap(); newKeyHere(); refresh(); msg('Nová póza v čase ' + k.toFixed(3)); } });
+
+// ---------------------------------------------------------------- smyčka
+let last = performance.now(), hold = 0;
+function frame(now){ requestAnimationFrame(frame); const dt = Math.min(0.05, (now - last)/1000); last = now;
+  if(A && playing){ if(hold > 0){ hold -= dt; if(hold <= 0 && k >= 1){ if($('loop').checked) k = 0; else { playing = false; updPlay(); } } }
+    else { k += dt/A.T*(+$('speed').value); if(k >= 1){ k = 1; hold = 0.6; } } sel = keyAt(k); refresh(); }
+  if(A){ // kořen postavy jede jako ve hře: z venku do okna a dovnitř (na pózu to nemá vliv – boky drží póza)
+    const e = k*k*(3 - 2*k), s = e < 0.5 ? (A.from ?? -0.8)*(1 - 2*e) : (A.to ?? 0.72)*(2*e - 1); root.position.set(0, 0, s); root.rotation.y = Math.PI;
+    const rig = root.userData.rig; if(rig && info) rig.update(dt, { alive:true, moving:false, crouch:false, sprint:false, pitch:0, swim:false, info, vault:1, vaultK:k, vaultFrame:{ o:[0, 0, 0], f:[0, 1] } });
+    const P = poseNow(); for(const [f] of PARTS){ toW(P[f], marks[f].position); marks[f].visible = $('marks').checked; } }
+  placeCam(); R.render(sc, cam); }
+await spawn('us:0'); await load(); $('loop').checked = true; refresh(); requestAnimationFrame(frame);
+window.__anim = { get A(){ return A; }, setK(v){ k = v; sel = keyAt(k); refresh(); }, cam:orb, R, sc, camera:cam, draw(){ placeCam(); R.render(sc, cam); } };
+</script></body></html>

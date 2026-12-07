@@ -1,0 +1,157 @@
+// ===================================================================
+//  DELTA 67 — nastavení ovládání (přemapování kláves)
+//  Hra v kódu dál čte výchozí klávesy (KeyW, KeyF, …). Tahle vrstva jen překládá
+//  skutečně stisknutou klávesu na výchozí kód akce, ke které ji hráč přiřadil:
+//    canon('KeyV') → 'KeyC', když si hráč dal dřep na V.
+//  Výchozí klávesa, kterou hráč akci vzal, pak nedělá nic (canon vrátí '').
+//  Uloženo v prohlížeči (localStorage d67keys). Boční tlačítka myši jdou přiřadit jako Mouse1 / Mouse3 / Mouse4.
+// ===================================================================
+export const ACTIONS = [
+  { id:'fwd',    grp:'Pohyb',   name:'Vpřed',                                 def:['KeyW'] },
+  { id:'back',   grp:'Pohyb',   name:'Vzad',                                  def:['KeyS'] },
+  { id:'left',   grp:'Pohyb',   name:'Vlevo',                                 def:['KeyA'] },
+  { id:'right',  grp:'Pohyb',   name:'Vpravo',                                def:['KeyD'] },
+  { id:'sprint', grp:'Pohyb',   name:'Sprint · v puškohledu zadržet dech',    def:['ShiftLeft'] },
+  { id:'crouch', grp:'Pohyb',   name:'Dřep',                                  def:['KeyC', 'ControlLeft'] },
+  { id:'prone',  grp:'Pohyb',   name:'Leh',                                   def:['KeyZ', 'KeyX'] },
+  { id:'jump',   grp:'Pohyb',   name:'Skok · vstát z lehu',                   def:['Space'] },
+  { id:'leanL',  grp:'Pohyb',   name:'Výklon vlevo',                          def:['KeyQ'] },
+  { id:'leanR',  grp:'Pohyb',   name:'Výklon vpravo',                         def:['KeyE'] },
+  { id:'reload', grp:'Zbraně',  name:'Přebít',                                def:['KeyR'] },
+  { id:'mode',   grp:'Zbraně',  name:'Automat / jednotlivě',                  def:['KeyB'] },
+  { id:'inspect', grp:'Zbraně', name:'Prohlédnout si zbraň',                  def:['KeyU'] },
+  { id:'w1',     grp:'Zbraně',  name:'Hlavní zbraň',                          def:['Digit1'] },
+  { id:'w2',     grp:'Zbraně',  name:'Pistole',                               def:['Digit2'] },
+  { id:'nade',   grp:'Zbraně',  name:'Granát (drž = připrav, pusť = hoď)',    def:['KeyG'] },
+  { id:'q3',     grp:'Výstroj', name:'Rychlý slot 3',                         def:['Digit3'] },
+  { id:'q4',     grp:'Výstroj', name:'Rychlý slot 4',                         def:['Digit4'] },
+  { id:'q5',     grp:'Výstroj', name:'Rychlý slot 5',                         def:['Digit5'] },
+  { id:'use',    grp:'Výstroj', name:'Použít · nálož · ošetřit · tunel',      def:['KeyF'] },
+  { id:'inv',    grp:'Výstroj', name:'Inventář',                              def:['KeyI'] },
+  { id:'light',  grp:'Výstroj', name:'Svítilna',                              def:['KeyL'] },
+  { id:'map',    grp:'Přehled', name:'Mapa (drž)',                            def:['KeyM'] },
+  { id:'score',  grp:'Přehled', name:'Skóre (drž)',                           def:['Tab'] },
+  { id:'chat',   grp:'Přehled', name:'Chat',                                  def:['KeyT'] },
+];
+const FIXED = [['Levé tlačítko myši', 'střelba'], ['Pravé tlačítko myši', 'mířidla / puškohled'], ['Kolečko myši', 'druhá zbraň'], ['Esc', 'pauza'], ['F9', 'uložit záznam chyb']];
+const BLOCKED = new Set(['Escape', 'Enter', 'NumpadEnter', 'F5', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12', 'MetaLeft', 'MetaRight', 'ContextMenu', 'PrintScreen']);
+const KEY = 'd67keys';
+const byId = Object.fromEntries(ACTIONS.map(a=>[a.id, a]));
+const DEFAULT_CODES = new Set(ACTIONS.flatMap(a=>a.def));
+
+let binds = {}, table = new Map();
+function load(){
+  binds = Object.fromEntries(ACTIONS.map(a=>[a.id, [a.def[0] || '', a.def[1] || '']]));
+  try { const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if(s && typeof s === 'object') for(const a of ACTIONS){ const v = s[a.id]; if(Array.isArray(v)) binds[a.id] = [typeof v[0] === 'string' ? v[0] : '', typeof v[1] === 'string' ? v[1] : '']; }
+  } catch {}
+  rebuild();
+}
+function rebuild(){
+  table = new Map(); const used = new Set();
+  for(const a of ACTIONS) for(const c of binds[a.id]){ if(!c || used.has(c)){ continue; } used.add(c); table.set(c, a.def[0]); }      // stejná klávesa u dvou akcí: platí první
+  for(const c of DEFAULT_CODES) if(!table.has(c)) table.set(c, '');                                                                  // výchozí klávesa, která už k ničemu nepatří
+}
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(binds)); } catch {} rebuild(); for(const f of listeners) try { f(); } catch {} }
+const listeners = new Set();
+export const onChange = f => { listeners.add(f); return ()=>listeners.delete(f); };
+
+/** Stisknutá klávesa → kód, který čeká hra ('' = klávesa není přiřazená k žádné akci). */
+export function canon(code){ const c = table.get(code); return c === undefined ? code : c; }
+export const getBinds = id => binds[id].slice();
+export function isDefault(){ return ACTIONS.every(a=>binds[a.id][0] === (a.def[0] || '') && binds[a.id][1] === (a.def[1] || '')); }
+export function reset(){ binds = Object.fromEntries(ACTIONS.map(a=>[a.id, [a.def[0] || '', a.def[1] || '']])); save(); }
+/** Přiřadí klávesu akci (slot 0 nebo 1). Byla-li u jiné akce, tam se odebere. Vrací název akce, které byla vzata (nebo ''). */
+export function setBind(id, slot, code){
+  if(!byId[id] || BLOCKED.has(code)) return null;
+  let taken = '';
+  if(code) for(const a of ACTIONS) for(let s = 0; s < 2; s++) if(binds[a.id][s] === code && !(a.id === id && s === slot)){ binds[a.id][s] = ''; if(a.id !== id) taken = a.name; }
+  binds[id][slot] = code || '';
+  if(!binds[id][0] && binds[id][1]){ binds[id][0] = binds[id][1]; binds[id][1] = ''; }      // první políčko nezůstává prázdné, když je druhé plné
+  save(); return taken;
+}
+const NAMES = { Space:'Mezerník', ShiftLeft:'Levý Shift', ShiftRight:'Pravý Shift', ControlLeft:'Levý Ctrl', ControlRight:'Pravý Ctrl', AltLeft:'Levý Alt', AltRight:'Pravý Alt', Tab:'Tab', CapsLock:'Caps Lock', Backquote:';',
+  ArrowUp:'↑', ArrowDown:'↓', ArrowLeft:'←', ArrowRight:'→', Backspace:'Backspace', Delete:'Delete', Insert:'Insert', Home:'Home', End:'End', PageUp:'Page Up', PageDown:'Page Down',
+  Minus:'-', Equal:'=', BracketLeft:'[', BracketRight:']', Semicolon:';', Quote:"'", Comma:',', Period:'.', Slash:'/', Backslash:'\\', IntlBackslash:'\\',
+  Mouse1:'Prostřední tl. myši', Mouse3:'Boční tl. myši 1', Mouse4:'Boční tl. myši 2', NumpadAdd:'Num +', NumpadSubtract:'Num -', NumpadMultiply:'Num *', NumpadDivide:'Num /', NumpadDecimal:'Num ,' };
+/** Čitelný název klávesy. */
+export function label(code){
+  if(!code) return '—';
+  if(NAMES[code]) return NAMES[code];
+  if(code.startsWith('Key')) return code.slice(3);
+  if(code.startsWith('Digit')) return code.slice(5);
+  if(code.startsWith('Numpad')) return 'Num ' + code.slice(6);
+  return code;
+}
+/** Název klávesy akce pro nápovědy na obrazovce: keyOf('use') → 'F'. */
+export const keyOf = id => label(binds[id]?.[0] || binds[id]?.[1] || '');
+/** V textu nahradí [F] aktuální klávesou pro „použít“. */
+export const fixUse = t => binds.use[0] === 'KeyF' ? t : String(t).replace(/\[F\]/g, '[' + keyOf('use') + ']');
+const esc = s => String(s).replace(/[&<>"]/g, c=>({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+
+/** Přehled kláves (jen ke čtení) – hlavní menu → Ovládání. */
+export function summaryHtml(){
+  return '<div class="keys">' + ACTIONS.map(a=>`<b>${esc(binds[a.id].filter(Boolean).map(label).join(' / ') || '—')}</b><span>${esc(a.name)}</span>`).join('')
+    + FIXED.map(f=>`<b>${esc(f[0])}</b><span>${esc(f[1])}</span>`).join('') + '</div>';
+}
+
+let styled = false;
+function style(){
+  if(styled) return; styled = true;
+  const st = document.createElement('style');
+  st.textContent = `
+  .kb{font-size:13px;} .kb h5{margin:12px 0 4px;font-size:10.5px;letter-spacing:.14em;font-weight:600;color:#9a927c;text-transform:uppercase;}
+  .kb .r{display:grid;grid-template-columns:minmax(0,1fr) 118px 118px;gap:6px;align-items:center;padding:2px 0;}
+  .kb .r > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .kb button.k{font:inherit;font-family:"IBM Plex Mono",monospace;font-size:12px;padding:6px 6px;background:rgba(0,0,0,.4);color:#e9e2cc;border:1px solid rgba(255,255,255,.18);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .kb button.k:hover{border-color:#e48a32;} .kb button.k.empty{color:#6f6c5c;} .kb button.k.wait{background:#e48a32;color:#1a1206;border-color:#e48a32;}
+  .kb button.k:focus-visible{outline:2px solid #fff;outline-offset:1px;}
+  .kb .fx{display:grid;grid-template-columns:minmax(0,1fr) 242px;gap:6px;padding:2px 0;color:#9a927c;} .kb .fx b{font-family:"IBM Plex Mono",monospace;font-size:12px;font-weight:400;color:#bdb49a;}
+  .kb .msg{min-height:18px;margin-top:8px;font-size:12px;color:#f07a3c;} .kb .tip{font-size:11.5px;color:#9a927c;margin:2px 0 6px;line-height:1.45;}
+  .kb .foot{display:flex;gap:8px;margin-top:6px;} .kb .foot button{font:inherit;font-family:"IBM Plex Mono",monospace;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;padding:8px 12px;background:rgba(0,0,0,.35);color:#e9e2cc;border:1px solid rgba(255,255,255,.18);cursor:pointer;}
+  .kb .foot button:hover{border-color:#e48a32;}`;
+  document.head.appendChild(st);
+}
+/** Vloží do `host` seznam akcí s tlačítky kláves. Klik na tlačítko = čeká na stisk; Esc ruší, Delete / Backspace klávesu odebere. */
+export function mountKeyEditor(host){
+  style();
+  const el = document.createElement('div'); el.className = 'kb'; host.appendChild(el);
+  let wait = null, note = '';
+  function render(){
+    let h = '<div class="tip">Klikni na políčko a stiskni novou klávesu (nebo boční tlačítko myši). <b>Esc</b> zruší, <b>Delete</b> klávesu odebere. Každá akce může mít dvě klávesy.</div>', grp = '';
+    for(const a of ACTIONS){
+      if(a.grp !== grp){ grp = a.grp; h += `<h5>${esc(grp)}</h5>`; }
+      h += `<div class="r"><span title="${esc(a.name)}">${esc(a.name)}</span>` + [0, 1].map(s=>{ const c = binds[a.id][s], w = wait && wait.id === a.id && wait.slot === s;
+        return `<button type="button" class="k${w ? ' wait' : c ? '' : ' empty'}" data-id="${a.id}" data-slot="${s}">${w ? 'stiskni…' : esc(label(c))}</button>`; }).join('') + '</div>';
+    }
+    h += '<h5>Pevné</h5>' + FIXED.map(f=>`<div class="fx"><span>${esc(f[1])}</span><b>${esc(f[0])}</b></div>`).join('');
+    h += `<div class="msg">${esc(note)}</div><div class="foot"><button type="button" data-reset>Výchozí klávesy</button></div>`;
+    el.innerHTML = h;
+  }
+  const stop = ()=>{ wait = null; removeEventListener('keydown', onKey, true); removeEventListener('mousedown', onMouse, true); };
+  function assign(code){
+    const w = wait; stop();
+    if(BLOCKED.has(code)){ note = `Klávesu ${label(code)} přiřadit nejde.`; render(); return; }
+    const taken = setBind(w.id, w.slot, code);
+    note = taken ? `${label(code)} byla u akce „${taken}“ – tam jsem ji odebral.` : '';
+    render(); el.querySelector(`[data-id="${w.id}"][data-slot="${w.slot}"]`)?.focus();
+  }
+  function onKey(e){
+    if(!wait) return; e.preventDefault(); e.stopImmediatePropagation();
+    if(e.code === 'Escape'){ stop(); note = ''; render(); return; }
+    if(e.code === 'Delete' || e.code === 'Backspace'){ const w = wait; stop(); setBind(w.id, w.slot, ''); note = ''; render(); return; }
+    assign(e.code);
+  }
+  function onMouse(e){ if(!wait || (e.button !== 1 && e.button !== 3 && e.button !== 4)) return; e.preventDefault(); e.stopImmediatePropagation(); assign('Mouse' + e.button); }
+  el.addEventListener('click', e=>{
+    const b = e.target.closest('button'); if(!b) return;
+    if(b.dataset.reset !== undefined){ stop(); reset(); note = 'Klávesy jsou zpět na výchozích.'; render(); return; }
+    if(!b.dataset.id) return;
+    if(wait) stop();
+    wait = { id:b.dataset.id, slot:+b.dataset.slot }; note = ''; render();
+    addEventListener('keydown', onKey, true); addEventListener('mousedown', onMouse, true);
+  });
+  render();
+  return { refresh:()=>{ if(!wait) render(); }, cancel:()=>{ if(wait){ stop(); render(); } }, get waiting(){ return !!wait; } };
+}
+load();

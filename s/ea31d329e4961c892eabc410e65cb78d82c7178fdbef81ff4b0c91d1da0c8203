@@ -1,0 +1,278 @@
+// ===================================================================
+//  DELTA 67 — mise na serveru (z editoru misí: public/missions/<název>.json)
+//  Hráč (a kamarádi v kooperaci) nastoupí na startu mise, jednotky z editoru se postaví jako boti
+//  s chováním (stráž, hlídka po trase, přepad, útok, civilista), spouštěče hlídají zóny
+//  a cíle mise se plní v pořadí. Konec: všechny cíle splněné = výhra, všichni hráči padli = prohra.
+//  Server (server.js) volá: M.start(def, starter), M.tick(dt, now), M.onDeath(p, killer), M.stop().
+// ===================================================================
+import { CLASSES, WEAPONS } from './public/map.js';
+
+const num = (v, d, a, b)=>{ v = Number(v); if(!Number.isFinite(v)) v = d; return Math.max(a, Math.min(b, v)); };
+const str = (v, n = 160)=>String(v ?? '').replace(/[<>]/g, '').slice(0, n);
+const id = v=>String(v ?? '').replace(/[^a-z0-9_-]/gi, '').slice(0, 24);
+const BEHAV = ['guard', 'patrol', 'ambush', 'attack', 'follow', 'civ'];
+const OBJ_T = ['reach', 'kill', 'hold', 'pickup', 'destroy', 'survive'];
+const ITEM_T = ['ammo', 'medkit', 'radio', 'docs', 'explosive', 'rice'];
+const ITEM_NAME = { ammo:'munici', medkit:'lékárničku', radio:'vysílačku', docs:'dokumenty', explosive:'nálož', rice:'schovanou rýži' };
+const CIV_NAMES = ['Rolník', 'Vesničan', 'Stařec', 'Rybář', 'Žena z vesnice', 'Chlapec', 'Rolnice'];
+
+// mise přichází od hráče (z editoru nebo ze souboru) – všechno se překontroluje a ořízne
+export function sanitize(d){
+  if(!d || typeof d !== 'object') return null;
+  const xz = o=>({ x:num(o?.x, 0, -235, 235), z:num(o?.z, 0, -235, 235) });
+  const team = t=>t === 'vc' ? 'vc' : 'us';
+  const M = {
+    id:id(d.id) || 'mise', title:str(d.title, 60) || 'Mise', briefing:str(d.briefing, 1200),
+    tod:['dawn', 'day', 'dusk', 'night'].includes(d.tod) ? d.tod : 'day', weather:d.weather === 'rain' ? 'rain' : 'clear',
+    player:{ ...xz(d.player), team:team(d.player?.team), cls:CLASSES[d.player?.cls] ? d.player.cls : 'rifle', yaw:num(d.player?.yaw, 0, -10, 10) },
+    units:[], items:[], objectives:[], triggers:[], scenes:[],
+  };
+  for(const u of (Array.isArray(d.units) ? d.units : []).slice(0, 60)){
+    const t = u.team === 'civ' ? 'civ' : u.team === 'us' ? 'us' : 'vc';
+    M.units.push({ id:id(u.id) || 'u' + M.units.length, name:str(u.name, 30), team:t, ...xz(u), count:num(u.count, 1, 1, 20) | 0,
+      behavior:t === 'civ' ? 'civ' : BEHAV.includes(u.behavior) && u.behavior !== 'civ' ? u.behavior : 'guard',
+      cls:CLASSES[u.cls] ? u.cls : 'rifle', spawn:u.spawn === 'trigger' ? 'trigger' : 'start',
+      patrol:(Array.isArray(u.patrol) ? u.patrol : []).slice(0, 30).map(p=>[num(p?.[0], 0, -235, 235), num(p?.[1], 0, -235, 235)]) });
+  }
+  for(const it of (Array.isArray(d.items) ? d.items : []).slice(0, 40)) M.items.push({ id:id(it.id) || 'i' + M.items.length, type:ITEM_T.includes(it.type) ? it.type : 'ammo', ...xz(it) });
+  for(const o of (Array.isArray(d.objectives) ? d.objectives : []).slice(0, 30)){
+    const type = OBJ_T.includes(o.type) ? o.type : 'reach';
+    M.objectives.push({ id:id(o.id) || 'o' + M.objectives.length, type, text:str(o.text, 90), ...(o.x != null ? xz(o) : {}), r:num(o.r, 8, 2, 60),
+      time:num(o.time, 60, 5, 1800), target:o.target ? id(o.target) : null, shown:!!o.shown });
+  }
+  for(const t of (Array.isArray(d.triggers) ? d.triggers : []).slice(0, 40)){
+    M.triggers.push({ id:id(t.id) || 't' + M.triggers.length, name:str(t.name, 40), ...xz(t), r:num(t.r, 12, 2, 120), who:['player', 'us', 'vc'].includes(t.who) ? t.who : 'player', once:t.once !== false,
+      after:t.after ? id(t.after) : null,      // spouštěč platí až po splnění tohoto cíle
+      actions:(Array.isArray(t.actions) ? t.actions : []).slice(0, 16).map(a=>({ do:['msg', 'spawn', 'objective', 'kill', 'scene', 'win', 'lose'].includes(a?.do) ? a.do : 'msg', text:str(a?.text, 200), unit:id(a?.unit), obj:id(a?.obj), scene:id(a?.scene), state:a?.state === 'done' ? 'done' : 'show', wait:num(a?.wait, 0, 0, 600) })) });
+  }
+  // scény: záběry kamery s titulky a dabingem (začátek mise, konec, nebo akce spouštěče)
+  for(const sc of (Array.isArray(d.scenes) ? d.scenes : []).slice(0, 12)){
+    const shots = (Array.isArray(sc.shots) ? sc.shots : []).slice(0, 24).map(h=>{ const k = ['player', 'unit', 'objective', 'point'].includes(h?.at?.kind) ? h.at.kind : 'player';
+      return { at:{ kind:k, id:id(h?.at?.id), ...(k === 'point' ? xz(h.at) : {}) }, dist:num(h?.dist, 8, 1.5, 80), height:num(h?.height, 2.5, 0.3, 60), angle:num(h?.angle, 0, -720, 720),
+        move:['orbit', 'push'].includes(h?.move) ? h.move : 'static', dur:num(h?.dur, 4, 1, 40), who:str(h?.who, 30), text:str(h?.text, 240), audio:String(h?.audio || '').replace(/[^a-z0-9_.-]/gi, '').slice(0, 60) }; });
+    if(shots.length) M.scenes.push({ id:id(sc.id) || 's' + M.scenes.length, name:str(sc.name, 40), when:['start', 'end'].includes(sc.when) ? sc.when : 'trigger', shots });
+  }
+  return M;
+}
+
+// S = rozhraní serveru: { players, makePlayer, removePlayer, spawnAt, broadcast, send, clock, map, env, roster }
+export function createMissions(S){
+  let M = null;      // běžící mise
+  const msg = o=>S.broadcast({ t:'mis', ...o });
+  const objList = ()=>M.objs.filter(o=>o.state !== 'hidden').map(o=>({ id:o.id, text:o.text || defText(o), state:o.state, type:o.type,
+    x:o.pos?.x ?? null, z:o.pos?.z ?? null, r:o.r, p:o.type === 'hold' || o.type === 'survive' ? +(o.t/o.time).toFixed(2) : o.type === 'destroy' ? +(o.t/3).toFixed(2) : null }));
+  const defText = o=>({ reach:'Dojdi na místo', kill:'Zneškodni nepřítele', hold:'Udrž místo', pickup:'Seber ' + (ITEM_NAME[M.items.find(i=>i.id === o.target)?.type] || 'předmět'), destroy:'Znič cíl', survive:'Přežij' }[o.type]);
+  const pushObjs = ()=>msg({ k:'obj', list:objList() });
+  const humansOn = ()=>[...S.players.values()].filter(p=>!p.bot && p.team === M.def.player.team);
+  const itemsOut = ()=>M.items.map(i=>({ id:i.id, type:i.type, x:i.x, z:i.z, gone:i.gone }));
+
+  function spawnUnit(u){
+    if(M.spawned.has(u.id)) return; M.spawned.add(u.id);
+    const n = u.count, civ = u.team === 'civ', used = new Set([...S.players.values()].map(p=>p.name));
+    for(let k=0;k<n;k++){
+      const a = k*2.4, r = k ? 1.6 + k*0.5 : 0, x = u.x + Math.cos(a)*r, z = u.z + Math.sin(a)*r;
+      let name = u.name ? (n > 1 ? `${u.name} ${k + 1}` : u.name) : null;
+      if(!name && civ){ name = CIV_NAMES.find(c=>!used.has(c)) || 'Vesničan ' + (k + 1); used.add(name); }
+      const p = S.makePlayer(name || null, civ ? 'vc' : u.team, true);
+      if(civ){ p.team = 'civ'; p.civ = true; p.cls = 'rifle'; p.w = 'ak47'; }
+      else { p.cls = u.cls; p.w = CLASSES[u.cls].w[p.team]; }
+      p.mis = { u:u.id, beh:u.behavior, home:{ x, z }, route:[[x, z], ...u.patrol.map(q=>[q[0] + (x - u.x), q[1] + (z - u.z)])], pi:0, wander:null };
+      S.spawnAt(p, x, z, Math.random()*6.28);
+    }
+    S.broadcast(S.roster());
+  }
+
+  function start(def, starter){
+    const D = sanitize(def); if(!D) return false;
+    stop(true);
+    for(const p of [...S.players.values()]) if(p.bot) S.removePlayer(p.id);
+    M = { def:D, t0:S.clock(), over:false, spawned:new Set(), objs:D.objectives.map((o, i)=>({ ...o, i, state:o.shown ? 'active' : 'hidden', t:0, pos:null })),
+      trig:D.triggers.map(t=>({ ...t, fired:false, inside:false })), items:D.items.map(i=>({ ...i, gone:false })), lastNote:0, starter:starter?.id || 0, queue:[] };
+    // cíl bez „od začátku“: když ho neukazuje žádný spouštěč, ukáže se po splnění předchozího (první cíl je vidět vždy)
+    const shownByTrig = new Set(M.trig.flatMap(t=>t.actions.filter(a=>a.do === 'objective' && a.state === 'show').map(a=>a.obj)));
+    for(const o of M.objs) o.auto = !o.shown && !shownByTrig.has(o.id);
+    if(M.objs.length && !M.objs.some(o=>o.state === 'active') && M.objs[0].auto) M.objs[0].state = 'active';
+    for(const o of M.objs) o.pos = objPos(o);
+    S.env.tod = D.tod === 'night' ? 'dusk' : D.tod; S.env.weather = D.weather;
+    for(const p of S.players.values()) if(!p.bot) placeHuman(p);
+    for(const u of D.units) if(u.spawn !== 'trigger') spawnUnit(u);
+    console.log(`[mise] začíná „${D.title}“ (${D.units.reduce((n, u)=>n + u.count, 0)} jednotek, cílů ${D.objectives.length}, spouštěčů ${D.triggers.length})`);
+    S.broadcast(S.roster());
+    msg({ k:'start', ...info() });
+    { const sc = D.scenes.find(x=>x.when === 'start'); if(sc) msg({ k:'scene', id:sc.id }); }      // úvodní scéna
+    return true;
+  }
+  // scény pro klienta: místo záběru se dopočítá (jednotka / cíl → souřadnice ze zadání; „player“ si klient doplní sám)
+  const scenesOut = ()=>(M.def.scenes || []).map(sc=>({ id:sc.id, when:sc.when, shots:sc.shots.map(h=>{ let p = null;
+    if(h.at.kind === 'point') p = [h.at.x, h.at.z]; else if(h.at.kind === 'unit'){ const u = M.def.units.find(u=>u.id === h.at.id); if(u) p = [u.x, u.z]; } else if(h.at.kind === 'objective'){ const o = M.def.objectives.find(o=>o.id === h.at.id); if(o && o.x != null) p = [o.x, o.z]; }
+    return { p, dist:h.dist, height:h.height, angle:h.angle, move:h.move, dur:h.dur, who:h.who, text:h.text, audio:h.audio }; }) }));
+  const sceneLen = id=>{ const sc = (M.def.scenes || []).find(s=>s.id === id); return sc ? sc.shots.reduce((t, h)=>t + h.dur, 0) : 0; };
+  const info = ()=>({ id:M.def.id, title:M.def.title, briefing:M.def.briefing, team:M.def.player.team, list:objList(), items:itemsOut(), over:M.over, scenes:scenesOut() });
+  // hráč (i kamarád, který se připojí později) nastoupí u startu mise, za stranu hráče, s profesí ze zadání
+  function placeHuman(p){
+    const D = M.def; p.team = D.player.team; p.cls = D.player.cls; p.w = CLASSES[p.cls].w[p.team];
+    if(p.lo){ p.lo[p.team] = { ...p.lo[p.team], cls:p.cls, w:p.w }; }
+    p.k = 0; p.d = 0; p.alive = false; p.misStart = true; p.respawnAt = S.clock() + 200; p.spawned = false;
+  }
+  function spawnHuman(p){
+    const D = M.def, others = [...S.players.values()].filter(o=>!o.bot && o !== p && o.alive).length, a = others*1.9, r = others ? 2.2 : 0;
+    p.misStart = false;
+    S.spawnAt(p, D.player.x + Math.cos(a)*r, D.player.z + Math.sin(a)*r, D.player.yaw);
+  }
+  function objPos(o){
+    if(o.type === 'pickup' || o.type === 'destroy'){ const it = M.items.find(i=>i.id === o.target); return it ? { x:it.x, z:it.z } : o.x != null ? { x:o.x, z:o.z } : null; }
+    if(o.type === 'kill'){ const u = M.def.units.find(u=>u.id === o.target); return u ? { x:u.x, z:u.z } : o.x != null ? { x:o.x, z:o.z } : null; }
+    return o.x != null ? { x:o.x, z:o.z } : null;
+  }
+
+  function complete(o){
+    if(o.state === 'done' || M.over) return;
+    if(o.state === 'hidden') o.state = 'active';
+    o.state = 'done';
+    msg({ k:'done', id:o.id, text:o.text || defText(o) });
+    // další cíl v pořadí: když ho neukazuje spouštěč, ukáže se hned; jinak se čeká na jeho spouštěč
+    const nx = M.objs.find(x=>x.i > o.i && x.state === 'hidden'); if(nx && nx.auto) nx.state = 'active';
+    pushObjs();
+    // všechno splněno → výhra; když spouštěč právě chystá vlastní konec („Mise splněna“ se zpožděním), počká se na něj
+    if(M.objs.length && M.objs.every(x=>x.state === 'done') && !M.queue.some(q=>q.a.do === 'win' || q.a.do === 'lose')) end(true, 'Všechny úkoly splněny.');
+  }
+  function end(win, text){
+    if(!M || M.over) return;
+    // závěrečná scéna: přehraje se před oznámením výhry
+    if(win && !M.endScene){ const sc = (M.def.scenes || []).find(x=>x.when === 'end'); if(sc){ M.endScene = true; msg({ k:'scene', id:sc.id }); M.queue.push({ at:S.clock() + sceneLen(sc.id)*1000 + 400, a:{ do:'win', text } }); return; } }
+    M.over = true;
+    const t = Math.round((S.clock() - M.t0)/1000);
+    console.log(`[mise] ${win ? 'splněna' : 'neúspěšná'} po ${Math.floor(t/60)}:${String(t%60).padStart(2, '0')}: ${text}`);
+    msg({ k:'end', win, text, time:t });
+  }
+  function act(a, now){
+    if(a.wait > 0 && now != null){ M.queue.push({ at:now + a.wait*1000, a }); return; }      // akce se zpožděním (za kolik sekund)
+    if(a.do === 'msg' && a.text) msg({ k:'msg', text:a.text });
+    else if(a.do === 'kill'){ for(const p of [...S.players.values()]) if(p.mis?.u === a.unit && p.alive) S.kill(p); }      // padne podle scénáře
+    else if(a.do === 'spawn'){ const u = M.def.units.find(u=>u.id === a.unit); if(u) spawnUnit(u); }
+    else if(a.do === 'objective'){ const o = M.objs.find(o=>o.id === a.obj); if(!o) return; if(a.state === 'done') complete(o); else if(o.state === 'hidden'){ o.state = 'active'; msg({ k:'new', text:o.text || defText(o) }); pushObjs(); } }
+    else if(a.do === 'scene'){ if(a.scene && sceneLen(a.scene)) msg({ k:'scene', id:a.scene }); }
+    else if(a.do === 'win') end(true, a.text || 'Mise splněna.');
+    else if(a.do === 'lose') end(false, a.text || 'Mise se nepodařila.');
+  }
+
+  function tick(dt, now){
+    if(!M) return;
+    // nástup lidí
+    for(const p of S.players.values()) if(!p.bot && !p.alive && p.misStart && p.ws && now >= p.respawnAt && !M.over) spawnHuman(p);
+    if(M.over) return;
+    const hum = humansOn(), alive = hum.filter(p=>p.alive);
+    if(hum.length && !alive.length && hum.every(p=>!p.misStart)) return end(false, hum.length > 1 ? 'Všichni padli.' : 'Padl jsi.');
+    // akce spouštěčů se zpožděním
+    if(M.queue.length){ const due = M.queue.filter(q=>now >= q.at); M.queue = M.queue.filter(q=>now < q.at); for(const q of due){ act(q.a); if(M.over) return; } }
+    // spouštěče
+    for(const t of M.trig){
+      if(t.once && t.fired) continue;
+      let inside = false;
+      for(const p of S.players.values()){
+        if(!p.alive || p.inTunnel) continue;
+        if(t.who === 'player' ? (p.bot || p.team !== M.def.player.team) : p.team !== t.who) continue;
+        if(Math.hypot(p.x - t.x, p.z - t.z) <= t.r){ inside = true; break; }
+      }
+      if(t.after && M.objs.find(o=>o.id === t.after)?.state !== 'done'){ t.inside = inside; continue; }
+      if(inside && !t.inside){ t.fired = true; for(const a of t.actions) act(a, now); if(M.over) return; }
+      t.inside = inside;
+    }
+    // cíle
+    let changed = false;
+    for(const o of M.objs){
+      if(o.state !== 'active') continue;
+      const near = (x, z, r)=>alive.some(p=>!p.inTunnel && Math.hypot(p.x - x, p.z - z) <= r);
+      if(o.type === 'reach'){ if(o.pos && near(o.pos.x, o.pos.z, o.r)) complete(o); }
+      else if(o.type === 'kill'){
+        const mine = [...S.players.values()].filter(p=>p.mis && (o.target ? p.mis.u === o.target : p.team !== M.def.player.team && !p.civ));
+        const need = o.target ? M.spawned.has(o.target) : M.spawned.size > 0 && !M.queue.some(q=>q.a.do === 'spawn');      // „všechny nepřátele“: ne, dokud mají dorazit další
+        if(need && mine.length && mine.every(p=>!p.alive)) complete(o);
+        else if(o.target){ const a = mine.find(p=>p.alive); if(a && (!o.pos || Math.hypot(a.x - o.pos.x, a.z - o.pos.z) > 6)){ o.pos = { x:a.x, z:a.z }; changed = true; } }      // značka jde za cílem
+      }
+      else if(o.type === 'hold' || o.type === 'survive'){
+        const ok = o.type === 'survive' || (o.pos && near(o.pos.x, o.pos.z, o.r));
+        if(ok){ o.t += dt; if(o.t >= o.time) complete(o); } else if(o.t > 0) o.t = Math.max(0, o.t - dt*0.5);
+        changed = true;
+      }
+      else if(o.type === 'pickup'){ const it = M.items.find(i=>i.id === o.target); if(it && !it.gone && near(it.x, it.z, 2.2)){ it.gone = true; msg({ k:'item', id:it.id, gone:true, text:'Sebráno: ' + (ITEM_NAME[it.type] || 'předmět') }); complete(o); } }
+      else if(o.type === 'destroy'){
+        const it = M.items.find(i=>i.id === o.target), at = it || o.pos;
+        if(at && !(it && it.gone)){ if(near(at.x, at.z, 2.6)){ o.t += dt; changed = true;
+            if(o.t >= 3){ if(it){ it.gone = true; msg({ k:'item', id:it.id, gone:true }); } S.boom(at.x, at.z); complete(o); } }
+          else if(o.t > 0){ o.t = 0; changed = true; } }
+      }
+    }
+    // sebrání předmětů, které nejsou cílem (munice a lékárnička pomůžou hned)
+    for(const it of M.items){ if(it.gone || (it.type !== 'ammo' && it.type !== 'medkit')) continue;
+      const p = alive.find(p=>Math.hypot(p.x - it.x, p.z - it.z) < 1.8); if(!p) continue;
+      if(M.objs.some(o=>o.target === it.id && o.state !== 'done')) continue;
+      it.gone = true; if(it.type === 'medkit') p.hp = 100; S.send(p, { t:'ammo', by:'zásoby', mags:3 }); msg({ k:'item', id:it.id, gone:true, text:it.type === 'medkit' ? `${p.name}: lékárnička, zdraví doplněno` : `${p.name}: munice doplněna` }); }
+    if(changed && now - M.lastNote > 450){ M.lastNote = now; pushObjs(); }
+  }
+  function onDeath(p, killer){
+    if(!M) return;
+    p.respawnAt = Infinity;      // v misi se nenastupuje znovu
+    if(p.civ && killer && !killer.bot && !M.over) msg({ k:'msg', text:`${killer.name} zabil civilistu!`, warn:true });
+  }
+  function onJoin(p){ if(!M) return; placeHuman(p); S.send(p, { t:'mis', k:'start', ...info() }); }
+  function stop(quiet){
+    if(!M) return;
+    for(const p of [...S.players.values()]) if(p.mis) S.removePlayer(p.id);
+    for(const p of S.players.values()) if(!p.bot){ p.misStart = false; }
+    if(!quiet) console.log(`[mise] „${M.def.title}“ ukončena`);
+    M = null;
+  }
+  return { start, tick, onDeath, onJoin, stop, get on(){ return !!M; }, get over(){ return !!M?.over; }, get def(){ return M?.def || null; }, get team(){ return M?.def.player.team; } };
+}
+
+// ---------------------------------------------------------------- chování botů v misi (volá updateBot, když bot nikoho nevidí)
+// vrací [mx, mz, holding, speedK]; route(b, x, z) = krok po síti cest (pro delší přesuny)
+export function missionMove(b, dt, now, S){
+  const m = b.mis, P = S.players;
+  const go = (x, z, near = 1.2)=>{ const dx = x - b.x, dz = z - b.z, d = Math.hypot(dx, dz); if(d < near) return null; if(d > 40) return S.route(b, x, z); b.yaw = Math.atan2(-dx, -dz); return [dx/d, dz/d]; };
+  if(m.beh === 'civ'){
+    // civilista: chodí kolem domova; po střelbě poblíž utíká od střelce a pak se krčí
+    const sh = S.lastShot && now - S.lastShot.t < 6000 && Math.hypot(S.lastShot.x - b.x, S.lastShot.z - b.z) < 45 ? S.lastShot : null;
+    if(sh){
+      if(!m.fleeT || now > m.fleeT + 9000){ m.fleeT = now; const dx = b.x - sh.x, dz = b.z - sh.z, d = Math.hypot(dx, dz) || 1; m.flee = [b.x + dx/d*18, b.z + dz/d*18]; }
+      if(now - m.fleeT < 4500){ const v = go(m.flee[0], m.flee[1]); if(v) return [v[0], v[1], false, 1.5]; }
+      return [0, 0, true, 0];
+    }
+    if(!m.wander || now > m.wanderT){ const a = Math.random()*6.28, r = 2 + Math.random()*9; m.wander = [m.home.x + Math.cos(a)*r, m.home.z + Math.sin(a)*r]; m.wanderT = now + 6000 + Math.random()*9000; }
+    const v = go(m.wander[0], m.wander[1]); return v ? [v[0], v[1], false, 0.4] : [0, 0, false, 0];
+  }
+  if(m.beh === 'attack'){
+    // útok: jde na nejbližšího nepřítele (hráče i spojence), i když ho zatím nevidí
+    let best = null, bd = 1e9;
+    for(const o of P.values()) if(o.alive && !o.civ && o.team !== b.team && !o.inTunnel){ const d = Math.hypot(o.x - b.x, o.z - b.z); if(d < bd){ bd = d; best = o; } }
+    if(best){ const v = go(best.x, best.z, 6); if(v) return [v[0], v[1], false, 1]; }
+    return [0, 0, true, 0];
+  }
+  if(m.beh === 'follow'){
+    // doprovod: zástup za hráčem podle směru, kam hráč JDE (ne kam se dívá – dřív při rozhlížení obíhali kolem něj),
+    // rozběhnou se až při odstupu přes 5 m a zastaví do 1,5 m od svého místa; stojící se dívají stejným směrem jako hráč
+    let lead = null, bd = 1e9;
+    for(const o of P.values()) if(!o.bot && o.alive && o.team === b.team){ const d = Math.hypot(o.x - b.x, o.z - b.z); if(d < bd){ bd = d; lead = o; } }
+    if(lead){
+      const slot = m.slot ?? (m.slot = [...P.values()].filter(o=>o.mis?.beh === 'follow' && o.team === b.team).indexOf(b));
+      const lh = lead.misHead || (lead.misHead = { x:lead.x, z:lead.z, yaw:lead.yaw || 0 });
+      const mvx = lead.x - lh.x, mvz = lead.z - lh.z; if(Math.hypot(mvx, mvz) > 2){ lh.yaw = Math.atan2(-mvx, -mvz); lh.x = lead.x; lh.z = lead.z; }
+      const fx = -Math.sin(lh.yaw), fz = -Math.cos(lh.yaw), back = 4 + slot*2.8, side = (slot % 2 ? 1 : -1)*(1.4 + (slot % 3)*0.7);
+      const tx = lead.x - fx*back + fz*side, tz = lead.z - fz*back - fx*side, d = Math.hypot(tx - b.x, tz - b.z);
+      m.faceYaw = (lead.yaw || 0) + (slot % 2 ? 0.5 : -0.5);
+      if(!m.walk && d > 5) m.walk = true; else if(m.walk && d < 1.5) m.walk = false;
+      if(m.walk){ const v = go(tx, tz, 1); if(v) return [v[0], v[1], false, d > 14 ? 1.3 : d > 7 ? 1.05 : 0.75]; m.walk = false; }
+      return [0, 0, true, 0];
+    }
+  }
+  if(m.beh === 'patrol' && m.route.length > 1){
+    const [x, z] = m.route[m.pi % m.route.length], v = go(x, z, 2.2);
+    if(!v){ m.pi = (m.pi + 1) % m.route.length; m.waitT = now + 1500 + Math.random()*2500; }
+    if(now < (m.waitT || 0)) return [0, 0, true, 0];
+    return v ? [v[0], v[1], false, 0.55] : [0, 0, true, 0];      // hlídka jde krokem
+  }
+  // stráž a přepad: drží místo, kde je postavil editor (po boji se vrátí)
+  const v = go(m.home.x, m.home.z, 2);
+  return v ? [v[0], v[1], false, 0.8] : [0, 0, true, 0];
+}

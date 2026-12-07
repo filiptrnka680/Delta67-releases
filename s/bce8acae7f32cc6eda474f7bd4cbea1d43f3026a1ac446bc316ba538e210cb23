@@ -1,0 +1,36 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#888}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { buildGun3, loadViewmodel } from './weapons.js';
+const P = new URLSearchParams(location.search);
+const r = new THREE.WebGLRenderer({ antialias:true }); r.setSize(innerWidth, innerHeight); document.body.appendChild(r.domElement);
+r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.0;
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#6f7378');
+sc.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture;
+sc.add(new THREE.HemisphereLight('#dfe6e4','#3a3628',1.2)); const d = new THREE.DirectionalLight('#ffe2b4', 2.2); d.position.set(-1,2,1.5); sc.add(d);
+const cam = new THREE.PerspectiveCamera(30, innerWidth/innerHeight, 0.01, 10);
+const mode = P.get('m') || 'side';
+const a = buildGun3('m16', { withHands: mode==='hands', team:'us' }), b = buildGun3('ak47', { withHands: mode==='hands', team:'vc' });
+if(mode==='vm' || mode==='ads'){
+  const gid = P.get('g')==='ak' ? 'ak47' : (P.get('g') || 'm16'); a.visible=b.visible=false;
+  const g2 = new THREE.Group(); g2.scale.setScalar(0.7);
+  loadViewmodel(gid).then(res=>{ g2.add(res.inner.clone()); g2.position.copy(mode==='ads' ? new THREE.Vector3(0, -res.sightY*0.7, -0.2) : new THREE.Vector3(0.13,-0.145,-0.3)); });
+  cam.fov = 55; cam.updateProjectionMatrix(); cam.position.set(0,0,0); cam.lookAt(0,0,-1); sc.add(g2);
+} else if(mode==='thumb'){ a.visible=b.visible=false; sc.background = new THREE.Color('#f4f3f0'); r.toneMapping = THREE.NoToneMapping;
+  loadViewmodel(P.get('g')).then(res=>{ const g=res.gunOnly.clone(); g.position.set(0,0.06,0.17); sc.add(g); });
+  cam.fov = 12; cam.updateProjectionMatrix(); cam.position.set(6.2,0,0); cam.lookAt(0,0,0);
+} else if(mode==='new'){ a.visible=b.visible=false;
+  for(const [id,x,ry] of [['m60',-0.75,0.9],['m60',-0.25,-0.9],['rpd',0.3,0.9],['rpd',0.8,-0.9]]){ const g=new THREE.Group(); g.position.set(x,0.05,0); g.rotation.y=ry; g.rotation.x=0.25; g.scale.setScalar(0.62); sc.add(g); loadViewmodel(id).then(res=>g.add(res.inner.clone())); }
+  cam.position.set(0,0.35,1.75); cam.lookAt(0,-0.05,0); }
+else if(mode==='ak2'){ a.visible=b.visible=false;
+  for(const [x,ry,rx] of [[-0.42,0.9,0.25],[0.42,-0.9,0.25]]){ const g=new THREE.Group(); g.position.set(x,0.05,0); g.rotation.y=ry; g.rotation.x=rx; sc.add(g); loadViewmodel('ak47').then(res=>g.add(res.inner.clone())); }
+  cam.position.set(0,0.35,1.6); cam.lookAt(0,-0.05,0); }
+else if(mode==='glb'){ a.visible=b.visible=false;
+  for(const [id,x] of [['m16',-0.42],['ak47',0.42]]){ const g=new THREE.Group(); g.position.set(x,0,0); g.rotation.y=0.75; g.rotation.x=0.2; sc.add(g); loadViewmodel(id).then(res=>g.add(res.inner.clone())); }
+  cam.position.set(0,0.35,1.6); cam.lookAt(0,-0.05,0); }
+else { a.position.set(-0.45,0,0); b.position.set(0.45,0,0); a.rotation.y = b.rotation.y = 0.75; a.rotation.x=b.rotation.x=0.2; cam.position.set(0,0.35,1.6); cam.lookAt(0,-0.05,0); }
+sc.add(a, b);
+setTimeout(()=>{ r.render(sc, cam); window.done = true; }, 4000);
+</script></body></html>

@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<title>Delta 67 – ukázka WebGPU vs WebGL</title>
+<style>
+  html,body{margin:0;height:100%;background:#0d0f0b;color:#e8e2cc;font:13px system-ui,sans-serif;overflow:hidden;}
+  canvas{display:block;width:100vw;height:100vh;}
+  #ui{position:fixed;left:12px;top:12px;width:400px;padding:14px 16px;background:rgba(8,10,7,.86);border:1px solid #3b3a2c;}
+  h1{margin:0 0 4px;font-size:18px;} h1 span{color:#e98a35;}
+  .sub{color:#9a927c;font-size:11.5px;margin-bottom:10px;}
+  .row{display:flex;gap:6px;margin:6px 0;flex-wrap:wrap;}
+  button{font:inherit;background:#1e2018;color:#e8e2cc;border:1px solid #4a4836;padding:6px 10px;cursor:pointer;}
+  button.on{background:#e98a35;color:#111;border-color:#e98a35;font-weight:600;}
+  button:disabled{opacity:.4;cursor:default;}
+  .lbl{font-size:10.5px;color:#9a927c;text-transform:uppercase;letter-spacing:.08em;margin-top:10px;}
+  #stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px;font:600 15px ui-monospace,monospace;}
+  #stats div span{display:block;font:10px system-ui;color:#9a927c;text-transform:uppercase;}
+  #backend{font-weight:600;} .ok{color:#9be07a;} .bad{color:#f07a3c;}
+  #desc{margin-top:8px;font-size:12px;color:#cfc6a8;min-height:48px;}
+  table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px;} td,th{padding:3px 4px;border-bottom:1px solid #2c2b20;text-align:right;} th:first-child,td:first-child{text-align:left;}
+  #msg{margin-top:8px;font-size:12px;color:#f0c74a;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <h1>Ukázka <span>WebGPU</span> vs WebGL</h1>
+  <div class="sub">Stejná scéna, dvě technologie kreslení. Hra dnes běží na WebGL. Samotná hra se tím nemění.</div>
+  <div class="lbl">Technologie</div>
+  <div class="row"><button data-r="gl">WebGL (jako hra dnes)</button><button data-r="gpu">WebGPU</button></div>
+  <div>Běží: <span id="backend">…</span></div>
+  <div class="lbl">Zkouška</div>
+  <div class="row"><button data-s="A">A · 4000 objektů</button><button data-s="D">D · totéž předtočené</button><button data-s="B">B · husté listí</button><button data-s="C">C · déšť 1 mil. kapek</button></div>
+  <div id="desc"></div>
+  <div id="stats"><div><span>FPS</span><b id="sF">–</b></div><div><span>Procesor ms/snímek</span><b id="sC">–</b></div><div><span>Volání kreslení</span><b id="sD">–</b></div></div>
+  <div class="row" style="margin-top:12px"><button id="bench">▶ Změřit obojí (asi 50 s)</button><button id="clear">Smazat výsledky</button></div>
+  <div id="msg"></div>
+  <table id="tab"></table>
+</div>
+<script type="module">
+const P = new URLSearchParams(location.search);
+const R = P.get('r') === 'gpu' ? 'gpu' : 'gl';
+let S = ['A', 'D', 'B', 'C'].includes(P.get('s')) ? P.get('s') : 'A';
+const $ = id=>document.getElementById(id);
+const T = R === 'gpu' ? await import('./vendor-webgpu/three.webgpu.js') : await import('./vendor-webgpu/three.module.js');
+const TSL = R === 'gpu' ? await import('./vendor-webgpu/three.tsl.js') : null;
+
+const DESC = {
+  A:'4000 samostatných objektů se 120 materiály a stíny – jako hra ve v50 před slučováním. Zatěžuje hlavně PROCESOR (každé volání kreslení něco stojí). Tady by teoreticky mělo pomoct WebGPU (menší režie na jedno volání).',
+  D:'Stejných 4000 objektů, ale v WebGPU „předtočené“ (render bundle): příkazy pro kartu se nahrají jednou a pak se jen přehrávají. Funguje pro věci, které se nehýbou (budovy, pytle, terén). WebGL tohle neumí – tam se musí slučovat (jak to hra dělá od v51).',
+  B:'40 000 trsů listí s průhledností, kamera uvnitř džungle. Zatěžuje hlavně GRAFICKOU KARTU (pixely listí přes sebe). Tady WebGPU skoro nepomůže – karta musí nakreslit stejně pixelů.',
+  C:'1 milion kapek deště. WebGL: pohyb počítá procesor v JavaScriptu a každý snímek posílá 12 MB na kartu. WebGPU: počítá ho přímo karta (compute shader). To WebGL vůbec neumí.',
+};
+
+// ---------------------------------------------------------------- renderer
+const canvas = $('c');
+let renderer, isGPU = false;
+if(R === 'gpu'){
+  renderer = new T.WebGPURenderer({ canvas, antialias:false });
+  await renderer.init();
+  isGPU = !!renderer.backend?.isWebGPUBackend;
+} else renderer = new T.WebGLRenderer({ canvas, antialias:false, powerPreference:'high-performance' });
+renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+$('backend').innerHTML = R === 'gl' ? '<span class="ok">WebGL 2</span>' : isGPU ? '<span class="ok">WebGPU</span>' : '<span class="bad">WebGPU není k dispozici – běží záložní WebGL (výsledek se nepočítá)</span>';
+addEventListener('resize', ()=>{ renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); });
+
+// ---------------------------------------------------------------- společná scéna
+const scene = new T.Scene();
+scene.background = new T.Color(0x9fb3a6); scene.fog = new T.Fog(0x9fb3a6, 60, 260);
+const camera = new T.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 400);
+scene.add(new T.HemisphereLight(0xdfe8d0, 0x3a4a2a, 1.4));
+const sun = new T.DirectionalLight(0xfff0d0, 2.2); sun.position.set(60, 90, 30); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left:-90, right:90, top:90, bottom:-90, near:1, far:260 });
+scene.add(sun, sun.target);
+const ground = new T.Mesh(new T.PlaneGeometry(800, 800), new T.MeshLambertMaterial({ color:0x4f5f33 }));
+ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
+let seed = 7; const rnd = ()=>(seed = (seed*16807) % 2147483647)/2147483647;
+
+const groups = {};
+// A: 4000 samostatných objektů, 120 materiálů (D = totéž v BundleGroup – jen WebGPU)
+function buildObjects(g){
+  seed = 7;
+  const geos = [new T.BoxGeometry(2, 2, 2), new T.CylinderGeometry(0.8, 1, 3, 10), new T.ConeGeometry(1.4, 3, 8), new T.BoxGeometry(4, 1.2, 1.4), new T.SphereGeometry(1.1, 10, 8), new T.CylinderGeometry(0.3, 0.3, 4, 6)];
+  const mats = []; for(let i = 0; i < 120; i++) mats.push(new T.MeshLambertMaterial({ color:new T.Color().setHSL(0.08 + rnd()*0.25, 0.25 + rnd()*0.3, 0.25 + rnd()*0.3) }));
+  for(let i = 0; i < 4000; i++){
+    const m = new T.Mesh(geos[i % geos.length], mats[Math.floor(rnd()*mats.length)]);
+    const a = rnd()*Math.PI*2, r = 8 + Math.sqrt(rnd())*200;
+    m.position.set(Math.cos(a)*r, 1, Math.sin(a)*r); m.rotation.y = rnd()*6; m.scale.setScalar(0.6 + rnd()*1.2);
+    m.castShadow = m.receiveShadow = true; g.add(m);
+  }
+  return g;
+}
+groups.A = buildObjects(new T.Group());
+if(R === 'gpu') groups.D = buildObjects(new T.BundleGroup());
+// B: husté listí (průhledné karty)
+{
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256; const x = cv.getContext('2d');
+  for(let i = 0; i < 70; i++){ x.save(); x.translate(20 + rnd()*216, 20 + rnd()*216); x.rotate(rnd()*6); x.fillStyle = `hsl(${85 + rnd()*30},${40 + rnd()*25}%,${22 + rnd()*20}%)`; x.beginPath(); x.ellipse(0, 0, 9 + rnd()*14, 4 + rnd()*5, 0, 0, 7); x.fill(); x.restore(); }
+  const tex = new T.CanvasTexture(cv); tex.colorSpace = T.SRGBColorSpace;
+  const mat = new T.MeshLambertMaterial({ map:tex, alphaTest:0.5, side:T.DoubleSide });
+  const parts = []; for(let k = 0; k < 3; k++){ const p = new T.PlaneGeometry(2.4, 2.4); p.translate(0, 1.2, 0); p.rotateY(k*Math.PI/3); parts.push(p); }
+  const geo = mergeGeos(parts);
+  const N = 40000, im = new T.InstancedMesh(geo, mat, N), m4 = new T.Matrix4(), q = new T.Quaternion(), v = new T.Vector3(), s = new T.Vector3();
+  for(let i = 0; i < N; i++){ const a = rnd()*Math.PI*2, r = 3 + Math.sqrt(rnd())*130, k = 0.6 + rnd()*1.6; v.set(Math.cos(a)*r, 0, Math.sin(a)*r); q.setFromAxisAngle(new T.Vector3(0, 1, 0), rnd()*6); s.set(k, k*(0.8 + rnd()*0.9), k); im.setMatrixAt(i, m4.compose(v, q, s)); }
+  im.castShadow = true; im.receiveShadow = true;
+  const g = new T.Group(); g.add(im); groups.B = g;
+}
+function mergeGeos(list){
+  let n = 0, idx = 0; for(const g of list){ n += g.attributes.position.count; idx += g.index.count; }
+  const pos = new Float32Array(n*3), nor = new Float32Array(n*3), uv = new Float32Array(n*2), ind = new Uint32Array(idx); let o = 0, oi = 0;
+  for(const g of list){ pos.set(g.attributes.position.array, o*3); nor.set(g.attributes.normal.array, o*3); uv.set(g.attributes.uv.array, o*2); for(const i of g.index.array) ind[oi++] = i + o; o += g.attributes.position.count; }
+  const out = new T.BufferGeometry(); out.setAttribute('position', new T.BufferAttribute(pos, 3)); out.setAttribute('normal', new T.BufferAttribute(nor, 3)); out.setAttribute('uv', new T.BufferAttribute(uv, 2)); out.setIndex(new T.BufferAttribute(ind, 1)); return out;
+}
+// C: déšť 1 milion kapek
+const RAIN = 1000000, RW = 200, RH = 60;
+let rainStep = ()=>{};
+{
+  const g = new T.Group();
+  if(R === 'gpu'){
+    const { instancedArray, instanceIndex, Fn, If, uniform, vec3, hash } = TSL;
+    const buf = instancedArray(RAIN, 'vec3'), dtU = uniform(0);
+    const init = Fn(()=>{ buf.element(instanceIndex).assign(vec3(hash(instanceIndex).mul(RW).sub(RW/2), hash(instanceIndex.add(7)).mul(RH), hash(instanceIndex.add(13)).mul(RW).sub(RW/2))); })().compute(RAIN);
+    const upd = Fn(()=>{ const p = buf.element(instanceIndex), sp = hash(instanceIndex.add(29)).mul(8).add(18); p.y.subAssign(sp.mul(dtU)); If(p.y.lessThan(0), ()=>{ p.y.addAssign(RH); }); })().compute(RAIN);
+    await renderer.computeAsync(init);
+    const mat = new T.PointsNodeMaterial({ color:0xc8d6e0 }); mat.positionNode = buf.toAttribute();
+    const geo = new T.BufferGeometry(); geo.setAttribute('position', new T.BufferAttribute(new Float32Array(3), 3));
+    const pts = new T.Points(geo, mat); pts.count = RAIN; pts.frustumCulled = false; g.add(pts);
+    rainStep = dt=>{ dtU.value = dt; renderer.compute(upd); };
+  } else {
+    const pos = new Float32Array(RAIN*3), sp = new Float32Array(RAIN);
+    for(let i = 0; i < RAIN; i++){ pos[i*3] = rnd()*RW - RW/2; pos[i*3 + 1] = rnd()*RH; pos[i*3 + 2] = rnd()*RW - RW/2; sp[i] = 18 + rnd()*8; }
+    const geo = new T.BufferGeometry(), at = new T.BufferAttribute(pos, 3).setUsage(T.DynamicDrawUsage); geo.setAttribute('position', at);
+    const pts = new T.Points(geo, new T.PointsMaterial({ color:0xc8d6e0, size:1, sizeAttenuation:false })); pts.frustumCulled = false; g.add(pts);
+    rainStep = dt=>{ for(let i = 0, j = 1; i < RAIN; i++, j += 3){ let y = pos[j] - sp[i]*dt; if(y < 0) y += RH; pos[j] = y; } at.needsUpdate = true; };
+  }
+  groups.C = g;
+}
+for(const k in groups){ groups[k].visible = false; scene.add(groups[k]); }
+
+// ---------------------------------------------------------------- přepínání a měření
+function show(s){
+  S = s; for(const k in groups) groups[k].visible = k === s;
+  document.querySelectorAll('[data-s]').forEach(b=>b.classList.toggle('on', b.dataset.s === s));
+  $('desc').textContent = DESC[s];
+  const u = new URL(location.href); u.searchParams.set('s', s); history.replaceState(null, '', u);
+}
+document.querySelectorAll('[data-r]').forEach(b=>{ b.classList.toggle('on', b.dataset.r === R); b.onclick = ()=>{ const u = new URL(location.href); u.searchParams.set('r', b.dataset.r); u.searchParams.delete('auto'); location.href = u; }; });
+document.querySelectorAll('[data-s]').forEach(b=>{ if(!groups[b.dataset.s]){ b.disabled = true; b.title = 'Jen ve WebGPU'; } b.onclick = ()=>{ if(!bench && groups[b.dataset.s]) show(b.dataset.s); }; });
+if(!groups[S]) S = 'A';
+show(S);
+
+const KEY = 'd67wgpu';
+const loadRes = ()=>{ try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
+function table(){
+  const res = loadRes(), gl = res.gl || {}, gp = res.gpu || {};
+  const f = (v, d = 0)=>v == null ? '–' : v.toFixed(d);
+  const diff = (a, b, lowerBetter)=>{ if(a == null || b == null) return ''; const x = lowerBetter ? a/b : b/a; return `<b class="${x >= 1.05 ? 'ok' : x <= 0.95 ? 'bad' : ''}">${x >= 1 ? x.toFixed(1) + '× lepší' : (1/x).toFixed(1) + '× horší'}</b>`; };
+  let h = '<tr><th>Zkouška</th><th>WebGL FPS / CPU</th><th>WebGPU FPS / CPU</th><th>WebGPU</th></tr>';
+  for(const s of ['A', 'D', 'B', 'C']){ const a = gl[s === 'D' ? 'A' : s], b = gp[s];
+    h += `<tr><td>${s}${s === 'D' ? ' <small>(vs. WebGL A)</small>' : ''}</td><td>${a ? f(a.fps) + ' / ' + f(a.cpu, 1) + ' ms' : '–'}</td><td>${b ? f(b.fps) + ' / ' + f(b.cpu, 1) + ' ms' : '–'}</td><td>${a && b ? diff(a.fps, b.fps, false) : ''}</td></tr>`; }
+  $('tab').innerHTML = h;
+}
+table();
+$('clear').onclick = ()=>{ localStorage.removeItem(KEY); table(); };
+
+let bench = null;
+$('bench').onclick = ()=>{ if(R === 'gpu' && !isGPU){ $('msg').textContent = 'WebGPU tu není – měřit nejde.'; return; } localStorage.removeItem(KEY); startBench(); };
+function startBench(){ bench = { list:R === 'gpu' ? ['A', 'D', 'B', 'C'] : ['A', 'B', 'C'], i:0, t0:0, phase:'warm', frames:0, cpu:0, res:{} }; show('A'); $('bench').disabled = true; }
+if(P.get('auto') && (R === 'gl' || isGPU)) startBench();
+
+// ---------------------------------------------------------------- smyčka
+let last = performance.now(), fN = 0, fT = 0, cpuAcc = 0, t = 0;
+renderer.setAnimationLoop(()=>{
+  const now = performance.now(), dt = Math.min(0.05, (now - last)/1000); last = now; t += dt;
+  const c0 = performance.now();
+  // kamera: A a C krouží nad scénou, B jde džunglí ve výšce očí
+  if(S === 'B'){ const a = t*0.15; camera.position.set(Math.cos(a)*30, 1.7, Math.sin(a)*30); camera.lookAt(Math.cos(a + 0.6)*30, 1.6, Math.sin(a + 0.6)*30); }
+  else { const a = t*0.12; camera.position.set(Math.cos(a)*45, S === 'C' ? 6 : 12, Math.sin(a)*45); camera.lookAt(0, S === 'C' ? 10 : 2, 0); }
+  sun.position.set(camera.position.x + 60, 90, camera.position.z + 30); sun.target.position.set(camera.position.x, 0, camera.position.z);
+  if(S === 'C') rainStep(dt);
+  renderer.render(scene, camera);
+  const cpu = performance.now() - c0;
+  fN++; fT += dt; cpuAcc += cpu;
+  if(fT >= 0.5){
+    $('sF').textContent = Math.round(fN/fT); $('sC').textContent = (cpuAcc/fN).toFixed(1);
+    const inf = renderer.info.render; $('sD').textContent = inf.drawCalls ?? inf.calls;
+    fN = 0; fT = 0; cpuAcc = 0;
+  }
+  if(bench){
+    const b = bench, el = now - b.t0;
+    if(!b.t0){ b.t0 = now; }
+    else if(b.phase === 'warm' && el > 2500){ b.phase = 'meas'; b.t0 = now; b.frames = 0; b.cpu = 0; }
+    else if(b.phase === 'meas'){ b.frames++; b.cpu += cpu;
+      if(el > 5000){ b.res[b.list[b.i]] = { fps:b.frames/(el/1000), cpu:b.cpu/b.frames }; b.i++;
+        if(b.i < b.list.length){ show(b.list[b.i]); b.phase = 'warm'; b.t0 = 0; }
+        else { const all = loadRes(); all[R] = b.res; localStorage.setItem(KEY, JSON.stringify(all)); bench = null; table();
+          const other = R === 'gl' ? 'gpu' : 'gl';
+          if(!all[other]){ const u = new URL(location.href); u.searchParams.set('r', other); u.searchParams.set('auto', '1'); location.href = u; return; }
+          $('bench').disabled = false; $('msg').textContent = 'Hotovo – výsledky jsou v tabulce.'; show('A'); } }
+    }
+    if(bench) $('msg').textContent = `Měřím ${R === 'gl' ? 'WebGL' : 'WebGPU'} · zkouška ${b.list[b.i]} (${b.i + 1}/${b.list.length}) – nic nemačkej`;
+  }
+});
+</script>
+</body>
+</html>

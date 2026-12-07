@@ -1,0 +1,29 @@
+// ===================================================================
+//  DELTA 67 — hlídač stálého serveru (mini PC)
+//  Pouští server.js a drží ho naživu: po nasazení nového vydání (kód 75) ho hned spustí znovu,
+//  po pádu za pár vteřin. Ctrl+C nebo zavření okna ukončí obojí.
+//  Jen server spuštěný takhle přijímá nová vydání (D67_SPOUSTEC=1). Spouští ho SERVER-MINIPC.bat.
+// ===================================================================
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const t = ()=>new Date().toLocaleTimeString('cs-CZ');
+let child = null, stopping = false, crashes = 0;
+function run(){
+  const started = Date.now();
+  child = spawn(process.execPath, [path.join(DIR, 'server.js')], { cwd:DIR, stdio:'inherit', env:{ ...process.env, D67_SPOUSTEC:'1' } });
+  child.on('error', e=>console.log(`  [hlídač ${t()}] server nejde spustit: ${e.message}`));
+  child.on('exit', (code, sig)=>{
+    child = null; if(stopping) return process.exit(0);
+    if(code === 75){ crashes = 0; console.log(`\n  [hlídač ${t()}] nová verze nasazena – spouštím server znovu\n`); return setTimeout(run, 400); }
+    if(code === 0 && !sig){ console.log(`  [hlídač ${t()}] server skončil, končím taky`); return process.exit(0); }
+    crashes = Date.now() - started > 120000 ? 1 : crashes + 1;
+    const wait = Math.min(60, 3 * 2 ** Math.min(crashes - 1, 5));
+    console.log(`\n  [hlídač ${t()}] server spadl (kód ${code}${sig ? ', ' + sig : ''}) – za ${wait} s ho spustím znovu. Záznam je ve složce logs.\n`);
+    setTimeout(run, wait*1000);
+  });
+}
+for(const s of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) process.on(s, ()=>{ stopping = true; if(child) try { child.kill(); } catch {} setTimeout(()=>process.exit(0), 1500); });
+console.log(`  [hlídač ${t()}] DELTA 67 – stálý server. Tohle okno nech otevřené.`);
+run();

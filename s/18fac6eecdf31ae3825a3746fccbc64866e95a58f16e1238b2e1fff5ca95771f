@@ -1,0 +1,259 @@
+// Delta 67 – „svlečený" voják ze starého slitého modelu (zkouška v63, ve hře se zatím nepoužívá).
+// Výstroj je u starých vojáků součást jedné sítě i textury. Tady se pozná podle barvy textury (a místa na těle):
+//   flat = výstroj na těle (šle, opasek, sumky, ručník, sumka na hrudi) – body se stáhnou na plochu látky pod nimi (membrána mezi okraji)
+//          a textura se v tom místě přemaluje barvou uniformy z okolí (rozlitím barev z okraje přes síť + jemné zrno látky)
+//   cut  = pokrývka hlavy (helma, klobouk) – trojúhelníky pryč, temeno doplní gear.js cutFill
+// Hlava: vlasy se domalují i na původní texturu (spánky, týl), aby navazovaly na doplněné temeno (hairField).
+import * as THREE from 'three';
+
+/* Pravidla pro jednotlivé modely. v = { r, g, b (0–255), h (°), s, l (0–1), x, y, z (klidová póza, postava hledí do +z), head (váha kostí hlavy), arm (váha paží) }.
+   Vrací 0 = nechat, 1 = výstroj na těle (stáhnout + přemalovat), 2 = pokrývka hlavy (vyříznout). */
+const TOW_Y = +(globalThis.location && new URLSearchParams(location.search).get('towY')) || 9;
+export const STRIP = globalThis.__stripDef || {
+  us_soldier: {
+    /* změřeno na textuře (sRGB): košile odstín 64–75°, sumky/opasek 43–51°, ručník 51–60°, šle 56–63° a světlejší (l > 0,27) */
+    rule: v => {
+      if(v.head > 0.5 || v.y < 0.84 || (v.arm > 0.5 && v.y > 1.15)) return 0;
+      if(v.z > 0 && v.y < 0.875) return 0;      /* vpředu pod sumkami je jen košile */
+      if(v.r / Math.max(1, v.g) > 1.1) return 0;      /* kůže na krku */
+      /* v klidové póze visí ruce u boků – kusy sumek tam mají váhu paží: ty se smažou (3), nestahují */
+      const G = v.l < 0.12 && v.y > 0.86 && v.y < 1.2 || v.h < 61 || v.h < 64 && v.l > 0.27;      /* černý kov (háčky, víčko čutory), khaki */
+      return G ? (v.y > TOW_Y ? 3 : 1) : 0;
+    },
+    protrude: { rounds:2, rings:3, thr:0.015, y0:0.84, y1:1.08 },      /* jen pás opasku – výš jsou kapsy a límec košile */
+    /* vlasy pod helmou: linie vlasů podle úhlu od směru dopředu [°, výška] (vpředu nic – čelo dělá temeno), barva stejná jako temeno (cut.fill.hair) */
+    opt:{ hair:{ c:[0, 0.02], col:[62, 46, 32], line:[[0, 9], [70, 9], [71, 1.585], [80, 1.568], [88, 1.602], [112, 1.6], [140, 1.556], [180, 1.548]], dens:[[0, 1], [60, 0.8], [100, 0.72], [150, 0.85], [180, 0.85]], soft:0.007, dither:0.012 } },      /* fix (pleť přes tmavé zbytky na čele) zkoušen – sahal na obočí a oči, vypnuto */
+  },
+  vc_soldier1: {
+    /* černé oblečení (l < 0,15), světlá khaki sumka na hrudi, bílá role rýže na popruhu, kuželový klobouk s černým řemínkem pod bradou */
+    rule: v => {
+      if(v.head > 0.5){ const rg = v.r / Math.max(1, v.g), rad = Math.hypot(v.x, v.z + 0.01);
+        if(v.y > 1.38 && rad > 0.135 || v.y > 1.6 || v.y > 1.43 && rg < 1.2 && v.l > 0.35) return 3;      /* klobouk pryč (krempa daleko od osy hlavy, špička nad temenem, béžová sláma) */
+        if(v.l < 0.1 && v.y < 1.5 && (Math.abs(v.x) > 0.055 || v.y < 1.41)) return 1;      /* řemínek po tvářích a pod bradou → pleť */
+        return 0; }
+      if(v.y < 0.75 || v.l < 0.3 || v.s > 0.4) return 0;
+      return 1;
+    },
+    opt:{ solid:{ y0:0.9, y1:1.3, lmax:0.2 } },      /* černá košile: přemalovat jednou barvou (mediánem košile), ne rozlitím z okraje (šátek a okraje sumky jsou světlé) */
+  },
+};
+
+const hsl = (r, g, b) => { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn; let h = 0, s = 0;
+  if(d > 1e-6){ s = d / (1 - Math.abs(2 * l - 1)); h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; if(h < 0) h += 360; } return [h, s, l]; };
+
+/** Svaření vrcholů podle polohy + sousedé po hranách. */
+export function weld(geo){
+  const P = geo.attributes.position, n = P.count, map = new Map(), wid = new Int32Array(n);
+  for(let i = 0; i < n; i++){ const k = Math.round(P.getX(i) * 4000) + ',' + Math.round(P.getY(i) * 4000) + ',' + Math.round(P.getZ(i) * 4000); if(!map.has(k)) map.set(k, map.size); wid[i] = map.get(k); }
+  const m = map.size, nb = Array.from({ length:m }, () => new Set()), idx = geo.index;
+  for(let t = 0; t < idx.count; t += 3){ const a = wid[idx.getX(t)], b = wid[idx.getX(t + 1)], c = wid[idx.getX(t + 2)]; nb[a].add(b).add(c); nb[b].add(a).add(c); nb[c].add(a).add(b); }
+  const NB = nb.map(s => Int32Array.from(s));
+  return { wid, m, nb:NB };
+}
+
+function texPixels(img, S){ const c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d', { willReadFrequently:true }); x.drawImage(img, 0, 0, S, S); return { c, x, d:x.getImageData(0, 0, S, S) }; }
+
+/** Rozbor těla: barva textury u každého (svařeného) vrcholu, poloha, váha hlavy a paží. */
+export function analyze(body){
+  const g = body.geometry, P = g.attributes.position, UV = g.attributes.uv, si = g.attributes.skinIndex, sw = g.attributes.skinWeight, n = P.count, B = body.skeleton.bones;
+  const T = weld(g), S = 1024, px = texPixels(body.material.map.image, S).d.data;
+  const isHead = B.map(b => /^head/i.test(b.name)), isArm = B.map(b => /(Arm|ForeArm|Hand)$/.test(b.name));
+  const col = new Float32Array(T.m * 3), cnt = new Uint16Array(T.m), pos = new Float32Array(T.m * 3), head = new Float32Array(T.m), arm = new Float32Array(T.m);
+  for(let i = 0; i < n; i++){ const w = T.wid[i], u = Math.floor(UV.getX(i) * S), v = Math.floor(UV.getY(i) * S);
+    for(let dv = -1; dv <= 1; dv++) for(let du = -1; du <= 1; du++){ const o = (Math.min(S - 1, Math.max(0, v + dv)) * S + Math.min(S - 1, Math.max(0, u + du))) * 4; col[w*3] += px[o]; col[w*3+1] += px[o+1]; col[w*3+2] += px[o+2]; cnt[w] += 1; }
+    pos[w*3] = P.getX(i); pos[w*3+1] = P.getY(i); pos[w*3+2] = P.getZ(i);
+    let hw = 0, aw = 0; for(let q = 0; q < 4; q++){ const j = si.getComponent ? si.getComponent(i, q) : [si.getX(i), si.getY(i), si.getZ(i), si.getW(i)][q], ww = [sw.getX(i), sw.getY(i), sw.getZ(i), sw.getW(i)][q]; if(isHead[j]) hw += ww; if(isArm[j]) aw += ww; }
+    head[w] = Math.max(head[w], hw); arm[w] = Math.max(arm[w], aw); }
+  for(let w = 0; w < T.m; w++){ const c = cnt[w] || 1; col[w*3] /= c; col[w*3+1] /= c; col[w*3+2] /= c; }
+  T.armW = arm;
+  return { T, col, pos, head, arm };
+}
+
+/** Maska výstroje (0/1/2 na svařený vrchol) podle pravidla modelu + vyčištění (většina sousedů, zacelení dírek, rozšíření o okraj). */
+export function classify(A, cfg){
+  const { T, col, pos, head, arm } = A, m = T.m; let k = new Uint8Array(m);
+  for(let w = 0; w < m; w++){ const r = col[w*3], g = col[w*3+1], b = col[w*3+2], [h, s, l] = hsl(r, g, b); k[w] = cfg.rule({ r, g, b, h, s, l, x:pos[w*3], y:pos[w*3+1], z:pos[w*3+2], head:head[w], arm:arm[w] }); }
+  /* většinové vyhlazení: osamocené body pryč, dírky uvnitř výstroje zacelit */
+  for(let it = 0; it < (cfg.smooth ?? 3); it++){ const N = Uint8Array.from(k);
+    for(let w = 0; w < m; w++){ const nb = T.nb[w]; if(!nb.length) continue; const c = [0, 0, 0, 0]; for(const o of nb) c[k[o]]++; let best = k[w], bc = 0; for(let q = 0; q < 4; q++) if(c[q] > bc){ bc = c[q]; best = q; } if(bc >= nb.length * 0.6) N[w] = best; } k = N; }
+  /* okraj výstroje (stín pod popruhem, šev) patří k ní: rozšířit o cfg.grow kroužků */
+  for(let it = 0; it < (cfg.grow ?? 1); it++){ const N = Uint8Array.from(k); for(let w = 0; w < m; w++) if(!k[w]) for(const o of T.nb[w]) if(k[o] === 1){ N[w] = 1; break; } k = N; }
+  return k;
+}
+
+/* hodnotový šum ve 3D (zrno a skvrny látky) */
+const hash3 = (x, y, z) => { let h = (x * 374761393 + y * 668265263 + z * 2147483647) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+function vnoise(x, y, z){ const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z), fx = x - xi, fy = y - yi, fz = z - zi, sx = fx*fx*(3-2*fx), sy = fy*fy*(3-2*fy), sz = fz*fz*(3-2*fz);
+  const L = (a, b, t) => a + (b - a) * t, c = (i, j, l) => hash3(xi + i, yi + j, zi + l);
+  return L(L(L(c(0,0,0), c(1,0,0), sx), L(c(0,1,0), c(1,1,0), sx), sy), L(L(c(0,0,1), c(1,0,1), sx), L(c(0,1,1), c(1,1,1), sx), sy), sz); }
+
+/** Rozlití hodnot (barva / poloha) z okraje přes oblast výstroje: Laplace s pevným okrajem (Jacobi). */
+function harmonic(T, k, val, dim, iters){
+  const m = T.m, ids = []; for(let w = 0; w < m; w++) if(k[w] === 1 && T.nb[w].length) ids.push(w);
+  /* start: průměr okolních nevýstrojových bodů, ať se nekonverguje od nuly */
+  const tmp = new Float32Array(dim);
+  /* body se značkou 3 (mažou se) a body látky přivázané k paži (v klidové póze ruka u boku) nejsou okraj – do průměru se nepočítají */
+  for(let it = 0; it < iters; it++) for(const w of ids){ tmp.fill(0); let c = 0; for(const o of T.nb[w]){ if(k[o] === 3 || k[o] !== 1 && T.armW && T.armW[o] > 0.5) continue; c++; for(let d = 0; d < dim; d++) tmp[d] += val[o*dim + d]; } if(c) for(let d = 0; d < dim; d++) val[w*dim + d] = tmp[d] / c; }
+}
+
+/**
+ * „Svlečení" těla starého vojáka. Vrací { geometry, map, normalMap } – nová geometrie (výstroj stažená na plochu látky, nové normály)
+ * a přemalované textury. k = maska z classify (1 = výstroj na těle). Původní geometrie ani textury se nemění.
+ */
+export function stripBody(body, A, k, opt = {}){
+  const g0 = body.geometry, g = g0.clone(), P = g.attributes.position, N = g.attributes.normal, UV = g.attributes.uv, n = P.count, idx = g.index, { T } = A, m = T.m;
+  /* 1) tvar: body výstroje na membránu mezi okraji (Gauss-Seidel, s pevným okrajem). Body uvnitř jen nepustit ven z původního tvaru. */
+  const pos = Float32Array.from(A.pos); harmonic(T, k, pos, 3, opt.iters ?? 600);
+  for(let i = 0; i < n; i++){ const w = T.wid[i]; if(k[w] === 1) P.setXYZ(i, pos[w*3], pos[w*3+1], pos[w*3+2]); }
+  /* 2) normály po svařených bodech (bez švů), přepsat jen u výstroje a jednoho kroužku kolem */
+  const near = Uint8Array.from(k, x => x === 1 ? 1 : 0); for(let w = 0; w < m; w++) if(k[w] === 1) for(const o of T.nb[w]) near[o] = 1;
+  const nw = new Float32Array(m * 3), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for(let t = 0; t < idx.count; t += 3){ const i0 = idx.getX(t), i1 = idx.getX(t+1), i2 = idx.getX(t+2), w0 = T.wid[i0], w1 = T.wid[i1], w2 = T.wid[i2]; if(!near[w0] && !near[w1] && !near[w2]) continue;
+    a.fromBufferAttribute(P, i0); b.fromBufferAttribute(P, i1); c.fromBufferAttribute(P, i2); b.sub(a); c.sub(a); b.cross(c);
+    for(const w of [w0, w1, w2]){ nw[w*3] += b.x; nw[w*3+1] += b.y; nw[w*3+2] += b.z; } }
+  for(let i = 0; i < n; i++){ const w = T.wid[i]; if(!near[w]) continue; a.set(nw[w*3], nw[w*3+1], nw[w*3+2]); if(a.lengthSq() < 1e-20) continue; a.normalize(); N.setXYZ(i, a.x, a.y, a.z); }
+  P.needsUpdate = N.needsUpdate = true; g.computeBoundingSphere();
+  /* 2a) pryč: kusy se značkou 3 (klobouk) a „mosty" mezi staženou výstrojí a rukou, která u ní v klidové póze visela (při pohybu by se natáhly) */
+  { const keep = []; for(let t = 0; t < idx.count; t += 3){ const a0 = idx.getX(t), a1 = idx.getX(t+1), a2 = idx.getX(t+2), W3 = [T.wid[a0], T.wid[a1], T.wid[a2]];
+      if(W3.some(w => k[w] === 3)) continue;
+      if(W3.some(w => k[w] === 1) && W3.some(w => k[w] !== 1 && A.arm[w] > 0.5)) continue;
+      keep.push(a0, a1, a2); } g.setIndex(keep); }
+  /* 2b) váhy kostí: stažený bod dostane váhy nejbližšího bodu látky okolo (bez paží) – jinak by kus u boku jezdil s rukou */
+  const si = g.attributes.skinIndex.clone(), sw = g.attributes.skinWeight.clone(); g.setAttribute('skinIndex', si); g.setAttribute('skinWeight', sw);
+  const rep = new Int32Array(m).fill(-1), anyI = new Int32Array(m).fill(-1); for(let i = 0; i < n; i++) if(anyI[T.wid[i]] < 0) anyI[T.wid[i]] = i;
+  let fr = []; for(let w = 0; w < m; w++) if(k[w] !== 1 && A.arm[w] < 0.1 && T.nb[w].some(o => k[o] === 1)){ rep[w] = w; fr.push(w); }
+  while(fr.length){ const nx = []; for(const w of fr) for(const o of T.nb[w]) if(k[o] === 1 && rep[o] < 0){ rep[o] = rep[w]; nx.push(o); } fr = nx; }
+  for(let i = 0; i < n; i++){ const w = T.wid[i]; if(k[w] !== 1 || rep[w] < 0) continue; const j = anyI[rep[w]];
+    si.setXYZW(i, si.getX(j), si.getY(j), si.getZ(j), si.getW(j)); sw.setXYZW(i, sw.getX(j), sw.getY(j), sw.getZ(j), sw.getW(j)); }
+  /* 3) mapy materiálu (barva, dosvit, drsnost, kovovost, normály): hodnoty uniformy z okraje rozlité přes výstroj, normály naplocho.
+        Stejný obrázek ve dvou mapách se maluje jednou. */
+  const mat = body.material, img = mat.map.image, S = opt.size || Math.min(2048, img.width || 2048), layers = [], byImg = new Map();
+  for(const key of ['map', 'emissiveMap', 'roughnessMap', 'metalnessMap', 'normalMap']){ const t = mat[key]; if(!t?.image) continue;
+    if(byImg.has(t.image)){ byImg.get(t.image).keys.push(key); continue; }
+    const c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d', { willReadFrequently:true }); x.drawImage(t.image, 0, 0, S, S);
+    const L = { keys:[key], src:t, c, x, D:x.getImageData(0, 0, S, S), flat:key === 'normalMap', tint:key === 'map' || key === 'emissiveMap' };
+    if(!L.flat){ L.v = key === 'map' ? Float32Array.from(A.col) : vsample(T, UV, L.D.data, S);
+      if(opt.solid){ /* jedna barva = medián látky v pásu y0–y1 (tmavé body, bez paží a hlavy) */ const Q = opt.solid, cs = [];
+        for(let w = 0; w < m; w++){ const y = A.pos[w*3+1]; if(k[w] || y < Q.y0 || y > Q.y1 || A.arm[w] > 0.3 || A.head[w] > 0.3) continue; const c = A.col; if((Math.max(c[w*3], c[w*3+1], c[w*3+2]) + Math.min(c[w*3], c[w*3+1], c[w*3+2])) / 510 > Q.lmax) continue; cs.push(w); }
+        const med = [0, 1, 2].map(ch => { const a = cs.map(w => L.v[w*3+ch]).sort((p, q) => p - q); return a[a.length >> 1] ?? 0; });
+        for(let w = 0; w < m; w++) if(k[w] === 1 && A.head[w] < 0.5) for(let ch = 0; ch < 3; ch++) L.v[w*3+ch] = med[ch];
+        const hk = Uint8Array.from(k, (x, w) => x === 1 && A.head[w] >= 0.5 ? 1 : 0); harmonic(T, hk, L.v, 3, opt.citers ?? 400);      /* hlava (řemínek) dál rozlitím z pleti okolo */ }
+      else harmonic(T, k, L.v, 3, opt.citers ?? 400); }
+    byImg.set(t.image, L); layers.push(L); }
+  const dbgPaint = /[?&]stripPaint=1/.test(globalThis.location?.search || '');      /* ladění: přemalovaná místa purpurově */
+  const done = new Uint8Array(S * S), gr = opt.grain ?? 0.07, bl = opt.blot ?? 0.1, ex = opt.ex ?? 3;      /* přesah přes okraj ostrůvku UV (při 1,5 px prosvítaly ve zmenšených mipmapách světlé švy) */
+  for(let t = 0; t < idx.count; t += 3){ const I = [idx.getX(t), idx.getX(t+1), idx.getX(t+2)], W = I.map(i => T.wid[i]), M = W.map(w => k[w] === 1 ? 1 : 0); if(!M[0] && !M[1] && !M[2]) continue;
+    const U = I.map(i => UV.getX(i) * S), V = I.map(i => UV.getY(i) * S), ar = (U[1]-U[0])*(V[2]-V[0]) - (U[2]-U[0])*(V[1]-V[0]); if(Math.abs(ar) < 1e-9) continue;
+    const L = [0, 1, 2].map(e => Math.hypot(U[(e+2)%3] - U[(e+1)%3], V[(e+2)%3] - V[(e+1)%3]) || 1);
+    const x0 = Math.max(0, Math.floor(Math.min(...U) - 4)), x1 = Math.min(S - 1, Math.ceil(Math.max(...U) + 4)), y0 = Math.max(0, Math.floor(Math.min(...V) - 4)), y1 = Math.min(S - 1, Math.ceil(Math.max(...V) + 4));
+    for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){ const qx = x + 0.5, qy = y + 0.5;
+      let b0 = ((U[1]-qx)*(V[2]-qy) - (U[2]-qx)*(V[1]-qy)) / ar, b1 = ((U[2]-qx)*(V[0]-qy) - (U[0]-qx)*(V[2]-qy)) / ar, b2 = 1 - b0 - b1;
+      /* vzdálenost od hran v pixelech (záporná = venku) */
+      const d0 = b0 * Math.abs(ar) / L[0], d1 = b1 * Math.abs(ar) / L[1], d2 = b2 * Math.abs(ar) / L[2]; if(Math.min(d0, d1, d2) < -ex) continue;
+      b0 = Math.max(0, b0); b1 = Math.max(0, b1); b2 = Math.max(0, b2); const bs = b0 + b1 + b2; b0 /= bs; b1 /= bs; b2 /= bs;
+      let al = M[0]*b0 + M[1]*b1 + M[2]*b2; if(al <= 0.001) continue; al = al * al * (3 - 2 * al);
+      const o = (y * S + x), o4 = o * 4; if(done[o] && done[o] >= al * 255) continue; done[o] = Math.max(done[o], al * 255 | 0);
+      const X = pos[W[0]*3]*b0 + pos[W[1]*3]*b1 + pos[W[2]*3]*b2, Y = pos[W[0]*3+1]*b0 + pos[W[1]*3+1]*b1 + pos[W[2]*3+1]*b2, Z = pos[W[0]*3+2]*b0 + pos[W[1]*3+2]*b1 + pos[W[2]*3+2]*b2;
+      const nz = 1 + bl * (vnoise(X*9, Y*9, Z*9) * 2 - 1) + bl * 0.6 * (vnoise(X*23 + 7, Y*23, Z*23) * 2 - 1) + gr * (vnoise(X*160, Y*160, Z*160) * 2 - 1);
+      for(const Ly of layers){ const q = Ly.D.data;
+        if(Ly.flat){ q[o4] = q[o4] * (1 - al) + 128 * al; q[o4+1] = q[o4+1] * (1 - al) + 128 * al; q[o4+2] = q[o4+2] * (1 - al) + 255 * al; continue; }
+        const v = Ly.v, f = Ly.tint ? nz : 1;
+        for(let ch = 0; ch < 3; ch++){ const cv0 = dbgPaint && Ly.keys[0] === 'map' ? [255, 0, 255][ch] : (v[W[0]*3+ch]*b0 + v[W[1]*3+ch]*b1 + v[W[2]*3+ch]*b2) * f; q[o4+ch] = q[o4+ch] * (1 - al) + Math.min(255, Math.max(0, cv0)) * al; } } }
+  }
+  /* 5) vlasy na původní hlavě (pod řezem helmy): spánky, kotlety, týl s vytrácející se linií vlasů – navazují na doplněné temeno */
+  const H = opt.hair; if(H){ const L0 = layers.find(Ly => Ly.keys.includes('map')), E0 = layers.find(Ly => Ly.keys.includes('emissiveMap') && Ly !== L0), hd = new Uint8Array(S * S);
+    const cx0 = H.c?.[0] ?? 0, cz0 = H.c?.[1] ?? 0.02, line = H.line, sm = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+    const lineAt = d => { let i = 0; while(i < line.length - 2 && d > line[i + 1][0]) i++; const a = line[i], b = line[i + 1], t = Math.min(1, Math.max(0, (d - a[0]) / (b[0] - a[0]))); return a[1] + (b[1] - a[1]) * t; };
+    const pw = (tab, d) => { let i = 0; while(i < tab.length - 2 && d > tab[i + 1][0]) i++; const a = tab[i], b = tab[i + 1], t = Math.min(1, Math.max(0, (d - a[0]) / (b[0] - a[0]))); return a[1] + (b[1] - a[1]) * t; };
+    const field = (X, Y, Z) => { const d = Math.abs(Math.atan2(X - cx0, Z - cz0)) * 180 / Math.PI, hl = lineAt(d); if(hl > 5) return [0, 0];
+      const gr = vnoise(X * 900, Y * 160, Z * 900), al = sm(hl - (H.soft ?? 0.008), hl + (H.soft ?? 0.008), Y + (gr - 0.5) * (H.dither ?? 0.012)) * (H.dens ? pw(H.dens, d) : 1); return [al, gr]; };
+    /* odstín pleti na čele: světlejší polovina bodů čela (pod řezem 2–5 cm, vpředu) */
+    let skinC = null; if(H.fix){ const sc = []; for(let w = 0; w < m; w++){ if(A.head[w] < 0.5) continue; const X = A.pos[w*3], Y = A.pos[w*3+1], Z = A.pos[w*3+2], d = Math.abs(Math.atan2(X - cx0, Z - cz0)) * 180 / Math.PI; if(d > 35 || Y < H.fix.y0 - 0.06 || Y > H.fix.y0 - 0.02) continue; const r = A.col[w*3], g2 = A.col[w*3+1], b2 = A.col[w*3+2]; if(r > g2 * 1.1) sc.push([r, g2, b2]); }
+      sc.sort((p, q) => (q[0] + q[1] + q[2]) - (p[0] + p[1] + p[2])); const h = sc.slice(0, Math.max(1, sc.length >> 1)); if(h.length) skinC = [0, 1, 2].map(ch => h.reduce((s, c) => s + c[ch], 0) / h.length); }
+    for(let t = 0; t < idx.count; t += 3){ const I = [idx.getX(t), idx.getX(t+1), idx.getX(t+2)], W = I.map(i => T.wid[i]); if(W.some(w => A.head[w] < 0.5 || A.pos[w*3+1] < (H.y0 ?? 1.5))) continue;
+      const U = I.map(i => UV.getX(i) * S), V = I.map(i => UV.getY(i) * S), ar = (U[1]-U[0])*(V[2]-V[0]) - (U[2]-U[0])*(V[1]-V[0]); if(Math.abs(ar) < 1e-9) continue;
+      const Lh = [0, 1, 2].map(e => Math.hypot(U[(e+2)%3] - U[(e+1)%3], V[(e+2)%3] - V[(e+1)%3]) || 1);
+      const x0 = Math.max(0, Math.floor(Math.min(...U) - 4)), x1 = Math.min(S - 1, Math.ceil(Math.max(...U) + 4)), y0 = Math.max(0, Math.floor(Math.min(...V) - 4)), y1 = Math.min(S - 1, Math.ceil(Math.max(...V) + 4));
+      for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){ const o = y * S + x; if(hd[o]) continue; const qx = x + 0.5, qy = y + 0.5;
+        let b0 = ((U[1]-qx)*(V[2]-qy) - (U[2]-qx)*(V[1]-qy)) / ar, b1 = ((U[2]-qx)*(V[0]-qy) - (U[0]-qx)*(V[2]-qy)) / ar, b2 = 1 - b0 - b1;
+        if(Math.min(b0 * Math.abs(ar) / Lh[0], b1 * Math.abs(ar) / Lh[1], b2 * Math.abs(ar) / Lh[2]) < -1.5) continue;
+        b0 = Math.max(0, b0); b1 = Math.max(0, b1); b2 = Math.max(0, b2); const bs = b0 + b1 + b2; b0 /= bs; b1 /= bs; b2 /= bs; hd[o] = 1;
+        const X = A.pos[W[0]*3]*b0 + A.pos[W[1]*3]*b1 + A.pos[W[2]*3]*b2, Y = A.pos[W[0]*3+1]*b0 + A.pos[W[1]*3+1]*b1 + A.pos[W[2]*3+1]*b2, Z = A.pos[W[0]*3+2]*b0 + A.pos[W[1]*3+2]*b1 + A.pos[W[2]*3+2]*b2;
+        /* čelo a spánky těsně pod řezem: tmavé zbytky stínu helmy / řemínku → pleť z okolí */
+        if(H.fix && skinC){ const d = Math.abs(Math.atan2(X - cx0, Z - cz0)) * 180 / Math.PI, cy = H.fix.yb + (H.fix.y0 - H.fix.yb) * Math.min(1, Math.max(0, (Z - cz0 + 0.09) / 0.18));
+          if(d < (H.fix.d ?? 75) && Y > cy - (H.fix.h ?? 0.03)){ const q = L0.D.data, o4 = o * 4, lum = q[o4] + q[o4+1] + q[o4+2], sl = skinC[0] + skinC[1] + skinC[2], f = sm(0.92, 0.7, lum / sl) * sm(cy - (H.fix.h ?? 0.03), cy - (H.fix.h ?? 0.03) * 0.5, Y);
+            if(f > 0) for(const Ly of [L0, E0]){ if(!Ly) continue; const qq = Ly.D.data; for(let ch = 0; ch < 3; ch++) qq[o4+ch] = qq[o4+ch] * (1 - f) + skinC[ch] * (0.97 + 0.06 * vnoise(X * 300, Y * 300, Z * 300)) * f; } } }
+        const [al, gr] = field(X, Y, Z); if(al <= 0.002) continue;
+        const s = 1 + (H.grain ?? 0.45) * (gr - 0.5) * 2 + 0.22 * (vnoise(X * 40, Y * 40, Z * 40) - 0.5), o4 = o * 4;
+        for(const Ly of [L0, E0]){ if(!Ly) continue; const q = Ly.D.data; for(let ch = 0; ch < 3; ch++) q[o4+ch] = q[o4+ch] * (1 - al) + Math.min(255, H.col[ch] * s) * al; } } } }
+  const mkTex = (c, src) => { const t = new THREE.CanvasTexture(c); t.flipY = src.flipY; t.colorSpace = src.colorSpace; t.wrapS = src.wrapS; t.wrapT = src.wrapT; t.anisotropy = src.anisotropy; t.channel = src.channel; t.needsUpdate = true; return t; };
+  const maps = {}; for(const Ly of layers){ Ly.x.putImageData(Ly.D, 0, 0); const t = mkTex(Ly.c, Ly.src); for(const key of Ly.keys) maps[key] = t; }
+  return { geometry:g, maps, map:maps.map, normalMap:maps.normalMap || null, canvas:layers[0]?.c };
+}
+
+/** Hodnota textury (RGB 0–255) u každého svařeného vrcholu (průměr 3×3 px). */
+function vsample(T, UV, px, S){
+  const v = new Float32Array(T.m * 3), cnt = new Uint16Array(T.m);
+  for(let i = 0; i < UV.count; i++){ const w = T.wid[i], u = Math.floor(UV.getX(i) * S), y = Math.floor(UV.getY(i) * S);
+    for(let dv = -1; dv <= 1; dv++) for(let du = -1; du <= 1; du++){ const o = (Math.min(S - 1, Math.max(0, y + dv)) * S + Math.min(S - 1, Math.max(0, u + du))) * 4; v[w*3] += px[o]; v[w*3+1] += px[o+1]; v[w*3+2] += px[o+2]; cnt[w]++; } }
+  for(let w = 0; w < T.m; w++){ const c = cnt[w] || 1; v[w*3] /= c; v[w*3+1] /= c; v[w*3+2] /= c; } return v;
+}
+
+/** Skryté vrstvy pod výstrojí (opasek pod sumkami, spodek ledvinky, látka pod šlemi): bod, nad kterým (směrem ven od osy trupu
+    nebo podél normály) do `reach` leží trojúhelník výstroje, je taky výstroj. Opakuje se `rounds`×, ať se chytnou i vrstvy pod vrstvami. */
+export function covered(body, A, k, opt = {}){
+  const g = body.geometry, P = g.attributes.position, Nn = g.attributes.normal, idx = g.index, { T, pos, head, arm } = A, m = T.m, reach = opt.reach ?? 0.09;
+  const y0 = opt.y0 ?? 0.75, y1 = opt.y1 ?? 1.6;
+  let zc = 0, zn = 0; for(let w = 0; w < m; w++){ const y = pos[w*3+1]; if(y > 0.9 && y < 1.3 && arm[w] < 0.3){ zc += pos[w*3+2]; zn++; } } zc /= zn || 1;
+  const nw = new Float32Array(m * 3); for(let i = 0; i < P.count; i++){ const w = T.wid[i]; nw[w*3] += Nn.getX(i); nw[w*3+1] += Nn.getY(i); nw[w*3+2] += Nn.getZ(i); }
+  const ray = new THREE.Raycaster(), o = new THREE.Vector3(), d = new THREE.Vector3();
+  for(let r = 0; r < (opt.rounds ?? 2); r++){
+    const tri = []; for(let t = 0; t < idx.count; t += 3){ const a = idx.getX(t), b = idx.getX(t+1), c = idx.getX(t+2); if(k[T.wid[a]] === 1 && k[T.wid[b]] === 1 && k[T.wid[c]] === 1) tri.push(a, b, c); }
+    const mg = new THREE.BufferGeometry(); mg.setAttribute('position', P); mg.setIndex(tri); const mesh = new THREE.Mesh(mg, new THREE.MeshBasicMaterial({ side:THREE.DoubleSide }));
+    /* mřížka bodů výstroje (5 cm) – zkoušet jen body blízko ní */
+    const cell = new Set(), key = (x, y, z) => Math.floor(x / 0.05) + ',' + Math.floor(y / 0.05) + ',' + Math.floor(z / 0.05);
+    for(let w = 0; w < m; w++) if(k[w] === 1) cell.add(key(pos[w*3], pos[w*3+1], pos[w*3+2]));
+    const add = [];
+    for(let w = 0; w < m; w++){ if(k[w] || head[w] > 0.5 || arm[w] > 0.5) continue; const x = pos[w*3], y = pos[w*3+1], z = pos[w*3+2]; if(y < y0 || y > y1) continue;
+      let close = false; for(let a = -1; a <= 1 && !close; a++) for(let b = -1; b <= 1 && !close; b++) for(let c = -1; c <= 1 && !close; c++) if(cell.has(key(x + a*0.05, y + b*0.05, z + c*0.05))) close = true; if(!close) continue;
+      const dirs = [[x, 0, z - zc], [nw[w*3], nw[w*3+1], nw[w*3+2]]]; let hit = false;
+      for(const q of dirs){ d.set(q[0], q[1], q[2]); if(d.lengthSq() < 1e-12) continue; d.normalize(); o.set(x, y, z).addScaledVector(d, 0.002); ray.set(o, d); ray.far = reach; if(ray.intersectObject(mesh, false).length){ hit = true; break; } }
+      if(hit) add.push(w); }
+    for(const w of add) k[w] = 1; if(!add.length) break; }
+  return k;
+}
+
+/** Zbytky, které po stažení trčí ven (háčky šlí, víčko čutory, okraje sumek): kolem výstroje (`rings` kroužků) se spočítá hladká plocha
+    a bod, který z ní vyčnívá víc než `thr` (ven od osy trupu), patří k výstroji. */
+export function protrude(A, k, opt = {}){
+  const { T, pos, head, arm } = A, m = T.m, R = opt.rings ?? 4, thr = opt.thr ?? 0.015;
+  let zc = 0, zn = 0; for(let w = 0; w < m; w++){ const y = pos[w*3+1]; if(y > 0.9 && y < 1.3 && arm[w] < 0.3){ zc += pos[w*3+2]; zn++; } } zc /= zn || 1;
+  for(let round = 0; round < (opt.rounds ?? 2); round++){
+    let z = Uint8Array.from(k, x => x === 1 ? 1 : 0);
+    for(let r = 0; r < R; r++){ const N = Uint8Array.from(z); for(let w = 0; w < m; w++) if(!z[w] && head[w] < 0.5 && arm[w] < 0.5) for(const o of T.nb[w]) if(z[o]){ N[w] = 1; break; } z = N; }
+    const h = Float32Array.from(pos); harmonic(T, z, h, 3, opt.iters ?? 300);
+    let add = 0;
+    for(let w = 0; w < m; w++){ if(!z[w] || k[w] === 1) continue; const y = pos[w*3+1]; if(y < (opt.y0 ?? -9) || y > (opt.y1 ?? 9)) continue; const rx = pos[w*3], rz = pos[w*3+2] - zc, rl = Math.hypot(rx, rz) || 1;
+      const d = ((pos[w*3] - h[w*3]) * rx + (pos[w*3+2] - h[w*3+2]) * rz) / rl; if(d > thr){ k[w] = 1; add++; } }
+    if(!add) break; }
+  return k;
+}
+
+/** Malé ostrůvky (do `max` bodů) obklopené výstrojí – kusy přezek, víček, okrajů sumek – patří k výstroji. */
+export function islands(A, k, max){
+  const { T, head, arm } = A, m = T.m, seen = new Uint8Array(m);
+  for(let s = 0; s < m; s++){ if(seen[s] || k[s] || head[s] > 0.5 || arm[s] > 0.5) continue;
+    const comp = [s]; seen[s] = 1; let big = false, n3 = 0, n1 = 0;
+    for(let q = 0; q < comp.length && !big; q++) for(const o of T.nb[comp[q]]){ if(k[o] === 3) n3++; else if(k[o]) n1++; if(seen[o] || k[o]) continue; if(head[o] > 0.5 || arm[o] > 0.5){ big = true; break; } seen[o] = 1; comp.push(o); if(comp.length > max){ big = true; break; } }
+    if(!big) for(const w of comp) k[w] = n3 > n1 ? 3 : 1; }
+  return k;
+}
+
+const stripC = new Map();
+/** Hotové svlečení pro daný model (sdílené mezi vojáky stejného modelu). */
+export function stripFor(body, file){
+  if(stripC.has(file)) return stripC.get(file);
+  const cfg = STRIP[file]; if(!cfg) return null;
+  const A = analyze(body), k = classify(A, cfg); if(cfg.cover !== false) covered(body, A, k, cfg.cover || {}); if(cfg.protrude) protrude(A, k, cfg.protrude); islands(A, k, cfg.island ?? 160);
+  const r = stripBody(body, A, k, cfg.opt || {}); r.mask = k; r.A = A; stripC.set(file, r); return r;
+}

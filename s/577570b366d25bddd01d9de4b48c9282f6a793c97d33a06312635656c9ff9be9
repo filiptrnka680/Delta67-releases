@@ -1,0 +1,36 @@
+Výstřely: The Free Firearm Sound Library, licence CC0 – volné dílo.
+Nahráli Ben Jaszczak, Brian Nelson, Kevin Heras a Matthew Nanney.
+https://opengameart.org/content/the-free-firearm-sound-library
+
+m16: AR-15, 5,56×45 – stejný náboj jako M16A1 (AR-15/D_32P.wav + AR-15/D_24P.wav)
+ak47: AK-47, 7,62×39 – stejná zbraň/náboj jako Type 56 (AK-47/C_28P.wav + AK-47/C_31P.wav)
+rpd: SKS, 7,62×39 – stejný náboj jako RPD (SKS/U_14P.wav + SKS/U_19P.wav)
+m40: Springfield 1917, .30-06 – opakovací puška, nejbližší dostupná ráže k 7,62×51 (M40 v knihovně není) (1917/B_24P.wav + 1917/B_16P.wav)
+mosin: Mosin-Nagant, 7,62×54R – stejná zbraň (Mosin Nagant/M_21P.wav + Mosin Nagant/M_26P.wav)
+m1911: Colt 1911, .45 ACP – stejná zbraň (1911/A_42P.wav + 1911/A_34P.wav)
+tt33: PPŠ, 7,62×25 Tokarev – stejný náboj jako TT-33; čtyři JEDNOTLIVÉ rány (PPSh/P_30P.wav v čase 0,97 s, 8,24 s a 15,09 s + PPSh/P_18P.wav v čase 25,09 s). Do 3. 12. 2026 tu omylem byly výřezy dávek (3 a 5 ran v jednom souboru), takže každá rána z TT-33 a K-50M zněla jako dávka.
+m60: Tikka T3, .30-06 – nejbližší dostupná ráže k 7,62×51 (M60 v knihovně není) (Tikka/W_29P.wav + Tikka/W_24P.wav)
+
+m14, sks, m3a1, k50m: bez vlastních souborů – hra přehrává nahrávky m60 (7,62 mm NATO), rpd (nahrávka SKS), m1911 (.45 ACP) a tt33 (nahrávka PPŠ)
+gasp: zadýchání po běhu – „Breathing Tired" (Phani29), CC0, https://opengameart.org/content/breathing-tired (odšuměno, mono)
+
+Pohyb (vše CC0, opengameart.org):
+step, hard: kroky v písku a na tvrdém povrchu – „Fantozzi's Footsteps (Grass/Sand & Stone)", https://opengameart.org/content/fantozzis-footsteps-grasssand-stone
+leaf: šustění listí – „20 Rustles (Dry Leaves)" (qubodup), https://opengameart.org/content/20-rustles-dry-leaves
+splash, wade: šplouchnutí a brodění – „Water Splash and Sand Footsteps", https://opengameart.org/content/water-splash-and-sand-footsteps (brodění = ztlumené výřezy šplouchnutí)
+
+Přebíjení (vše CC0, opengameart.org; vystřižené jednotlivé zvuky):
+rl_magout, rl_magin, rl_bolt: „Gun Reload Sounds" (Joaken) https://opengameart.org/content/gun-reload-sounds, „2 Gun Reloads" (starninjas) https://opengameart.org/content/2-gun-reloads
+rl_pmagout, rl_pmagin, rl_pslide (pistole): „Handgun Reload Sound Effect" https://opengameart.org/content/handgun-reload-sound-effect
+rl_clip, rl_round (nabíjecí pásek, náboj): „Gun Reload Sound Effects" (Brian MacIntosh) https://opengameart.org/content/gun-reload-sound-effects
+rl_cover (víko kulometu): „Equipment Clicks II" https://opengameart.org/content/equipment-clicks-ii
+rl_boltopen, rl_boltclose (opakovačka): „2 Gun Reloads" (starninjas)
+
+Výbuchy (vše CC0, opengameart.org):
+explosion_1..5: rány z ohňostroje a děla – „25 CC0 bang / firework SFX" (rubberduck), https://opengameart.org/content/25-cc0-bang-firework-sfx
+  (soubory bang_03, cannon_01, bang_09, bang_07, bang_06; oříznuté, srovnaná hlasitost). Hra k nim přidává vlastní hluboký úder, dunění, ozvěnu a padající hlínu.
+boomfar_1: hluboké dunění výbuchu z dálky – „Muffled Distant Explosion" (NenadSimic), https://opengameart.org/content/muffled-distant-explosion
+  (zkráceno na 2,2 s). Používá se jen u velkého výbuchu nálože.
+Staženo 4. 12. 2026. Bez řádků "explosion" a "boomfar" v index.json hraje původní vygenerovaný výbuch.
+
+Vlastní nahrávky: přidej soubory sem a zapiš je do index.json (klíče m16, ak47, m60, rpd, explosion).

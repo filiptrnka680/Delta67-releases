@@ -1,0 +1,141 @@
+// ===================================================================
+//  DELTA 67 — záznam chyb v prohlížeči (načítá se jako první, před hrou)
+//  Co hlídá: chyby skriptů, neošetřená odmítnutí, soubory, které se nenačetly, console.error,
+//            ztrátu grafického kontextu (pád ovladače / grafiky), zamrznutí obrazu a to,
+//            že minulé spuštění neskončilo čistě (pád karty prohlížeče nebo zabitý proces).
+//  Kam to jde: 1) hostiteli do logs/server-*.log (přes spojení hry, jinak POST /clog),
+//              2) do paměti prohlížeče – F9 uloží záznam jako textový soubor.
+//  Hra si sem doplní: __d67log.info = () => 'stav hráče', __d67log.ws = zpráva => true/false (odesláno).
+// ===================================================================
+(function(){
+  'use strict';
+  var MAX = 120, entries = [], queue = [], sentMin = 0, minAt = Date.now(), total = 0, t0 = Date.now();
+  var lastKey = '', lastAt = 0, lastRep = 0, toastAt = 0;
+  var qs; try { qs = new URLSearchParams(location.search); } catch(e){ qs = { get:function(){ return null; } }; }
+  var h = qs.get('host') || '', HOST = /^[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(h) ? (h.indexOf(':') >= 0 ? h : h + ':8067') : '';
+  var TAB = Math.random().toString(36).slice(2, 8);
+  var api = window.__d67log = { info:null, ws:null, name:'', add:add, entries:function(){ return entries.slice(); }, save:save, text:text };
+
+  function ls(k, v){ try { if(v === undefined) return localStorage.getItem(k); if(v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch(e){} return null; }
+  function clock(d){ var p = function(n){ return (n < 10 ? '0' : '') + n; }; return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+  function state(){ var s = ''; try { s = api.info ? String(api.info() || '') : ''; } catch(e){ s = 'stav nejde zjistit'; } return s; }
+  function who(){ var n = api.name; if(!n){ n = ls('d67name') || ''; } return n || 'bez jména'; }
+  function str(a){
+    if(a instanceof Error) return a.stack || (a.name + ': ' + a.message);
+    if(typeof a === 'string') return a;
+    try { var j = JSON.stringify(a); return j === undefined ? String(a) : j; } catch(e){ return String(a); }
+  }
+
+  // lvl: 'chyba' | 'pad' | 'info'
+  function add(lvl, msg, quiet){
+    try {
+      msg = String(msg).slice(0, 2500);
+      var now = Date.now(), key = lvl + '|' + msg.slice(0, 300);
+      if(key === lastKey && now - lastAt < 15000){ lastRep++; return; }      // stejná chyba pořád dokola se zapíše jednou
+      if(lastRep){ push('info', 'předchozí záznam se opakoval ještě ' + lastRep + '×', now); lastRep = 0; }
+      lastKey = key; lastAt = now;
+      var st = state();
+      push(lvl, msg + '\n  [po ' + Math.round((now - t0)/1000) + ' s' + (st ? ' · ' + st : '') + ']', now);
+      if((lvl === 'chyba' || lvl === 'pad') && !quiet) toast(lvl === 'pad' ? 'Minulé spuštění hry spadlo – zapsáno do záznamu (F9 ho uloží)' : 'Chyba hry – zapsáno do záznamu (F9 ho uloží)');
+    } catch(e){}
+  }
+  function push(lvl, msg, now){
+    var e = { t:clock(new Date(now)), lvl:lvl, msg:msg };
+    entries.push(e); if(entries.length > MAX) entries.shift();
+    ls('d67log', JSON.stringify(entries.slice(-40)));
+    if(++total <= 400){ queue.push(e); setTimeout(flush, 50); }
+  }
+  // odeslání hostiteli: nejvýš 40 záznamů za minutu
+  function flush(){
+    if(!queue.length) return;
+    var now = Date.now(); if(now - minAt > 60000){ minAt = now; sentMin = 0; }
+    var n = Math.min(queue.length, 40 - sentMin, 15); if(n <= 0){ setTimeout(flush, 5000); return; }
+    var list = queue.splice(0, n); sentMin += n;
+    var viaWs = false; try { viaWs = !!(api.ws && api.ws({ t:'clog', name:who(), list:list })); } catch(e){}
+    var body = JSON.stringify({ name:who(), list:list });
+    // místní server (u hostitele = herní server, v aplikaci a u DELTA67.bat = soubory hry na tomhle PC)
+    if(!viaWs || HOST) post('/clog', body);
+    if(!viaWs && HOST) post('http://' + HOST + '/clog', body);
+    if(queue.length) setTimeout(flush, 300);
+  }
+  function post(url, body){
+    try { if(navigator.sendBeacon && navigator.sendBeacon(url, body)) return; } catch(e){}
+    try { fetch(url, { method:'POST', body:body, mode:'no-cors', keepalive:true }).catch(function(){}); } catch(e){}
+  }
+
+  // ---------------------------------------------------------------- co se hlídá
+  addEventListener('error', function(ev){
+    var t = ev.target;
+    if(t && t !== window && (t.src || t.href)){ var u = String(t.src || t.href);      // cizí adresa (písma z internetu) není chyba hry – jen poznámka
+      add(u.indexOf(location.origin) === 0 ? 'chyba' : 'info', 'Nenačetl se soubor: ' + u.slice(0, 200) + ' (' + (t.tagName || '').toLowerCase() + ')', true); return; }
+    var e = ev.error, where = ev.filename ? ' (' + String(ev.filename).replace(location.origin, '') + ':' + ev.lineno + ':' + ev.colno + ')' : '';
+    add('chyba', e && e.stack ? e.stack : (ev.message || 'neznámá chyba') + where);
+  }, true);
+  addEventListener('unhandledrejection', function(ev){ var r = ev.reason; add('chyba', 'Neošetřené odmítnutí: ' + (r && r.stack ? r.stack : str(r))); });
+  var cerr = console.error;
+  console.error = function(){
+    try { cerr.apply(console, arguments); } catch(e){}
+    try { var a = []; for(var i = 0; i < arguments.length; i++) a.push(str(arguments[i])); add('chyba', 'console.error: ' + a.join(' ').slice(0, 1500), true); } catch(e){}
+  };
+  // pád grafiky: prohlížeč vezme hře grafický kontext (ovladač, málo paměti grafické karty, uspání)
+  document.addEventListener('webglcontextlost', function(){ add('chyba', 'Grafika: ztracen kontext WebGL (pád ovladače, došla paměť grafické karty nebo uspání počítače). Obraz zčerná nebo zamrzne – pomůže obnovit stránku (F5).'); }, true);
+  document.addEventListener('webglcontextrestored', function(){ add('info', 'Grafika: kontext WebGL obnoven.'); }, true);
+  // zamrznutí: mezi dvěma snímky uběhlo víc než 1,5 s, i když je okno vidět
+  var lastFrame = 0, freezes = 0;
+  function frame(t){
+    if(lastFrame && !document.hidden && t - lastFrame > 1500 && freezes < 40){ freezes++; add('info', 'Obraz zamrzl na ' + ((t - lastFrame)/1000).toFixed(1) + ' s'); }
+    lastFrame = t; requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  document.addEventListener('visibilitychange', function(){ lastFrame = 0; });
+  // paměť (jen Chrome / Edge / aplikace): varování, když se blíží strop
+  var memWarn = 0;
+  function memory(){ try { var m = performance.memory; return m ? Math.round(m.usedJSHeapSize/1048576) + ' / ' + Math.round(m.jsHeapSizeLimit/1048576) + ' MB' : ''; } catch(e){ return ''; } }
+
+  // ---------------------------------------------------------------- neskončilo minulé spuštění čistě?
+  // Každých 5 s si karta zapíše, že žije. Při zavření nebo obnovení stránky značku smaže. Zůstane-li stará značka, hra minule spadla.
+  function alive(){ var o = {}; try { o = JSON.parse(ls('d67alive') || '{}') || {}; } catch(e){} return o; }
+  function beat(){
+    var o = alive(); o[TAB] = { t:Date.now(), since:t0, s:state(), mem:memory(), url:location.pathname + location.search };
+    ls('d67alive', JSON.stringify(o));
+    try { var m = performance.memory; if(m && m.usedJSHeapSize > m.jsHeapSizeLimit*0.85 && Date.now() - memWarn > 120000){ memWarn = Date.now(); add('info', 'Dochází paměť prohlížeče: ' + memory()); } } catch(e){}
+  }
+  (function(){
+    var o = alive(), now = Date.now(), prev = [], changed = false;
+    try { prev = JSON.parse(ls('d67log') || '[]') || []; } catch(e){}
+    for(var k in o){ var r = o[k]; if(!r || now - r.t < 20000) continue;      // čerstvá značka = jiná otevřená karta
+      delete o[k]; changed = true;
+      if(now - r.t > 7*86400000) continue;
+      var tail = prev.slice(-4).map(function(e){ return '    ' + e.t + ' ' + e.lvl + ': ' + String(e.msg).split('\n')[0].slice(0, 200); }).join('\n');
+      add('pad', 'Minulé spuštění neskončilo čistě (pád karty prohlížeče, pád grafiky, došlá paměť nebo násilné ukončení).\n  Naposledy žilo ' + new Date(r.t).toLocaleString('cs-CZ') + ', běželo ' + Math.round((r.t - r.since)/60000) + ' min' + (r.mem ? ', paměť ' + r.mem : '') + (r.s ? ', stav: ' + r.s : '') + '\n  Poslední záznamy před tím:\n' + (tail || '    (žádné)'));
+    }
+    if(changed) ls('d67alive', JSON.stringify(o));
+    ls('d67log', '[]');
+  })();
+  beat(); setInterval(beat, 5000);
+  addEventListener('pagehide', function(){ var o = alive(); delete o[TAB]; ls('d67alive', JSON.stringify(o)); flush(); });
+
+  // ---------------------------------------------------------------- F9 = uložit záznam, malá hláška v rohu
+  function gpu(){ try { var c = document.createElement('canvas'), g = c.getContext('webgl2') || c.getContext('webgl'); if(!g) return 'WebGL není k dispozici'; var x = g.getExtension('WEBGL_debug_renderer_info'); var r = x ? g.getParameter(x.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER); var l = g.getExtension('WEBGL_lose_context'); if(l) l.loseContext(); return r; } catch(e){ return '?'; } }
+  function text(){
+    var head = ['DELTA 67 – záznam klienta, uloženo ' + new Date().toLocaleString('cs-CZ'), 'Hráč: ' + who(), 'Adresa: ' + location.href, 'Prohlížeč: ' + navigator.userAgent,
+      'Grafika: ' + gpu(), 'Okno: ' + innerWidth + '×' + innerHeight + ' (poměr bodů ' + (window.devicePixelRatio || 1) + ')', 'Paměť: ' + (memory() || 'neznámá') + ', jader ' + (navigator.hardwareConcurrency || '?'),
+      'Běží ' + Math.round((Date.now() - t0)/60000) + ' min, stav: ' + (state() || '-'), ''];
+    return head.concat(entries.length ? entries.map(function(e){ return e.t + ' ' + e.lvl.toUpperCase() + ': ' + e.msg; }) : ['Žádná chyba nebyla zaznamenána.']).join('\r\n');
+  }
+  function save(){
+    try { var d = new Date(), p = function(n){ return (n < 10 ? '0' : '') + n; }, a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text()], { type:'text/plain' })); a.download = 'delta67-zaznam-' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '_' + p(d.getHours()) + '-' + p(d.getMinutes()) + '.txt';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){ URL.revokeObjectURL(a.href); }, 5000); toast('Záznam uložen do stažených souborů'); } catch(e){}
+  }
+  addEventListener('keydown', function(ev){ if(ev.code === 'F9' && !ev.repeat){ ev.preventDefault(); save(); } }, true);
+  var box = null, hideT = 0;
+  function toast(msg){
+    try {
+      if(!document.body){ addEventListener('DOMContentLoaded', function(){ toast(msg); }); return; }      // chyba ještě před vykreslením stránky
+      var now = Date.now(); if(msg.indexOf('uložen') < 0 && now - toastAt < 20000) return; toastAt = now;
+      if(!box){ box = document.createElement('div'); box.style.cssText = 'position:fixed;left:14px;bottom:14px;z-index:99999;max-width:420px;padding:8px 12px;background:rgba(20,14,10,.9);border:1px solid #c8553a;border-left-width:4px;color:#f0e6d0;font:13px/1.35 system-ui,Segoe UI,sans-serif;pointer-events:none;transition:opacity .4s;opacity:0'; document.body.appendChild(box); }
+      box.textContent = msg; box.style.opacity = '1'; clearTimeout(hideT); hideT = setTimeout(function(){ box.style.opacity = '0'; }, 7000);
+    } catch(e){}
+  }
+})();

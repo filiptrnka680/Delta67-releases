@@ -1,0 +1,288 @@
+// Delta 67 – cíle ve světě a na HUD. Každý cíl se plní jinak:
+//   cap  = obsadit (stát u cíle), bomb = donést nálož a odpálit ji, docs = ukrást dokumenty a odnést je.
+// o.team = strana, která cíl plní (útočník). Cíle A–C plní USA na východním břehu, D–F Vietcong na západním.
+import * as THREE from 'three';
+import { OBJ_RADIUS, OBJ } from './map.js';
+import { propMesh } from './world.js';
+
+const VC_COL = '#f07a3c', US_COL = '#d9cca0', RED = '#ff5a3a', YEL = '#ffd34d';
+const colOf = t => t === 'us' ? US_COL : VC_COL, other = t => t === 'us' ? 'vc' : 'us';
+export const KIND_LABEL = { cap:'obsadit', bomb:'nálož', docs:'dokumenty' };
+
+function letterTex(ch){
+  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  g.beginPath(); g.arc(64, 64, 52, 0, 7); g.fillStyle = 'rgba(15,12,8,0.55)'; g.fill();
+  g.lineWidth = 8; g.strokeStyle = '#ffffff'; g.stroke();
+  g.fillStyle = '#ffffff'; g.font = '800 76px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ch, 64, 70);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+// značka nesené / ležící věci: brašna s náloží nebo složka dokumentů
+function iconTex(kind){
+  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  g.beginPath(); g.moveTo(64, 122); g.lineTo(34, 84); g.lineTo(94, 84); g.closePath(); g.fillStyle = '#ffffff'; g.fill();
+  g.beginPath(); g.arc(64, 54, 46, 0, 7); g.fillStyle = 'rgba(15,12,8,0.6)'; g.fill(); g.lineWidth = 7; g.strokeStyle = '#ffffff'; g.stroke();
+  g.fillStyle = '#ffffff'; g.strokeStyle = '#ffffff';
+  if(kind === 'bomb'){      // kulatá bomba se zápalnicí a jiskrou
+    g.beginPath(); g.arc(58, 62, 22, 0, 7); g.fill(); g.fillRect(66, 34, 14, 12);
+    g.lineWidth = 5; g.lineCap = 'round'; g.beginPath(); g.moveTo(74, 34); g.quadraticCurveTo(80, 20, 92, 24); g.stroke();
+    g.lineWidth = 3; for(let k=0;k<6;k++){ const a = k*Math.PI/3; g.beginPath(); g.moveTo(94 + Math.cos(a)*3, 23 + Math.sin(a)*3); g.lineTo(94 + Math.cos(a)*9, 23 + Math.sin(a)*9); g.stroke(); } }
+  else { g.fillRect(42, 30, 44, 52); g.fillStyle = 'rgba(15,12,8,0.9)'; for(const y of [42, 52, 62]) g.fillRect(50, y, 28, 4); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function flagTex(team){
+  const c = document.createElement('canvas'); c.width = 192; c.height = 128; const g = c.getContext('2d');
+  if(team === 'vc'){      // vlajka Národní fronty osvobození: červená a modrá polovina, žlutá hvězda
+    g.fillStyle = '#c8202a'; g.fillRect(0, 0, 192, 64); g.fillStyle = '#2a63b0'; g.fillRect(0, 64, 192, 64);
+    g.fillStyle = '#f5d21f'; g.beginPath();
+    for(let i=0;i<10;i++){ const a = -Math.PI/2 + i*Math.PI/5, r = i%2 ? 13 : 32; g.lineTo(96 + Math.cos(a)*r, 64 + Math.sin(a)*r); }
+    g.closePath(); g.fill();
+  } else {                // vlajka USA (zjednodušená)
+    for(let i=0;i<13;i++){ g.fillStyle = i%2 ? '#f2efe6' : '#b22234'; g.fillRect(0, i*128/13, 192, 128/13 + 0.6); }
+    g.fillStyle = '#2b3a6b'; g.fillRect(0, 0, 80, 69); g.fillStyle = '#f2efe6';
+    for(let r=0;r<5;r++) for(let k=0;k<6;k++){ g.beginPath(); g.arc(8 + k*13, 8 + r*13.5, 2.3, 0, 7); g.fill(); }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+export function buildObjectives(map, texCrate){
+  const group = new THREE.Group(); const items = [], carry = [];
+  const mCrate = new THREE.MeshLambertMaterial({ map: texCrate || null, color: texCrate ? '#b9a27a' : '#6a5a3c' });
+  // v53: pytle (rýže, písek) mají jutovou tkaninu – dřív hladká béžová bez textury
+  const sackTex = (()=>{ const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); g.fillStyle = '#a8946c'; g.fillRect(0, 0, 128, 128);
+    for(let i = 0; i < 128; i += 3){ g.fillStyle = `rgba(60,46,24,${0.10 + (i*37 % 11)/90})`; g.fillRect(i, 0, 1, 128); g.fillStyle = `rgba(235,220,180,${0.06 + (i*53 % 13)/110})`; g.fillRect(0, i + 1, 128, 1); }
+    for(let k = 0; k < 500; k++){ const x = (k*7919) % 128, y = (k*104729) % 128; g.fillStyle = k % 3 ? 'rgba(50,38,20,.16)' : 'rgba(240,228,190,.14)'; g.fillRect(x, y, 2, 1); }
+    g.fillStyle = 'rgba(40,30,16,.35)'; g.fillRect(0, 62, 128, 2);      // šev
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 1); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; })();
+  const mSack = new THREE.MeshLambertMaterial({ map: sackTex, color: '#d8ccb0' });
+  const mPole = new THREE.MeshLambertMaterial({ color: '#5a4630' });
+  const mMetal = new THREE.MeshLambertMaterial({ color: '#3a3d38' });
+  const mOlive = new THREE.MeshLambertMaterial({ color: '#59603c' });
+  const mPaper = new THREE.MeshLambertMaterial({ color: '#d8cfae' });
+  const flags = { us: flagTex('us'), vc: flagTex('vc') };
+  map.objectives.forEach((o, idx)=>{
+    const g = new THREE.Group(); const y = map.height(o.x, o.z); g.position.set(o.x, y, o.z);
+    const add = (geo, mat, x, yy, z, ry = 0)=>{ const m = new THREE.Mesh(geo, mat); m.position.set(x, yy, z); m.rotation.y = ry; m.castShadow = true; m.receiveShadow = true; g.add(m); return m; };
+    const holder = other(o.team), hCol = colOf(holder), aCol = colOf(o.team);
+    // společný základ: bedny
+    // v58 (hlášení „zlepšit texturu“): bedny a sudy u cílů jsou stejné modely jako jinde na mapě; jednoduchý tvar zůstává jen jako záloha
+    const swap = (kind, m, w, h, d)=>{ propMesh(kind, w, h, d).then(o=>{ if(!o) return; o.position.set(m.position.x, m.position.y - h/2, m.position.z); o.rotation.y = m.rotation.y; g.add(o); g.remove(m); }).catch(()=>{}); return m; };
+    swap('crate', add(new THREE.BoxGeometry(1.1, 0.6, 0.7), mCrate, 0, 0.3, 0, 0.2), 1.1, 0.6, 0.7); swap('crate', add(new THREE.BoxGeometry(0.9, 0.5, 0.6), mCrate, 0.1, 0.85, 0.05, -0.3), 0.9, 0.5, 0.6);
+    if(o.id === 'A'){ for(let k=0;k<7;k++) add(new THREE.CapsuleGeometry(0.2, 0.5, 3, 8).rotateZ(Math.PI/2), mSack, -0.9 + (k%3)*0.55, 0.22 + Math.floor(k/3)*0.36, 0.75 + (k%2)*0.1, k*0.4); }
+    if(o.id === 'B'){ const tube = add(new THREE.CylinderGeometry(0.06, 0.07, 1.3, 10), mMetal, -0.9, 0.62, 0.5); tube.rotation.z = 0.5; add(new THREE.CylinderGeometry(0.35, 0.35, 0.04, 14), mMetal, -0.6, 0.03, 0.5);
+      for(const s of [-1,1]){ const leg = add(new THREE.CylinderGeometry(0.015, 0.015, 1.0, 6), mMetal, -1.1, 0.42, 0.5 + s*0.25); leg.rotation.z = -0.35; leg.rotation.x = s*0.25; }
+      for(let k=0;k<4;k++) add(new THREE.CylinderGeometry(0.045, 0.045, 0.42, 8).rotateZ(Math.PI/2), mOlive, 0.75, 0.06 + (k%2)*0.1, 0.55 + Math.floor(k/2)*0.12); }      // miny u minometu
+    if(o.id === 'C'){ add(new THREE.BoxGeometry(0.42, 0.34, 0.2), mMetal, 0.1, 1.27, 0.05, -0.3); const an = add(new THREE.CylinderGeometry(0.008, 0.012, 2.4, 5), mMetal, 0.25, 2.5, 0.0); an.rotation.z = 0.06; }
+    if(o.id === 'D'){ for(let k=0;k<9;k++) add(new THREE.CapsuleGeometry(0.2, 0.55, 3, 8).rotateZ(Math.PI/2), mSack, -1.2 + (k%3)*0.62 + (Math.floor(k/3)%2)*0.3, 0.2 + Math.floor(k/3)*0.36, 0.85, 0); }      // pytle s pískem – hlídka v Ap Thanh
+    if(o.id === 'E'){ for(const [dx, dz] of [[-1.0, 0.6], [-1.55, 0.25], [-1.15, -0.1]]){ const dm = add(new THREE.CylinderGeometry(0.29, 0.29, 0.88, 14), mOlive, dx, 0.44, dz), bd = add(new THREE.CylinderGeometry(0.3, 0.3, 0.03, 14), mMetal, dx, 0.3, dz); dm.rotation.y = dx*7.3; swap('drum', dm, 0.62, 0.9, 0.62); propMesh('drum', 1, 1, 1).then(o=>{ if(o) g.remove(bd); }).catch(()=>{}); } }      // sudy s palivem pro vrtulník
+    if(o.id === 'F'){ add(new THREE.BoxGeometry(1.5, 0.05, 0.9), mPole, -1.3, 0.78, 0.4); for(const [dx, dz] of [[-2.0, 0.05], [-0.6, 0.05], [-2.0, 0.75], [-0.6, 0.75]]) add(new THREE.BoxGeometry(0.06, 0.78, 0.06), mPole, dx, 0.39, dz);
+      const mp = add(new THREE.BoxGeometry(0.95, 0.012, 0.62), mPaper, -1.35, 0.812, 0.4, 0.12); mp.castShadow = false; add(new THREE.BoxGeometry(0.34, 0.26, 0.16), mMetal, -0.85, 0.94, 0.25, 0.4); }      // stůl s mapou a polní telefon
+    // stožár s vlajkou toho, kdo cíl drží
+    add(new THREE.CylinderGeometry(0.035, 0.045, 4.2, 8), mPole, 0.95, 2.1, -0.6);
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.85, 8, 1), new THREE.MeshLambertMaterial({ map: flags[holder], side: THREE.DoubleSide }));
+    flag.position.set(0.95 + 0.68, 3.7, -0.6); flag.castShadow = true; g.add(flag);
+    // kruh na zemi: u obsazování poloměr obsazování, u nálože a dokumentů dosah ruky (pás kopíruje terén)
+    const R = o.kind === 'cap' ? OBJ_RADIUS : OBJ.reach;
+    const rg = new THREE.RingGeometry(R - 0.18, R, 96).rotateX(-Math.PI/2), rp = rg.attributes.position;
+    for(let i=0;i<rp.count;i++) rp.setY(i, Math.max(map.height(o.x + rp.getX(i), o.z + rp.getZ(i)), 0) - y + 0.07);
+    const ring = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ color: hCol, transparent: true, opacity: 0.22, depthWrite: false, fog: true, side: THREE.DoubleSide }));
+    g.add(ring);
+    // značka viditelná i přes překážky
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: letterTex(o.id), color: hCol, depthTest: false, depthWrite: false, transparent: true, fog: false }));
+    sp.position.y = 5.6; sp.renderOrder = 999; g.add(sp);
+    group.add(g); items.push({ o, g, flag, ring, sp, baseY: 3.7, hCol, aCol });
+
+    // přenášená věc (nálož / dokumenty): model na zemi + značka nad ní
+    if(o.kind !== 'cap'){
+      const cg = new THREE.Group(), model = new THREE.Group();
+      const addM = (geo, mat, x, yy, z)=>{ const m = new THREE.Mesh(geo, mat); m.position.set(x, yy, z); m.castShadow = true; model.add(m); return m; };
+      let lamp = null;
+      if(o.kind === 'bomb'){
+        if(o.team === 'us'){ addM(new THREE.BoxGeometry(0.34, 0.28, 0.13), mOlive, 0, 0.14, 0); addM(new THREE.BoxGeometry(0.35, 0.1, 0.14), new THREE.MeshLambertMaterial({ color:'#4d5433' }), 0, 0.235, 0); const st = addM(new THREE.TorusGeometry(0.16, 0.014, 6, 18, Math.PI), new THREE.MeshLambertMaterial({ color:'#6d6a48' }), 0, 0.27, -0.02); st.scale.z = 0.4; }
+        else { const mT = new THREE.MeshLambertMaterial({ color:'#b79a5c' }); for(let i=0;i<3;i++) for(let j=0;j<2;j++) addM(new THREE.BoxGeometry(0.11, 0.055, 0.055), mT, 0, 0.03 + j*0.057, (i-1)*0.057); const st = addM(new THREE.TorusGeometry(0.11, 0.008, 6, 16, Math.PI), new THREE.MeshLambertMaterial({ color:'#6b5a3a' }), 0, 0.11, 0); st.rotation.y = Math.PI/2; }
+        // časovač = starý budík přivázaný k náloži (je vidět při pokládání a po odjištění)
+        const ck = new THREE.Group(), top = o.team === 'us' ? 0.29 : 0.145; ck.position.set(0.02, top + 0.075, 0.0); model.add(ck);
+        const cAdd = (geo, mat, x, yy, z)=>{ const m = new THREE.Mesh(geo, mat); m.position.set(x, yy, z); ck.add(m); return m; };
+        const mBrass = new THREE.MeshLambertMaterial({ color:'#8c7a45' });
+        cAdd(new THREE.CylinderGeometry(0.07, 0.07, 0.05, 18).rotateX(Math.PI/2), mBrass, 0, 0, 0);
+        cAdd(new THREE.CylinderGeometry(0.058, 0.058, 0.052, 18).rotateX(Math.PI/2), new THREE.MeshBasicMaterial({ color:'#e6dfc6' }), 0, 0, 0.001);
+        for(const sx of [-1, 1]){ cAdd(new THREE.SphereGeometry(0.026, 10, 8, 0, Math.PI*2, 0, Math.PI/2), mBrass, sx*0.042, 0.066, 0); cAdd(new THREE.CylinderGeometry(0.006, 0.006, 0.05, 5), mMetal, sx*0.05, -0.075, 0).rotation.z = sx*0.35; }
+        const hand = cAdd(new THREE.BoxGeometry(0.006, 0.05, 0.004), mMetal, 0, 0.022, 0.03); hand.geometry.translate(0, 0.0, 0); const pivot = new THREE.Group(); pivot.position.set(0, 0, 0.03); ck.add(pivot); pivot.add(hand); hand.position.set(0, 0.024, 0);
+        ck.visible = false; lamp = ck; lamp.userData.hand = pivot;
+      } else {
+        addM(new THREE.BoxGeometry(0.3, 0.05, 0.22), new THREE.MeshLambertMaterial({ color: o.team === 'us' ? '#7a2e26' : '#4d5433' }), 0, 0.03, 0); addM(new THREE.BoxGeometry(0.27, 0.035, 0.2), mPaper, 0.005, 0.045, 0);
+      }
+      cg.add(model);
+      const mk = new THREE.Sprite(new THREE.SpriteMaterial({ map: iconTex(o.kind), color: o.kind === 'bomb' ? RED : YEL, depthTest: false, depthWrite: false, transparent: true, fog: false }));
+      mk.renderOrder = 1000; mk.center.set(0.5, 0); cg.add(mk);
+      cg.visible = false; group.add(cg); carry.push({ i: idx, o, g: cg, model, mk, lamp });
+    }
+  });
+  return { group, items, carry };
+}
+
+const _v = new THREE.Vector3(), _w = new THREE.Vector3();
+// po výbuchu nálože: bedny a vybavení cíle zčernají a rozhází se; na začátku dalšího kola se vrátí
+function setWreck(it, on, t){
+  it.wreck = on; it.wreckT0 = t; let k = 0;
+  for(const m of it.g.children){
+    if(!m.isMesh || m === it.flag || m === it.ring) continue; k++;
+    if(on){
+      m.userData.pre = { mat:m.material, p:m.position.clone(), r:m.rotation.clone() };
+      m.material = m.material.clone(); m.material.color.multiplyScalar(0.16).offsetHSL(0, -0.3, 0.02);
+      const a = Math.sin(k*12.9898)*43758.5453, r1 = a - Math.floor(a), b = Math.sin(k*78.233)*12543.31, r2 = b - Math.floor(b);
+      m.position.x += (r1 - 0.5)*1.5; m.position.z += (r2 - 0.5)*1.5; m.position.y = Math.max(0.06, m.position.y*0.3);
+      m.rotation.x += (r1 - 0.5)*1.9; m.rotation.z += (r2 - 0.5)*1.9; m.rotation.y += r1*3;
+    } else if(m.userData.pre){ const pre = m.userData.pre; m.material.dispose(); m.material = pre.mat; m.position.copy(pre.p); m.rotation.copy(pre.r); m.userData.pre = null; }
+  }
+}
+// state: [[cap, st], ...]  st: 0 klid, 1 probíhá, 2 boj, 3 splněno, 4 nálož odjištěná, 5 zneškodňuje se, 6 dokumenty pryč
+// cst:   [[i, s, x, z, tun, by, secs], ...]  s: 0 doma, 1 nesená, 2 na zemi, 3 odjištěná, 4 pryč
+// ctx:   { map, me, posOf(id) → {x,y,z} | null, tunnelFloor }
+export function updateObjectives(view, state, cst, camera, t, ctx){
+  const me = ctx.me; let near = null;
+  const cam = camera.getWorldPosition(_v);
+  view.items.forEach((it, i)=>{
+    const s = state[i] || [0, 0], cap = s[0], st = s[1], taken = st === 3, o = it.o;
+    const busy = st === 1 || st === 2 || st === 4 || st === 5 || st === 6;
+    const col = taken ? it.aCol : busy && Math.sin(t*9) > 0 ? '#ffffff' : (st === 4 || st === 5) ? RED : it.hCol;
+    it.sp.material.color.set(col); it.ring.material.color.set(taken ? it.aCol : it.hCol);
+    it.ring.material.opacity = taken ? 0.1 : 0.22;
+    // vlajka sjíždí se stavem obsazení, po splnění zmizí
+    it.flag.visible = !taken; it.flag.position.y = it.baseY - (o.kind === 'cap' ? cap*2.6 : 0);
+    const p = it.flag.geometry.attributes.position; for(let k=0;k<p.count;k++){ const x = p.getX(k); p.setZ(k, Math.sin(x*4 + t*5) * 0.07 * (x + 0.65)); } p.needsUpdate = true;
+    const d = cam.distanceTo(it.g.position);
+    // cíl zničený náloží: ohořelé rozházené trosky, ze kterých se do konce kola kouří (první minutu i hoří)
+    if(o.kind === 'bomb'){
+      if(taken !== !!it.wreck) setWreck(it, taken, t);
+      if(taken && ctx.puff && d < 280 && !me.inTunnel && t - (it.smokeAt || 0) > 0.42){ it.smokeAt = t;
+        ctx.puff(_w.set(o.x + (Math.random() - 0.5)*1.2, it.g.position.y + 0.9, o.z + (Math.random() - 0.5)*1.2), 'column');
+        if(t - it.wreckT0 < 60 && d < 120) ctx.puff(_w.set(o.x + (Math.random() - 0.5)*1.6, it.g.position.y + 0.35, o.z + (Math.random() - 0.5)*1.6), 'flame'); }
+    }
+    it.sp.scale.setScalar(THREE.MathUtils.clamp(d * 0.045, 1.1, 9));
+    it.sp.position.y = 5.6 + Math.min(6, d*0.02);
+    const dd = Math.hypot(me.pos.x - o.x, me.pos.z - o.z);
+    if(dd < (o.kind === 'cap' ? OBJ_RADIUS : OBJ.reach) && !me.inTunnel) near = { i, o, cap, st };
+  });
+  // nálož a dokumenty
+  for(const c of view.carry){
+    const s = (cst || []).find(e=>e[0] === c.i), o = c.o;
+    if(!s || s[1] === 4 || (state[c.i] || [0, 0])[1] === 3){ c.g.visible = false; continue; }
+    const mine = o.team === me.team, armed = s[1] === 3, os = state[c.i] || [0, 0];
+    const planting = o.kind === 'bomb' && s[1] === 1 && os[1] === 1;      // nosič právě pokládá: nálož je vidět na bednách u cíle, jak ji usazuje
+    const held = s[1] === 1 && !planting;
+    let x = s[2], z = s[3], y = s[4] ? ctx.tunnelFloor : Math.max(ctx.map.height(x, z), 0), show = true;
+    if(planting){ x = o.x; z = o.z; y = Math.max(ctx.map.height(x, z), 0); }
+    if(held){
+      const p = s[5] === me.id ? null : ctx.posOf(s[5]);
+      if(!p || !mine) show = false;                       // nosiče vidí jen jeho strana; sám sebe neznačím
+      else { x = p.x; y = p.y + 1.25; z = p.z; }
+    }
+    if(s[1] === 0 && o.kind === 'docs') y += 1.12;        // dokumenty leží na bednách u cíle
+    if(armed || planting) y += 1.11;                      // položená nálož leží nahoře na bednách (dřív byla schovaná uvnitř nich)
+    c.g.visible = show && (planting ? !me.inTunnel : !!s[4] === !!me.inTunnel);
+    if(!c.g.visible) continue;
+    const k = planting ? 1 - Math.min(1, os[0]) : 0;      // 1 = teprve ji přikládá, 0 = usazená
+    c.g.position.set(x + 0.1 + k*0.12, y + k*0.22, z + 0.05);
+    c.model.rotation.set(-k*0.5, o.team === 'us' ? -0.3 : 0.4, k*0.35 + (planting ? Math.sin(t*13)*0.02*k : 0));
+    c.model.visible = !held;
+    if(c.lamp){ c.lamp.visible = armed || planting; if(armed && c.lamp.userData.hand) c.lamp.userData.hand.rotation.z = -(s[6] || 0) * Math.PI/30; }
+    // značka: útočníkům ukazuje, kde věc je; obráncům jen odjištěnou nálož a dokumenty ležící na zemi
+    const showMk = mine ? !(s[1] === 0 && o.kind === 'docs') : (armed || (s[1] === 2 && o.kind === 'docs'));
+    c.mk.visible = showMk;
+    if(showMk){ const d = cam.distanceTo(c.g.position), k = THREE.MathUtils.clamp(d * 0.035, 0.7, 6); c.mk.scale.setScalar(k); c.mk.position.y = held ? 1.0 : 0.75;
+      c.mk.material.color.set(armed ? (Math.sin(t*8) > 0 ? RED : '#ffffff') : o.kind === 'bomb' ? RED : YEL); }
+  }
+  return near;
+}
+
+// co může hráč právě teď dělat u cílů: text pro HUD, průběh a jestli má smysl držet F
+export function objPrompt(map, state, cst, me){
+  const D = (x, z)=>Math.hypot(me.pos.x - x, me.pos.z - z), U = s=>String(s).toUpperCase();
+  let alert = null, hint = null;
+  for(let i = 0; i < map.objectives.length; i++){
+    const o = map.objectives[i], s = state[i] || [0, 0], st = s[1], pct = Math.round(s[0]*100);
+    if(st === 3 || o.kind === 'cap') continue;
+    const c = (cst || []).find(e=>e[0] === i); if(!c) continue;
+    const att = o.team === me.team, near = !me.inTunnel && D(o.x, o.z) < OBJ.reach, iCarry = c[1] === 1 && c[5] === me.id;
+    if(o.kind === 'bomb'){
+      if(att){
+        if(iCarry){
+          if(near) return st === 1 ? { txt:`POKLÁDÁŠ NÁLOŽ · CÍL ${o.id} · ${pct} %`, pct, col:RED, act:true } : { txt:`[F] DRŽ A POLOŽ NÁLOŽ · CÍL ${o.id} · ${U(o.name)}`, pct:0, col:RED, act:true };
+          hint = { txt:`NESEŠ NÁLOŽ · DONES JI K CÍLI ${o.id} (${U(o.name)}) · ${Math.round(D(o.x, o.z))} m`, col:RED, carry:'bomb' };
+        } else if(c[1] === 3){ if(D(o.x, o.z) < 45) alert = alert || { txt:`NÁLOŽ U CÍLE ${o.id} ODJIŠTĚNA · VÝBUCH ZA ${c[6]} s · BRAŇ JI`, pct:Math.round(s[0]*100), col:RED }; }
+        else if(near) hint = hint || { txt:`CÍL ${o.id} · SEM PATŘÍ NÁLOŽ${c[1] === 1 ? ' – UŽ JI NĚKDO NESE' : c[1] === 4 ? ` – NOVÁ DORAZÍ ZA ${c[6]} s` : ` – LEŽÍ ${Math.round(D(c[2], c[3]))} m ODSUD`}` };
+      } else if(c[1] === 3){
+        if(near) return st === 5 ? { txt:`ZNEŠKODŇUJEŠ NÁLOŽ · ${pct} % · VÝBUCH ZA ${c[6]} s`, pct, col:RED, act:true } : { txt:`[F] DRŽ A ZNEŠKODNI NÁLOŽ · VÝBUCH ZA ${c[6]} s`, pct:0, col:RED, act:true };
+        alert = { txt:`NÁLOŽ U CÍLE ${o.id} (${U(o.name)}) · VÝBUCH ZA ${c[6]} s · ${Math.round(D(o.x, o.z))} m`, col:RED };
+      }
+    } else {
+      const item = U(o.item || 'dokumenty');
+      if(att){
+        if(iCarry) hint = { txt:`NESEŠ ${item} · ODNES JE: ${U(o.dest.name)} · ${Math.round(D(o.dest.x, o.dest.z))} m · NEJDE SPRINTOVAT`, col:YEL, carry:'docs' };
+        else if(c[1] === 0 && near) return st === 1 ? { txt:`BEREŠ ${item} · ${pct} %`, pct, col:YEL, act:true } : { txt:`[F] DRŽ A SEBER ${item} · CÍL ${o.id}`, pct:0, col:YEL, act:true };
+        else if(c[1] === 2 && !!c[4] === !!me.inTunnel && D(c[2], c[3]) < 60) hint = hint || { txt:`${item} LEŽÍ NA ZEMI · ${Math.round(D(c[2], c[3]))} m · ZMIZÍ ZA ${c[6]} s`, col:YEL };
+      } else if(c[1] === 1) alert = alert || { txt:`${item} Z CÍLE ${o.id} JSOU PRYČ · ZASTAV NOSIČE (míří: ${U(o.dest.name)})`, col:YEL };
+      else if(c[1] === 2) alert = alert || { txt:`${item} LEŽÍ NA ZEMI · DOTKNI SE JICH A VRÁTÍŠ JE · ${Math.round(D(c[2], c[3]))} m`, col:YEL };
+    }
+  }
+  return hint || alert;
+}
+
+// ---------------------------------------------------------------- HUD
+export function initObjectiveHud(map){
+  const bar = document.createElement('div'); bar.id = 'objbar';
+  document.getElementById('hud').appendChild(bar);
+  const cap = document.createElement('div'); cap.id = 'capmsg'; cap.className = 'hidden'; cap.innerHTML = '<span id="capText"></span><div class="bar"><i id="capBar"></i></div>';
+  document.getElementById('hud').appendChild(cap);
+  const st = document.createElement('style');
+  st.textContent = `
+  #objbar{position:absolute;top:84px;left:50%;transform:translateX(-50%);display:flex;gap:18px;white-space:nowrap;}
+  #objbar .grp{display:flex;gap:6px;align-items:stretch;} #objbar .gl{align-self:center;font-size:9.5px;letter-spacing:.14em;color:#b9b39b;text-shadow:0 1px 2px #000;margin-right:2px;}
+  #objbar .ob{position:relative;min-width:104px;padding:4px 8px 4px 30px;background:rgba(15,12,8,.55);border:1px solid rgba(240,122,60,.7);font-size:11px;letter-spacing:.03em;overflow:hidden;line-height:1.25;}
+  #objbar .ob.us{border-color:rgba(217,204,160,.7);}
+  #objbar .ob b{position:absolute;left:8px;top:5px;font-size:18px;font-weight:800;color:#f07a3c;} #objbar .ob.us b{color:#d9cca0;}
+  #objbar .ob i{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(217,204,160,.35);transition:width .2s;}
+  #objbar .ob span{position:relative;display:block;color:#e9e2cc;} #objbar .ob small{position:relative;display:block;font-size:9px;letter-spacing:.1em;color:#a79f88;text-transform:uppercase;}
+  #objbar .ob.fight{animation:obblink .5s steps(2) infinite;}
+  #objbar .ob.armed{border-color:#ff5a3a;animation:obblink .35s steps(2) infinite;} #objbar .ob.armed small{color:#ff8a70;} #objbar .ob.armed i{background:rgba(255,90,58,.4);}
+  #objbar .ob.gone small{color:#ffd34d;}
+  #objbar .ob.taken{opacity:.62;} #objbar .ob.taken span{color:#9a927c;text-decoration:line-through;}
+  @keyframes obblink{50%{border-color:#fff;}}
+  #capmsg{position:absolute;left:50%;top:62%;transform:translateX(-50%);text-align:center;font-size:13px;letter-spacing:.08em;text-shadow:0 1px 3px #000;white-space:nowrap;}
+  #capmsg .bar{width:260px;height:6px;margin:6px auto 0;background:rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.35);} #capmsg .bar i{display:block;height:100%;background:#d9cca0;width:0;}
+  #capmsg.vc .bar i{background:#f07a3c;} #capmsg.nobar .bar{display:none;}
+  @media(max-width:1180px){ #objbar .ob{min-width:0;padding-right:6px;} #objbar .ob span{display:none;} }`;
+  document.head.appendChild(st);
+}
+let barTeam = null;
+export function updateObjectiveHud(map, state, near, team, cst, prompt){
+  const bar = document.getElementById('objbar');
+  if(barTeam !== team){      // nejdřív moje úkoly, potom co bráním
+    barTeam = team;
+    const item = (o, i)=>`<div class="ob ${other(o.team)}" data-i="${i}" title="${o.name}"><i></i><b>${o.id}</b><span>${o.short || o.name}</span><small></small></div>`;
+    const grp = (lab, f)=>`<div class="grp"><div class="gl">${lab}</div>${map.objectives.map((o, i)=>f(o) ? item(o, i) : '').join('')}</div>`;
+    bar.innerHTML = grp('ÚTOK', o=>o.team === team) + grp('OBRANA', o=>o.team !== team);
+  }
+  bar.querySelectorAll('.ob').forEach(el=>{
+    const i = +el.dataset.i, o = map.objectives[i], s = state[i] || [0, 0], c = (cst || []).find(e=>e[0] === i), st = s[1];
+    el.querySelector('i').style.width = (st === 3 ? 100 : st === 6 ? 0 : Math.round(s[0]*100)) + '%';
+    el.classList.toggle('taken', st === 3); el.classList.toggle('fight', st === 1 || st === 2); el.classList.toggle('armed', st === 4 || st === 5); el.classList.toggle('gone', st === 6);
+    let lab = KIND_LABEL[o.kind];
+    if(st === 3) lab = 'splněno'; else if(st === 4 || st === 5) lab = `výbuch za ${c ? c[6] : '?'} s`; else if(st === 6) lab = c && c[1] === 2 ? 'leží na zemi' : 'ukradeny';
+    else if(o.kind === 'bomb' && c && c[1] === 1) lab = 'nálož na cestě'; else if(o.kind === 'bomb' && c && c[1] === 4) lab = `zneškodněna · nová za ${c[6]} s`;
+    el.querySelector('small').textContent = lab;
+  });
+  const cap = document.getElementById('capmsg');
+  let txt = null, pct = null, col = null;
+  if(prompt && (prompt.act || !near || near.o.kind !== 'cap' || near.st === 3)){ txt = prompt.txt; pct = prompt.pct ?? null; col = prompt.col; }
+  else if(near && near.st !== 3 && near.o.kind === 'cap'){
+    const o = near.o, att = o.team === team; pct = Math.round(near.cap*100);
+    if(att) txt = near.st === 2 ? `CÍL ${o.id} · V DOSAHU JE NEPŘÍTEL – ZNIČ HO` : `OBSAZUJEŠ CÍL ${o.id} · ${o.name.toUpperCase()} · ${pct} %`;
+    else txt = near.st === 1 ? `CÍL ${o.id} PADÁ! · ${pct} %` : near.st === 2 ? `BRÁNÍŠ CÍL ${o.id} · NEPŘÍTEL JE U CÍLE` : `BRÁNÍŠ CÍL ${o.id} · ${o.name.toUpperCase()}`;
+    col = colOf(o.team);
+  } else if(prompt){ txt = prompt.txt; pct = prompt.pct ?? null; col = prompt.col; }
+  if(!txt){ cap.classList.add('hidden'); return; }
+  cap.classList.remove('hidden'); cap.classList.toggle('nobar', pct == null);
+  const ct = document.getElementById('capText'); ct.textContent = txt; ct.style.color = col && col !== US_COL ? col : '';
+  const cb = document.getElementById('capBar'); cb.style.width = (pct || 0) + '%'; cb.style.background = col || US_COL;
+}

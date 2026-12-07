@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delta 67</title>
+<script src="./errlog.js"></script>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Stencil+Display:wght@700;800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }</script>
+<style>
+:root{
+  --fg:#ece6d0; --muted:#a29f88; --napalm:#e48a32; --olive:#56602c; --panel:rgba(14,17,12,.86); --line:rgba(236,230,208,.18);
+  --display:"Big Shoulders Stencil Display","Arial Narrow",Impact,sans-serif;
+  --body:"IBM Plex Sans","Segoe UI",Roboto,Arial,sans-serif;
+  --mono:"IBM Plex Mono",Consolas,ui-monospace,monospace;
+}
+*{box-sizing:border-box;}
+html,body{margin:0;height:100%;overflow:hidden;background:#0b0d0a;color:var(--fg);font-family:var(--body);}
+#game{position:fixed;inset:0;}
+#game canvas{display:block;}
+.hidden{display:none!important;}
+
+/* ---------- HUD ---------- */
+#hud{position:fixed;inset:0;pointer-events:none;font-family:var(--mono);text-shadow:0 1px 2px rgba(0,0,0,.85);}
+#compass{position:absolute;top:14px;left:50%;transform:translateX(-50%);width:440px;max-width:60vw;height:24px;overflow:hidden;border-bottom:1px solid rgba(236,230,208,.35);
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 18%,#000 82%,transparent);mask-image:linear-gradient(90deg,transparent,#000 18%,#000 82%,transparent);}
+#compassStrip{position:absolute;top:2px;left:0;white-space:nowrap;font-size:12px;}
+#compassStrip span{display:inline-block;width:40px;text-align:center;}
+#compassStrip span.c{color:var(--napalm);font-weight:500;}
+#compassTick{position:absolute;top:36px;left:50%;width:1px;height:7px;background:var(--napalm);}
+#scorebar{position:absolute;top:48px;left:50%;transform:translateX(-50%);display:flex;gap:14px;align-items:center;font-size:13px;}
+#scorebar b{font-family:var(--display);font-size:26px;font-weight:800;letter-spacing:.02em;}
+#scorebar .us b{color:#d9ccA0;} #scorebar .vc b{color:var(--napalm);}
+#scorebar .time{color:var(--muted);}
+#killfeed{position:absolute;top:14px;right:16px;display:flex;flex-direction:column;gap:4px;align-items:flex-end;font-size:12.5px;}
+#killfeed div{background:rgba(0,0,0,.35);padding:3px 8px;}
+#killfeed .us{color:#d9cca0;} #killfeed .vc{color:var(--napalm);} #killfeed .me{text-decoration:underline;}
+#objective{position:absolute;top:14px;left:16px;font-size:12px;max-width:30vw;line-height:1.45;}
+#objective small{display:block;color:var(--napalm);letter-spacing:.14em;font-size:10.5px;}
+#health{position:absolute;left:18px;bottom:18px;width:220px;}
+.lbcols{display:grid;grid-template-columns:1fr 1fr;gap:14px;} .lbcols h4{margin:0 0 6px;font-size:11px;letter-spacing:.14em;font-weight:600;} .lbcols h4.us{color:#d9cca0;} .lbcols h4.vc{color:#f07a3c;}
+.lbrow{display:flex;gap:8px;align-items:center;padding:5px 8px;margin-top:3px;background:rgba(0,0,0,.32);border:1px solid rgba(255,255,255,.1);font-size:13px;}
+.lbrow .c{width:34px;font-family:var(--mono);font-size:10px;letter-spacing:.08em;color:#9a927c;} .lbrow .n{flex:1 0 34%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.lbrow .t{font-family:var(--mono);font-size:10px;letter-spacing:.08em;color:#9a927c;text-align:right;min-width:0;} .lbrow.me{border-color:#d9cca0;} .lbrow.bot{opacity:.55;}
+#lbStart:disabled,#lbSwitch:disabled{opacity:.4;cursor:default;}
+.lbdiff{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:center;margin-top:10px;font-size:12px;color:#9a927c;letter-spacing:.08em;text-transform:uppercase;}
+#lbDiff button{padding:8px 6px;}
+#lbTime{font-family:var(--mono);font-size:12px;letter-spacing:.04em;text-transform:uppercase;padding:8px 10px;background:rgba(0,0,0,.35);color:var(--fg);border:1px solid var(--line);color-scheme:dark;} #lbTime:disabled{opacity:.6;}
+.envb{font-family:var(--mono);font-size:12px;letter-spacing:.04em;text-transform:uppercase;padding:8px 4px;background:rgba(0,0,0,.35);color:var(--fg);border:1px solid var(--line);cursor:pointer;}
+.envb[aria-pressed=true]{background:#5e6b34;border-color:#9fb05a;color:#fff;} .envb:disabled{cursor:default;} .envb:disabled:not([aria-pressed=true]){opacity:.45;} #lbDiff button[aria-pressed=true]{background:#5e6b34;border-color:#9fb05a;color:#fff;} #lbDiff button:disabled{cursor:default;} #lbDiff button:disabled:not([aria-pressed=true]){opacity:.45;}
+.setcols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 30px;align-items:start;} .setkeys{border-left:1px solid var(--line);padding-left:26px;}
+.setkeys h4.sk{margin:18px 0 6px;font-size:11px;letter-spacing:.14em;font-weight:600;color:#d9cca0;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.12);padding-bottom:4px;}
+@media (max-width:900px){ .setcols{grid-template-columns:1fr;} .setkeys{border-left:0;padding-left:0;} }
+.setgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;align-items:center;margin-top:8px;font-size:13px;}
+.setgrid h4{grid-column:1/3;margin:10px 0 0;font-size:11px;letter-spacing:.14em;font-weight:600;color:#d9cca0;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.12);padding-bottom:4px;}
+.setgrid label small{display:block;font-size:10.5px;color:#9a927c;} .setgrid label b{color:#fff;font-weight:600;margin-left:6px;}
+/* v51: živý výkon v Nastavení + náhled obrazu (okno zmizí, změny jsou vidět ve scéně) */
+.setperf{display:grid;grid-template-columns:auto repeat(4,minmax(0,1fr)) auto;gap:4px 16px;align-items:center;margin:10px 0 4px;padding:10px 14px;border:1px solid var(--line);background:rgba(0,0,0,.35);font-size:12px;}
+.setperf .big{font:600 26px/1 var(--mono,monospace);min-width:92px;} .setperf .big small{font-size:11px;font-weight:400;color:#9a927c;margin-left:4px;} .setperf .big i{font-style:normal;}
+.setperf div b{display:block;font:600 14px var(--mono,monospace);color:#fff;} .setperf div span{font-size:10.5px;color:#9a927c;text-transform:uppercase;letter-spacing:.08em;}
+.setperf .verdict{grid-column:1/-1;font-size:12px;color:#cfc6a8;} .setperf .ok{color:#9be07a;} .setperf .mid{color:#f0c74a;} .setperf .bad{color:#f07a3c;}
+#setPreview{white-space:nowrap;padding:8px 14px;}
+body.setpreview #settings{background:transparent;pointer-events:none;} body.setpreview #settings .card, body.setpreview #mainmenu{visibility:hidden;}
+#setPrevBar{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:61;display:none;gap:14px;align-items:center;padding:8px 10px 8px 16px;background:rgba(8,10,7,.82);border:1px solid var(--line);font:12px var(--mono,monospace);color:#e8e2cc;pointer-events:auto;white-space:nowrap;}
+body.setpreview #setPrevBar{display:flex;}
+.setgrid input[type=range]{width:100%;} .setgrid input[type=checkbox]{width:18px;height:18px;justify-self:start;}
+#setApply:disabled{opacity:.35;cursor:default;}
+#fps{position:fixed;right:8px;bottom:6px;z-index:55;font:11px var(--mono,monospace);color:#cfe8b0;background:rgba(0,0,0,.45);padding:2px 7px;pointer-events:none;}
+#lbCount{display:flex;align-items:center;justify-content:center;gap:18px;margin:4px 0 12px;padding:8px 0;background:rgba(240,122,60,.12);border:1px solid rgba(240,122,60,.55);}
+#lbCount small{font-family:var(--mono);font-size:12px;letter-spacing:.18em;color:#f07a3c;} #lbCount b{font-size:64px;line-height:1;color:#fff;min-width:1ch;text-align:center;}
+#lbCount.hidden{display:none;}
+#who{margin-top:12px;} #who .lbrow{padding:3px 8px;font-size:12px;}
+#whoWarn{margin:4px 0 8px;padding:8px 10px;font-size:12.5px;line-height:1.45;color:#fff;background:rgba(190,40,30,.45);border:1px solid #e0553f;}
+#team{position:absolute;left:18px;bottom:76px;width:236px;font-size:11.5px;letter-spacing:.03em;}
+#team .tm{display:flex;align-items:center;gap:7px;margin-top:4px;color:var(--fg);}
+#team .tm .c{width:30px;font-size:10px;letter-spacing:.08em;color:var(--muted);}
+#team .tm .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+#team .tm .b{width:58px;height:5px;background:rgba(236,230,208,.18);} #team .tm .b i{display:block;height:100%;background:#d9cca0;transition:width .2s;}
+#team .tm .h{width:24px;text-align:right;font-variant-numeric:tabular-nums;}
+#team .tm.low .b i{background:#d4573a;} #team .tm.low .h{color:#f08a6c;}
+#team .tm.dead{opacity:.42;} #team .tm.dead .b i{width:0 !important;}
+#health .lbl{font-size:11px;letter-spacing:.14em;color:var(--muted);display:flex;justify-content:space-between;}
+#health .bar{height:6px;background:rgba(236,230,208,.18);margin-top:5px;}
+#health .bar i{display:block;height:100%;background:#d9cca0;transition:width .15s;}
+#health .bar i.low{background:#d4573a;}
+#stam{height:3px;background:rgba(236,230,208,.12);margin-top:4px;} #stam i{display:block;height:100%;background:#8fb0c4;transition:width .12s;} #stam.low i{background:#d4573a;}
+#stance{margin-top:8px;font-size:11px;color:var(--muted);letter-spacing:.1em;}
+#weapon{position:absolute;right:20px;bottom:16px;text-align:right;}
+#ammo{font-family:var(--display);font-weight:800;font-size:46px;line-height:1;font-variant-numeric:tabular-nums;}
+#ammo small{font-size:22px;color:var(--muted);}
+#wname{font-size:11px;letter-spacing:.14em;color:var(--muted);margin-top:2px;}
+#nades{font-size:11px;letter-spacing:.14em;color:var(--muted);margin-top:3px;}
+#cross{position:absolute;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);transition:opacity .1s;}
+#cross i{position:absolute;background:rgba(236,230,208,.85);}
+#cross .t{left:11px;top:0;width:2px;height:7px;} #cross .b{left:11px;bottom:0;width:2px;height:7px;}
+#cross .l{top:11px;left:0;height:2px;width:7px;} #cross .r{top:11px;right:0;height:2px;width:7px;}
+#hitmark{position:absolute;left:50%;top:50%;width:26px;height:26px;transform:translate(-50%,-50%) rotate(45deg);opacity:0;}
+#hitmark::before,#hitmark::after{content:"";position:absolute;background:#fff;}
+#hitmark::before{left:12px;top:0;width:2px;height:26px;clip-path:polygon(0 0,100% 0,100% 35%,0 35%,0 65%,100% 65%,100% 100%,0 100%);}
+#hitmark::after{top:12px;left:0;height:2px;width:26px;clip-path:polygon(0 0,35% 0,35% 100%,0 100%,0 0,65% 0,100% 0,100% 100%,65% 100%);}
+#hitmark.head::before,#hitmark.head::after{background:var(--napalm);}
+#dmg{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 45%,rgba(150,10,0,.55) 100%);opacity:0;transition:opacity .25s;}
+#dmgdir{position:absolute;left:50%;top:50%;width:180px;height:180px;margin:-90px 0 0 -90px;opacity:0;transition:opacity .6s;}
+#dmgdir::before{content:"";position:absolute;left:84px;top:0;width:12px;height:26px;background:rgba(210,40,20,.85);clip-path:polygon(50% 0,100% 100%,0 100%);}
+#hint{position:absolute;left:50%;bottom:120px;transform:translateX(-50%);font-size:13px;background:rgba(0,0,0,.45);padding:6px 12px;}
+#hint b{color:var(--napalm);}
+#place{position:absolute;left:50%;bottom:90px;transform:translateX(-50%);font-size:12px;color:var(--muted);letter-spacing:.12em;}
+#death{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);text-align:center;}
+#death h2{font-family:var(--display);font-weight:800;font-size:54px;margin:0;letter-spacing:.03em;color:#d4573a;}
+#death p{margin:6px 0 0;font-size:14px;}
+#bigmsg{position:absolute;left:50%;top:30%;transform:translate(-50%,-50%);text-align:center;}
+#bigmsg h2{font-family:var(--display);font-weight:800;font-size:72px;margin:0;}
+#bigmsg p{margin:4px 0 0;color:var(--muted);}
+#chatlog{position:absolute;left:16px;bottom:110px;font-size:12.5px;display:flex;flex-direction:column;gap:2px;max-width:40vw;}
+#vignette{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.45) 100%);}
+#water{position:absolute;inset:0;background:rgba(40,60,40,.0);transition:background .3s;}
+
+/* ---------- panely ---------- */
+.overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(8,10,7,.55);pointer-events:auto;}
+.card{background:var(--panel);border:1px solid var(--line);padding:28px 30px;width:min(560px,92vw);max-height:92vh;overflow:auto;backdrop-filter:blur(6px);}
+.card h1{font-family:var(--display);font-weight:800;font-size:74px;line-height:.9;margin:0;letter-spacing:.01em;}
+.card h1 span{color:var(--napalm);}
+.eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);}
+.card p{color:var(--muted);line-height:1.55;font-size:14px;}
+label.f{display:block;font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:16px 0 6px;}
+#scope{position:fixed;inset:0;display:none;pointer-events:none;z-index:0;background:radial-gradient(circle at 50% 50%,transparent 0,transparent 37vh,rgba(0,0,0,.6) 38vh,#000 40vh);}
+#scope.on{display:block}
+#scope em{position:absolute;left:50%;bottom:7vh;width:160px;height:4px;margin-left:-80px;background:rgba(236,230,208,.2);}
+#scope em i{position:static;display:block;height:100%;width:100%;background:#d9cca0;transform:none;}
+#scope em.hold i{background:#8fd18a;} #scope em.out i{background:#d4573a;}
+#scope small{position:absolute;left:0;right:0;bottom:calc(7vh + 10px);text-align:center;font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;color:rgba(236,230,208,.6);}
+#scope i,#scope b,#scope u,#scope s{position:absolute;background:#050505;text-decoration:none}
+#scope i{left:50%;top:calc(50% - 39vh);width:1.5px;height:78vh;transform:translateX(-50%)}
+#scope b{top:50%;left:calc(50% - 39vh);height:1.5px;width:78vh;transform:translateY(-50%)}
+#scope u{top:50%;left:calc(50% - 39vh);height:5px;width:26vh;transform:translateY(-50%);box-shadow:52vh 0 0 #050505}
+#scope s{left:50%;top:calc(50% + 13vh);width:5px;height:26vh;transform:translateX(-50%)}
+input#name{width:100%;font:inherit;font-size:16px;padding:10px 12px;background:rgba(0,0,0,.4);border:1px solid var(--line);color:var(--fg);}
+input#name:focus{outline:2px solid var(--napalm);outline-offset:1px;}
+.teams{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;}
+.teams button,.btn{font-family:var(--mono);font-size:13px;letter-spacing:.06em;text-transform:uppercase;padding:12px 10px;background:rgba(0,0,0,.35);color:var(--fg);border:1px solid var(--line);cursor:pointer;}
+.teams button[aria-pressed="true"]{background:var(--olive);border-color:#8d9a4a;}
+.teams button small{display:block;font-size:10.5px;color:var(--muted);text-transform:none;letter-spacing:0;margin-top:3px;}
+.btn.primary{background:var(--napalm);color:#1a1206;border-color:var(--napalm);font-weight:500;width:100%;margin-top:18px;font-size:15px;padding:14px;}
+.btn:focus-visible,.teams button:focus-visible{outline:2px solid var(--napalm);outline-offset:2px;}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:18px;}
+.keys b{color:var(--fg);font-weight:500;}
+#status{font-family:var(--mono);font-size:12px;margin-top:12px;color:var(--muted);}
+#status.err{color:#e0805f;}
+
+#scoreboard .card{width:min(720px,94vw);}
+table.sb{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:13px;}
+table.sb th{text-align:left;font-weight:500;color:var(--muted);font-size:11px;letter-spacing:.12em;padding:6px 8px;border-bottom:1px solid var(--line);}
+table.sb td{padding:5px 8px;border-bottom:1px solid rgba(236,230,208,.07);font-variant-numeric:tabular-nums;}
+table.sb tr.me td{color:var(--napalm);}
+.sbgrid{display:grid;grid-template-columns:1fr 1fr;gap:18px;}
+.sbgrid h3{font-family:var(--display);font-size:28px;margin:0 0 6px;}
+
+#mapview .mapwrap{position:relative;transform:rotate(-1.2deg);} #mapview #mapCanvas{width:min(80vh,92vw);height:min(80vh,92vw);display:block;border:1px solid #1d1a12;box-shadow:0 18px 50px rgba(0,0,0,.65),0 2px 0 rgba(255,255,255,.08) inset;}
+#mapview #mapCompass{position:absolute;left:max(-232px,-20vw);bottom:-26px;width:min(250px,26vh);height:min(250px,26vh);transform:rotate(1.2deg);filter:drop-shadow(0 10px 18px rgba(0,0,0,.6));}
+#mapview #mapHead{position:absolute;left:max(-232px,-20vw);bottom:-52px;width:min(250px,26vh);text-align:center;font-family:var(--mono);font-size:12px;letter-spacing:.1em;color:#e9e2cc;transform:rotate(1.2deg);}
+#mapview .legend{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-top:8px;display:flex;gap:14px;flex-wrap:wrap;}
+/* široká okna: vlevo hráči a ovládání, vpravo výstroj */
+#menu .card,.card.wide{width:min(1180px,95vw);max-width:none;}
+.mcols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:0 32px;align-items:start;}
+#menu .keys{grid-template-columns:auto 1fr auto 1fr;}
+.mkeys{grid-column:1/3;margin-top:8px;}
+.mcols:has(> #pickBox.hidden) > .mkeys{grid-column:2;grid-row:1;border-left:1px solid var(--line);padding-left:28px;margin-top:0;}
+.mcols:has(> #pickBox.hidden){grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);}
+.mright{border-left:1px solid var(--line);padding-left:28px;}
+@media (max-width:900px){ .mcols,.mcols:has(> #pickBox.hidden){grid-template-columns:1fr;} .mright{border-left:0;padding-left:0;} .mcols > .mkeys{grid-column:auto!important;grid-row:auto!important;border-left:0!important;padding-left:0!important;} }
+/* seznam serverů, načítací obrazovka a výběr strany */
+.sbcols{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr);gap:0 30px;align-items:start;}
+.sbright{border-left:1px solid var(--line);padding-left:28px;}
+.sbhead{display:flex;align-items:center;gap:10px;margin-bottom:8px;} .sbhead #sbCount{flex:1;font-family:var(--mono);font-size:11px;color:var(--muted);} .sbhead .btn{padding:6px 12px;font-size:11px;}
+.sbtable{border:1px solid var(--line);background:rgba(0,0,0,.3);min-height:230px;max-height:52vh;overflow:auto;outline:none;}
+.sbrow{display:grid;grid-template-columns:16px minmax(0,2.3fr) minmax(0,1.3fr) 104px 112px 62px 22px;gap:0 10px;align-items:center;padding:9px 12px;border-bottom:1px solid rgba(236,230,208,.07);cursor:pointer;font-size:13.5px;}
+.sbrow.h{position:sticky;top:0;z-index:1;background:#14160f;cursor:default;font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);padding:7px 12px;border-bottom:1px solid var(--line);}
+.sbrow:not(.h):hover{background:rgba(228,138,50,.08);} .sbrow.sel{background:rgba(228,138,50,.18);box-shadow:inset 3px 0 0 var(--napalm);}
+.sbrow.off{color:#8d8a78;} .sbrow b{font-weight:600;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .sbrow small{display:block;font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sbrow .mono{font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums;} .sbrow .tag{font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:#14160f;background:#d9cca0;padding:1px 5px;margin-left:6px;vertical-align:1px;}
+.sbrow .rm{color:var(--muted);text-align:center;font-size:15px;} .sbrow .rm:hover{color:#e0805f;}
+.sbempty{padding:26px 14px;color:var(--muted);font-size:13px;}
+.sbadd{display:grid;grid-template-columns:1fr 1.2fr auto auto;gap:8px;margin-top:10px;} .sbadd input{width:100%;font:inherit;font-size:13px;padding:8px 10px;background:rgba(0,0,0,.4);border:1px solid var(--line);color:var(--fg);} .sbadd input:focus{outline:2px solid var(--napalm);outline-offset:1px;} .sbadd .btn{padding:8px 12px;font-size:11.5px;}
+#sbDetail{margin-top:14px;padding:12px 14px;border:1px solid var(--line);background:rgba(0,0,0,.22);min-height:150px;font-size:13px;}
+#sbDetail h3{margin:0;font-family:var(--display);font-size:26px;letter-spacing:.02em;} #sbDetail .ad{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin:2px 0 8px;user-select:all;}
+#sbDetail dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0 0 8px;} #sbDetail dt{font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);padding-top:2px;} #sbDetail dd{margin:0;}
+#sbDetail .warn{color:#e0a030;font-size:12px;margin-top:6px;}
+.sbpl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px;font-size:12px;} .sbpl h4{margin:0 0 3px;font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;font-weight:500;} .sbpl h4.us{color:#d9cca0;} .sbpl h4.vc{color:var(--napalm);} .sbpl div div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .sbpl .bot{color:#7d7a66;}
+@media (max-width:980px){ .sbcols{grid-template-columns:1fr;} .sbright{border-left:0;padding-left:0;margin-top:16px;} .sbrow{grid-template-columns:16px minmax(0,2fr) 90px 80px 22px;} .sbrow > :nth-child(3),.sbrow > :nth-child(6){display:none;} .sbadd{grid-template-columns:1fr 1fr;} }
+#loadscr,#teamsel{z-index:55;background:#0b0d0a;padding:0;overflow:auto;} #loadscr{align-items:stretch;}
+.lsbox{flex:1;display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;gap:16px;width:100%;min-height:0;padding:34px 46px 28px;background:radial-gradient(ellipse at 50% 40%,#1b2014 0%,#0b0d0a 75%);}
+.lstop{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;} .lstop h1{font-size:64px;margin:2px 0 4px;line-height:1;} #lsMode{font-family:var(--mono);font-size:13px;letter-spacing:.06em;color:#d9cca0;}
+.lslogo{font-family:var(--display);font-size:40px;color:var(--fg);opacity:.85;white-space:nowrap;} .lslogo span{color:var(--napalm);}
+.lsmid{display:grid;grid-template-columns:minmax(0,auto) minmax(240px,380px);gap:34px;min-height:0;justify-content:center;align-items:center;}
+#lsCanvas{height:100%;max-height:62vh;width:auto;max-width:100%;aspect-ratio:1;border:1px solid var(--line);box-shadow:0 10px 50px rgba(0,0,0,.6);background:#1a1d14;}
+.lsinfo h4{margin:0 0 6px;font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:500;color:var(--muted);} .lsinfo h4:not(:first-child){margin-top:20px;}
+#lsObj div{font-size:13.5px;margin:3px 0;} #lsObj b{display:inline-block;width:20px;font-family:var(--mono);} #lsObj .us b{color:#d9cca0;} #lsObj .vc b{color:var(--napalm);} #lsObj small{color:var(--muted);font-family:var(--mono);font-size:11px;}
+#lsTip{font-size:14px;line-height:1.5;color:#e9e2cc;min-height:66px;}
+.lsbar{height:10px;border:1px solid var(--line);background:rgba(0,0,0,.5);} .lsbar i{display:block;height:100%;width:0;background:var(--napalm);transition:width .25s;}
+.lsfoot{display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:12.5px;letter-spacing:.06em;color:var(--muted);min-height:34px;} .lsfoot .btn{padding:7px 14px;font-size:11px;}
+@media (max-width:900px){ .lsbox{padding:20px;} .lstop h1{font-size:40px;} .lslogo{display:none;} .lsmid{grid-template-columns:1fr;gap:14px;} #lsCanvas{max-height:44vh;} }
+.tsbox{width:min(1100px,94vw);margin:auto;padding:20px 0;}
+.tscols{display:grid;grid-template-columns:1fr 1fr;gap:22px;}
+.tscard{display:grid;grid-template-rows:auto 1fr;padding:0;text-align:left;font:inherit;color:var(--fg);background:rgba(0,0,0,.35);border:1px solid var(--line);cursor:pointer;overflow:hidden;}
+.tscard img{width:100%;height:min(34vh,300px);object-fit:cover;object-position:50% 30%;display:block;filter:saturate(.85);}
+.tscard > div{padding:14px 18px 16px;} .tscard b{display:block;font-family:var(--display);font-size:40px;line-height:1;letter-spacing:.02em;} .tscard.vc b{color:var(--napalm);} .tscard.us b{color:#d9cca0;}
+.tscard small{display:block;font-family:var(--mono);font-size:12px;color:var(--muted);margin:4px 0 10px;} .tscard span{display:block;font-size:13px;min-height:58px;color:#cfc7ad;line-height:1.45;}
+.tscard em{display:block;margin-top:12px;font-style:normal;font-family:var(--mono);font-size:13px;letter-spacing:.08em;text-transform:uppercase;padding:11px;text-align:center;border:1px solid var(--line);}
+.tscard:hover,.tscard:focus-visible{border-color:var(--napalm);outline:none;} .tscard:hover em,.tscard:focus-visible em{background:var(--napalm);color:#1a1206;border-color:var(--napalm);} .tscard:hover img{filter:none;}
+.tsfoot{display:grid;grid-template-columns:1fr auto;gap:12px;margin-top:16px;} #tsNote{margin-top:10px;font-family:var(--mono);font-size:12px;color:var(--muted);min-height:16px;}
+@media (max-width:760px){ .tscols{grid-template-columns:1fr;} .tscard img{height:20vh;} .tsfoot{grid-template-columns:1fr;} }
+.pcols{display:grid;grid-template-columns:minmax(240px,300px) minmax(0,1fr);gap:0 30px;align-items:start;}
+.pright{border-left:1px solid var(--line);padding-left:28px;} .pright .lo{margin-top:0;}
+.phint{margin-top:14px;font-family:var(--mono);font-size:11px;color:var(--muted);line-height:1.5;}
+#pause .teams button:disabled{cursor:default;opacity:1;}
+@media (max-width:900px){ .pcols{grid-template-columns:1fr;} .pright{border-left:0;padding-left:0;margin-top:16px;} }
+#chatbox{position:fixed;left:16px;bottom:80px;width:360px;pointer-events:auto;}
+#chatbox input{width:100%;font:inherit;padding:8px 10px;background:rgba(0,0,0,.6);border:1px solid var(--line);color:var(--fg);}
+</style>
+</head>
+<body>
+<!-- v52: úvodní načítací obrazovka – kryje napůl načtený svět, dokud nejsou modely a textury v paměti -->
+<style>
+#bootscr{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;color:#ece6d0;
+  background:radial-gradient(ellipse at 50% 38%,#232a1a 0%,#12160e 55%,#090b07 100%);transition:opacity .7s ease;}
+#bootscr.out{opacity:0;pointer-events:none;}
+#bootscr .bl{font-family:"Big Shoulders Stencil Display","Arial Narrow",Impact,sans-serif;font-weight:800;font-size:min(17vw,170px);line-height:.9;letter-spacing:.01em;}
+#bootscr .bl span{color:#e48a32;}
+#bootscr .be{font:500 13px "IBM Plex Mono",Consolas,monospace;letter-spacing:.34em;text-transform:uppercase;color:#a29f88;}
+#bootscr .bb{width:min(520px,70vw);height:4px;background:rgba(236,230,208,.14);}
+#bootscr .bb i{display:block;height:100%;width:0;background:#e48a32;transition:width .25s linear;}
+#bootscr .bt{font:12px "IBM Plex Mono",Consolas,monospace;color:#cfc7ad;min-height:16px;}
+#bootscr .bh{font:13px "IBM Plex Sans",Arial,sans-serif;color:#a29f88;max-width:min(560px,80vw);text-align:center;min-height:38px;line-height:1.45;}
+#bootscr button{font:12px "IBM Plex Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding:8px 14px;background:rgba(0,0,0,.35);color:#ece6d0;border:1px solid rgba(236,230,208,.18);cursor:pointer;visibility:hidden;}
+</style>
+<div id="bootscr">
+  <div class="be">Jižní Vietnam · 1967</div>
+  <div class="bl">Delta <span>67</span></div>
+  <div class="bb"><i id="bootFill"></i></div>
+  <div class="bt" id="bootText">Spouštím hru…</div>
+  <div class="bh" id="bootTip"></div>
+  <button type="button" id="bootSkip">Pokračovat do menu</button>
+</div>
+<script>
+(function(){
+  var scr = document.getElementById('bootscr'), fill = document.getElementById('bootFill'), txt = document.getElementById('bootText'), tipEl = document.getElementById('bootTip'), skip = document.getElementById('bootSkip');
+  var t0 = performance.now(), done = false, shown = 0, tip = 0, lastPct = -1, lastMove = t0;
+  var TIPS = ['Ctrl a C jsou dřep, Z je leh. Vleže zbraň míň kope a boti tě hůř vidí.', 'Drž se u svých. Sám v džungli dlouho nevydržíš.', 'Krátké dávky jsou přesnější než dlouhá palba.', 'Zdravotník umí zvednout padlého spoluhráče. Zavolej ho.', 'Řeku přejdeš po mostech nebo brodem. Ve vodě jsi pomalý a je tě vidět.', 'F8 změří výkon hry. Když se hra trhá, zkus v Nastavení nižší kvalitu.'];
+  function nextTip(){ tipEl.textContent = TIPS[tip++ % TIPS.length]; }
+  tip = Math.floor(Math.random()*TIPS.length); nextTip(); var tipT = setInterval(nextTip, 4500);
+  function finish(){ if(done) return; done = true; clearInterval(iv); clearInterval(tipT); scr.classList.add('out'); setTimeout(function(){ scr.remove(); }, 800); }
+  skip.addEventListener('click', finish);
+  var iv = setInterval(function(){
+    var g = window.__d67, now = performance.now(), el = now - t0, pct = g && g.loadPct ? Math.max(0, Math.min(100, g.loadPct())) : 0;
+    if(pct !== lastPct){ lastPct = pct; lastMove = now; }
+    shown = Math.max(shown, Math.min(pct, el/12));      // ukazatel neskáče: nejvýš 100 % za 1,2 s
+    fill.style.width = shown + '%';
+    var far = !/^(localhost|127.0.0.1)$/.test(location.hostname) && location.protocol !== 'file:';
+    txt.textContent = !g ? 'Spouštím hru…' : pct < 100 ? 'Načítám modely a textury… ' + pct + ' %' + (far ? ' · stahují se od hostitele, poprvé to trvá déle' : '') : 'Hotovo';
+    if(el > 9000) skip.style.visibility = 'visible';      // kdyby se načítání zaseklo, jde pokračovat ručně
+    if(g && pct >= 100 && shown >= 99.5 && el > 1200) finish();
+    else if(now - lastMove > 40000) finish();      // 40 s bez pohybu: nezdržovat, dole zůstane malý ukazatel
+  }, 100);
+})();
+</script>
+<div id="game"></div>
+
+<div id="hud" class="hidden">
+  <div id="vignette"></div>
+  <div id="water"></div>
+  <div id="dmg"></div>
+  <div id="scope"><i></i><b></b><u></u><s></s><em id="breath"><i></i></em><small>SHIFT – zadržet dech</small></div>
+  <div id="dmgdir"></div>
+  <div id="objective"><small>ÚKOL</small><span id="objText"></span></div>
+  <div id="compass"><div id="compassStrip"></div></div>
+  <div id="compassTick"></div>
+  <div id="scorebar"><span class="us">POSILY US <b id="scUS">70</b></span><span class="time" id="scTime">15:00</span><span class="vc"><b id="scVC">70</b> POSILY VC</span></div>
+  <div id="killfeed"></div>
+  <div id="cross"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i></div>
+  <div id="hitmark"></div>
+  <div id="hint" class="hidden"></div>
+  <div id="place"></div>
+  <div id="chatlog"></div>
+  <div id="team"></div>
+  <div id="health"><div class="lbl"><span>ZDRAVÍ</span><span id="hpNum">100</span></div><div class="bar"><i id="hpBar" style="width:100%"></i></div><div id="stam" title="výdrž"><i style="width:100%"></i></div><div id="stance">VSTOJE</div></div>
+  <div id="weapon"><div id="ammo">20 <small>/ 140</small></div><div id="wname">M16A1 · AUTOMAT</div><div id="nades">GRANÁTY ●●</div></div>
+  <div id="death" class="hidden"><h2>PADL JSI</h2><p id="deathBy"></p><p id="deathT"></p></div>
+  <div id="bigmsg" class="hidden"><h2 id="bigTitle"></h2><p id="bigSub"></p></div>
+</div>
+
+<!-- okno multiplayeru: na začátku skryté, otevírá ho hlavní menu (mainmenu.js) -->
+<div id="menu" class="overlay hidden">
+  <div class="card">
+    <div class="eyebrow">Multiplayer · Vietnam 1967</div>
+    <h1 style="font-size:52px;margin-bottom:10px">Delta <span>67</span></h1>
+    <div class="sbcols">
+      <div class="sbleft">
+        <div class="sbhead"><label class="f" style="margin:0">Seznam serverů</label><span id="sbCount"></span>
+          <button type="button" class="btn" id="sbFind" hidden>Vyhledat v síti</button><button type="button" class="btn" id="sbRefresh">Obnovit</button></div>
+        <div class="sbtable" id="sbTable" role="listbox" aria-label="Servery" tabindex="0"></div>
+        <div class="mm-msg" id="sbMsg"></div>
+        <div class="sbadd"><input id="sbAddName" maxlength="32" placeholder="název (třeba Pepův server)" aria-label="Název serveru" autocomplete="off"><input id="sbAddAddr" maxlength="60" placeholder="adresa hostitele, třeba 26.123.45.67" aria-label="Adresa serveru" autocomplete="off"><button type="button" class="btn" id="sbAdd">Přidat do seznamu</button><button type="button" class="btn" id="sbDirect">Připojit na adresu</button></div>
+      </div>
+      <div class="sbright">
+        <label class="f" for="name" style="margin-top:0">Jméno</label>
+        <input id="name" maxlength="18" autocomplete="off" value="">
+        <div id="sbDetail"></div>
+        <button type="button" class="btn primary" id="sbGo" disabled>Připojit</button>
+        <button type="button" class="btn" id="openSetMenu" style="margin-top:8px;width:100%">Nastavení</button>
+        <div id="status">Připojuji se k serveru…</div>
+        <div id="share" style="display:none;margin-top:8px;font-size:12px;line-height:1.5;color:#bdb49a"></div>
+        <div id="sbExtra"></div>
+      </div>
+    </div>
+    <div style="display:none" aria-hidden="true">
+    <button type="button" id="play">Do boje</button>
+    <div id="who" class="hidden">
+      <label class="f" id="whoState">Na serveru</label>
+      <div id="whoWarn" class="hidden"></div>
+      <div class="lbcols"><div><h4 class="us">US ARMY · útočí</h4><div id="whoUS"></div></div><div><h4 class="vc">VIETCONG · brání</h4><div id="whoVC"></div></div></div>
+      <div id="whoMe" style="margin-top:6px;font-size:12px;color:#d9cca0"></div>
+    </div>
+    <div id="pickBox" class="mright">
+    <label class="f">Strana</label>
+    <div class="teams" role="group" aria-label="Výběr strany">
+      <button type="button" id="tUS" data-team="us" aria-pressed="false">US Army<small>útočí · základna</small></button>
+      <button type="button" id="tVC" data-team="vc" aria-pressed="false">Vietcong<small>brání · tunely</small></button>
+      <button type="button" id="tAuto" data-team="auto" aria-pressed="true">Automaticky<small>vyrovnat týmy</small></button>
+    </div>
+    <div id="loadoutMenu"></div>
+    </div>
+    <div class="mkeys"></div>
+    </div>
+  </div>
+</div>
+
+<div id="loadscr" class="overlay hidden">
+  <div class="lsbox">
+    <div class="lstop"><div><div class="eyebrow" id="lsSrv">Připojuji</div><h1 id="lsMap">Brod u Ba Lang</h1><div id="lsMode">Útok na Ba Lang · USA útočí, Vietcong brání</div></div><div class="lslogo">Delta <span>67</span></div></div>
+    <div class="lsmid"><canvas id="lsCanvas" width="720" height="720"></canvas>
+      <div class="lsinfo"><h4>Úkoly</h4><div id="lsObj"></div><h4>Rada</h4><div id="lsTip"></div></div></div>
+    <div class="lsbar"><i id="lsFill"></i></div>
+    <div class="lsfoot"><span id="lsText">Načítám…</span><button type="button" class="btn" id="lsBack">Zpět</button></div>
+  </div>
+</div>
+
+<div id="teamsel" class="overlay hidden">
+  <div class="tsbox">
+    <div class="eyebrow" id="tsSrv">Výběr strany</div>
+    <h1 style="font-size:46px;margin-bottom:14px">Za koho budeš hrát?</h1>
+    <div class="tscols">
+      <button type="button" class="tscard us" data-team="us"><img src="ui/team_us.jpg" alt=""><div><b>US Army</b><small>útočí · palebná základna Kilo</small><span id="tsUS"></span><em>Hrát za US Army</em></div></button>
+      <button type="button" class="tscard vc" data-team="vc"><img src="ui/team_vc.jpg" alt=""><div><b>Vietcong</b><small>brání · vesnice a tunely</small><span id="tsVC"></span><em>Hrát za Vietcong</em></div></button>
+    </div>
+    <div class="tsfoot"><button type="button" class="btn" data-team="auto" id="tsAuto">Automaticky – kde je míň hráčů</button><button type="button" class="btn" id="tsBack">Zpět na seznam serverů</button></div>
+    <div id="tsNote"></div>
+  </div>
+</div>
+
+<div id="lobby" class="overlay hidden">
+  <div class="card wide">
+    <div class="mcols"><div class="mleft">
+    <div class="eyebrow" id="lbEyebrow">Lobby · čeká se na start</div>
+    <h1 style="font-size:44px">Delta <span>67</span></h1>
+    <div id="lbShare" style="font-size:12px;color:#bdb49a;margin:2px 0 10px"></div>
+    <div id="lbCount" class="hidden"><small>HRA ZAČÍNÁ ZA</small><b id="lbCountN">5</b></div>
+    <div class="lbcols"><div><h4 class="us">US ARMY · útočí</h4><div id="lbUS"></div></div><div><h4 class="vc">VIETCONG · brání</h4><div id="lbVC"></div></div></div>
+    <div class="teams" style="margin-top:12px;grid-template-columns:1fr 1fr">
+      <button type="button" id="lbSwitch">Přejít na druhou stranu</button>
+      <button type="button" class="btn primary" id="lbStart">Start</button>
+    </div>
+    <div class="lbdiff" id="lbEnv"><span>Denní doba a počasí</span>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr 12px 1fr 1fr;gap:6px">
+        <button type="button" class="envb" data-tod="dawn">Ráno, mlha</button><button type="button" class="envb" data-tod="day">Den</button><button type="button" class="envb" data-tod="dusk">Soumrak</button><span></span>
+        <button type="button" class="envb" data-weather="clear">Jasno</button><button type="button" class="envb" data-weather="rain">Monzun</button>
+      </div></div>
+    <div class="lbdiff"><span>Obtížnost botů</span>
+      <div class="teams" id="lbDiff" role="group" aria-label="Obtížnost botů" style="grid-template-columns:1fr 1fr 1fr;margin:0">
+        <button type="button" data-diff="easy">Lehká</button><button type="button" data-diff="normal">Střední</button><button type="button" data-diff="hard">Těžká</button>
+      </div></div>
+    <div class="lbdiff"><span>Délka kola</span>
+      <select id="lbTime" aria-label="Délka kola"><option value="10">10 min</option><option value="15">15 min</option><option value="20">20 min</option><option value="25">25 min</option><option value="30">30 min</option><option value="45">45 min</option><option value="60">60 min</option></select></div>
+    <button type="button" class="btn" id="openSetLobby" style="margin-top:8px;width:100%">Nastavení</button>
+    <div id="lbInfo" style="margin-top:8px;font-size:12px;color:#9a927c"></div>
+    <div id="lbNews" style="margin-top:4px;font-size:13px;min-height:18px"></div>
+    </div>
+    <div class="mright"><label class="f" style="margin-top:0">Tvoje výstroj</label><div id="loadoutLobby"></div></div></div>
+  </div>
+</div>
+<div id="settings" class="overlay hidden" style="z-index:60">
+  <div class="card" style="max-width:none;width:min(1180px,95vw)">
+    <div class="eyebrow">Nastavení</div>
+    <h1 style="font-size:40px">Delta <span>67</span></h1>
+    <div class="setperf" title="Měří se právě teď, s tím, co je nastavené – změny, které platí hned, tu uvidíš za vteřinu">
+      <div class="big" id="spFps">– <small>FPS</small></div>
+      <div><span>Snímek</span><b id="spMs">–</b></div>
+      <div><span>Rozlišení</span><b id="spRes">–</b></div>
+      <div><span>Volání kreslení</span><b id="spCalls">–</b></div>
+      <div><span>Trojúhelníky</span><b id="spTris">–</b></div>
+      <button type="button" class="btn" id="setPreview" title="Skryje okno, ať vidíš obraz hry. Zpět: klik na lištu dole nebo Esc">👁 Náhled obrazu</button>
+      <div class="verdict" id="spVerdict"></div>
+    </div>
+    <div class="setcols"><div>
+    <div class="setgrid">
+      <h4>Grafika</h4>
+      <label for="quality">Přednastavení <small>načte hru znovu</small></label>
+      <select id="quality" style="width:100%;font:inherit;padding:8px 10px;background:rgba(0,0,0,.4);color:var(--fg);border:1px solid var(--line)">
+        <option value="notebook">Notebook – nejslabší počítače, krátký dohled</option>
+        <option value="low">Nízká – slabší PC a notebooky</option>
+        <option value="medium">Střední</option>
+        <option value="high">Vysoká</option>
+        <option value="ultra">Ultra – silná grafická karta</option>
+      </select>
+      <label for="oBright">Jas <b id="oBrightV"></b> <small>zesvětlí tmavá místa</small></label>
+      <input type="range" id="oBright" min="0.8" max="1.8" step="0.05">
+      <label for="oScale">Rozlišení vykreslování <b id="oScaleV"></b></label>
+      <input type="range" id="oScale" min="0.5" max="2" step="0.05">
+      <label for="oDyn">Dynamické rozlišení <small>při poklesu FPS samo ubere</small></label>
+      <input type="checkbox" id="oDyn">
+      <label for="oShadows">Stíny <small>načte hru znovu</small></label>
+      <select id="oShadows" style="width:100%;font:inherit;padding:8px 10px;background:rgba(0,0,0,.4);color:var(--fg);border:1px solid var(--line)"><option value="0">Vypnuté</option><option value="1024">Nízké</option><option value="2048">Střední</option><option value="4096">Vysoké</option></select>
+      <label for="oVeg">Hustota porostu <b id="oVegV"></b> <small>načte hru znovu</small></label>
+      <input type="range" id="oVeg" min="0.25" max="1" step="0.05">
+      <label for="oVegDist">Dosah trávy a porostu <b id="oVegDistV"></b> <small>platí hned · kratší = rychlejší</small></label>
+      <input type="range" id="oVegDist" min="0.4" max="2.6" step="0.1">
+      <label for="oView">Dohled – jak daleko se kreslí svět <small>načte hru znovu · kratší = rychlejší, konec schová mlha</small></label>
+      <select id="oView" style="width:100%;font:inherit;padding:8px 10px;background:rgba(0,0,0,.4);color:var(--fg);border:1px solid var(--line)"><option value="0">Celá mapa</option><option value="350">350 m</option><option value="250">250 m</option><option value="200">200 m</option><option value="160">160 m</option><option value="120">120 m</option><option value="90">90 m</option></select>
+      <label for="oLod">Zjednodušené stromy v dálce <small>načte hru znovu · pomáhá slabším PC</small></label>
+      <select id="oLod" style="width:100%;font:inherit;padding:8px 10px;background:rgba(0,0,0,.4);color:var(--fg);border:1px solid var(--line)"><option value="0">Ne – vždy podrobné</option><option value="120">Od 120 m</option><option value="90">Od 90 m</option><option value="60">Od 60 m (nejrychlejší)</option></select>
+      <label for="oHaze">Opar v dálce <b id="oHazeV"></b> <small>platí hned · bílý závoj nad krajinou, 0 = vypnutý</small></label>
+      <input type="range" id="oHaze" min="0" max="1.5" step="0.05">
+      <label for="oMist">Mlha nad zemí <small>přízemní cáry mlhy · načte hru znovu</small></label>
+      <select id="oMist" style="width:100%;font:inherit;padding:8px 10px;background:rgba(0,0,0,.4);color:var(--fg);border:1px solid var(--line)"><option value="0">Vypnutá</option><option value="2">Řidší</option><option value="4">Hustá</option></select>
+      <label for="oAo">Stínování v rozích a pod porostem (AO) <small>hloubka džungle, náročnější</small></label><input type="checkbox" id="oAo">
+      <label for="oAoHalf">AO v polovičním rozlišení <small>platí hned · rychlejší, trochu měkčí</small></label><input type="checkbox" id="oAoHalf">
+      <label for="oMsaa">Vyhlazení hran a listí <small>načte hru znovu</small></label>
+      <select id="oMsaa" style="width:100%;font:inherit;padding:8px 10px;background:rgba(0,0,0,.4);color:var(--fg);border:1px solid var(--line)"><option value="0">Vypnuté</option><option value="2">2× (střední)</option><option value="4">4× (měkké listy)</option></select>
+      <label for="oCanopy">Stíny korun stromů v dálce <small>načte hru znovu</small></label><input type="checkbox" id="oCanopy">
+      <label for="oFilm">Barvy „film 1967" <small>teplejší, vybledlejší, olivová zeleň</small></label><input type="checkbox" id="oFilm">
+      <label for="oWdof">Rozostření zbraně při míření <small>ostrá muška, hledí a ruce rozmazané</small></label><input type="checkbox" id="oWdof">
+      <label for="oBloom">Záře světel (bloom)</label><input type="checkbox" id="oBloom">
+      <label for="oRays">Sluneční paprsky</label><input type="checkbox" id="oRays">
+      <label for="oSmaa">Vyhlazování hran</label><input type="checkbox" id="oSmaa">
+      <label for="oFov">Zorné pole (vodorovně) <b id="oFovV"></b> <small>větší = víc vidíš, ale pohyb působí rychleji</small></label>
+      <input type="range" id="oFov" min="80" max="115" step="1">
+      <label for="oFps">Ukazatel FPS</label><input type="checkbox" id="oFps">
+      <h4>Myš</h4>
+      <label for="sens">Citlivost myši <b id="sensV"></b></label>
+      <input type="range" id="sens" min="0.3" max="3" step="0.05" value="1">
+      <label for="oAds">Citlivost při míření <b id="oAdsV"></b></label>
+      <input type="range" id="oAds" min="0.3" max="1.2" step="0.05">
+      <h4>Pohyb</h4>
+      <label for="oVault">Přelézání překážek a oken <small>krátký stisk mezerníku u překážky = jen výskok</small></label>
+      <select id="oVault"><option value="0">hned po stisku mezerníku</option><option value="1">podržet mezerník 1 s</option><option value="2">podržet mezerník 2 s</option></select>
+      <h4>Zvuk</h4>
+      <label for="vol">Hlasitost <b id="volV"></b></label>
+      <input type="range" id="vol" min="0" max="1" step="0.05" value="0.7">
+      <label for="mvol">Hudba v menu <b id="mvolV"></b> <small>vlastní skladby: složka public/music</small></label>
+      <input type="range" id="mvol" min="0" max="1" step="0.05" value="0.5">
+    </div>
+    </div><div class="setkeys"><h4 class="sk">Ovládání</h4><div id="keyEdit"></div></div></div>
+    <div id="setNote" style="margin-top:10px;font-size:12px;color:#f07a3c;min-height:16px"></div>
+    <div class="teams" style="margin-top:8px;grid-template-columns:1fr 1fr 1fr">
+      <button type="button" id="setReset">Výchozí</button>
+      <button type="button" id="setApply">Použít a načíst znovu</button>
+      <button type="button" class="btn primary" id="setClose">Zavřít</button>
+    </div>
+  </div>
+</div>
+<div id="setPrevBar"><span id="spBar">–</span><button type="button" class="btn primary" id="setPrevBack">Zpět do nastavení</button></div>
+<div id="fps" class="hidden"></div>
+<div id="pause" class="overlay hidden">
+  <div class="card wide">
+    <div class="pcols">
+      <div class="pleft">
+        <div class="eyebrow">Pauza</div>
+        <h1 style="font-size:56px">Delta <span>67</span></h1>
+        <button type="button" class="btn primary" id="resume">Pokračovat</button>
+        <label class="f">Strana</label>
+        <div class="teams" style="grid-template-columns:1fr;gap:6px">
+          <button type="button" id="swUS">Přejít k US</button>
+          <button type="button" id="swVC">Přejít k VC</button>
+        </div>
+        <button type="button" class="btn" id="openSetPause" style="margin-top:14px;width:100%">Nastavení</button>
+        <button type="button" class="btn" id="openGuidePause" style="margin-top:6px;width:100%">Příručka – jak se hraje</button>
+        <button type="button" class="btn" id="pauseMeasure" style="margin-top:6px;width:100%" title="Změří, co zpomaluje hru, a vypíše výsledek (taky klávesa F8)">Změřit výkon (F8)</button>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:14px">
+          <button type="button" class="btn" id="pauseLeave" title="Odpojí tě od hry a vrátí do hlavního menu">Odpojit</button>
+          <button type="button" class="btn" id="pauseQuit" title="Ukončí aplikaci Delta 67" style="display:none">Ukončit hru</button>
+        </div>
+        <div class="phint">Esc nebo Pokračovat = zpět do hry · F9 uloží záznam chyb · F8 změří výkon</div>
+      </div>
+      <div class="pright"><div id="loadoutPause"></div></div>
+    </div>
+  </div>
+</div>
+
+<div id="scoreboard" class="overlay hidden" style="pointer-events:none">
+  <div class="card"><div class="sbgrid" id="sbBody"></div></div>
+</div>
+
+<div id="mapview" class="overlay hidden" style="pointer-events:none">
+  <div class="mapwrap"><canvas id="mapCanvas" width="960" height="960"></canvas><canvas id="mapCompass" width="300" height="300"></canvas><div id="mapHead"></div>
+  <div class="legend"><span>▲ ty</span><span>kompas: nahoře je směr, kam se díváš</span><span style="color:#d9cca0">● US</span><span style="color:#e48a32">● VC (spojenci)</span><span>T = vstup do tunelu (jen VC)</span></div></div>
+</div>
+
+<div id="chatbox" class="hidden"><input id="chatInput" maxlength="120" placeholder="Zpráva pro všechny, Enter odešle"></div>
+
+<script type="module" src="./game.js"></script>
+<script type="module" src="./mainmenu.js"></script>
+</body>
+</html>

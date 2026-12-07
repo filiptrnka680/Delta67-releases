@@ -1,0 +1,816 @@
+// Delta 67 – detailní modely zbraní (M16A1, AK-47) a ruce do pohledu z první osoby.
+// Modelováno v reálných metrech, výsledná skupina má měřítko K (kvůli kompatibilitě se starým rozložením).
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const K = 1.2;
+const loader = new THREE.TextureLoader();
+const TX = {};
+function tex(name, srgb, rep = 1){
+  const key = name + rep;
+  if(TX[key]) return TX[key];
+  const t = loader.load('tex/' + name);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep, rep); t.anisotropy = 8;
+  if(srgb) t.colorSpace = THREE.SRGBColorSpace;
+  return (TX[key] = t);
+}
+
+let MATS = null;
+function mats(){
+  if(MATS) return MATS;
+  const rough = tex('gunmetal_r.jpg', false, 6);
+  const std = (o)=>new THREE.MeshStandardMaterial(Object.assign({ envMapIntensity: 0.55 }, o));
+  MATS = {
+    // eloxovaný hliník (M16 pouzdro), parkerizovaná ocel, plast, dřevo AK
+    alu:    std({ color:'#2a2c2a', metalness:0.55, roughness:0.55, roughnessMap: rough }),
+    steel:  std({ color:'#2b2b29', metalness:0.75, roughness:0.48, roughnessMap: rough }),
+    blued:  std({ color:'#1f2022', metalness:0.85, roughness:0.38, roughnessMap: rough }),
+    plastic:std({ color:'#1a1b1a', metalness:0.0,  roughness:0.62 }),
+    dark:   std({ color:'#0b0b0b', metalness:0.2,  roughness:0.8 }),
+    wood:   std({ color:'#b98a6a', metalness:0.0,  roughness:0.45, map: tex('gunwood_c.jpg', true, 7), normalMap: tex('gunwood_n.jpg', false, 7), normalScale: new THREE.Vector2(0.4,0.4) }),
+    bakelite: std({ color:'#5a2414', metalness:0.0, roughness:0.4 }),
+    skin:   std({ color:'#a87756', metalness:0.0,  roughness:0.6 }),
+    sleeveUS: std({ color:'#4f5534', metalness:0.0, roughness:0.95 }),
+    sleeveVC: std({ color:'#24252a', metalness:0.0, roughness:0.95 }),
+    watch:  std({ color:'#14161a', metalness:0.4, roughness:0.4 }),
+  };
+  return MATS;
+}
+
+// ------------------------------------------------------------ geometrické pomůcky
+// profil v rovině (z, y) vytažený do šířky v ose x, vystředěný
+function prof(pts, width, bevel = 0.0018, holes = []){
+  const sh = new THREE.Shape(pts.map(([z,y])=>new THREE.Vector2(z,y)));
+  for(const h of holes) sh.holes.push(new THREE.Path(h.map(([z,y])=>new THREE.Vector2(z,y))));
+  const g = new THREE.ExtrudeGeometry(sh, { depth: Math.max(0.0005, width - bevel*2), bevelEnabled: bevel>0, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 8 });
+  g.translate(0, 0, -(width - bevel*2)/2);
+  g.rotateY(-Math.PI/2);
+  return g;
+}
+// průřez v rovině (x, y) vytažený podél osy z od z0 do z1
+function extZ(pts, z0, z1, bevel = 0.0012){
+  const sh = new THREE.Shape(pts.map(([x,y])=>new THREE.Vector2(x,y)));
+  const g = new THREE.ExtrudeGeometry(sh, { depth: Math.abs(z1-z0) - bevel*2, bevelEnabled: bevel>0, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 10 });
+  g.translate(0, 0, Math.min(z0,z1) + bevel);
+  return g;
+}
+function dome(w, y0, h, n = 10){ const pts = [[-w/2, y0]]; for(let i=0;i<=n;i++){ const a=Math.PI - i/n*Math.PI; pts.push([Math.cos(a)*w/2, y0 + Math.sin(a)*h]); } pts.push([w/2, y0]); return pts; }
+// zaoblený obdélník (z, y)
+function rrect(z0, z1, y0, y1, r, n = 4){
+  const pts = [];
+  const c = [[z1-r,y1-r,0],[z0+r,y1-r,Math.PI/2],[z0+r,y0+r,Math.PI],[z1-r,y0+r,Math.PI*1.5]];
+  for(const [cz,cy,a0] of c) for(let i=0;i<=n;i++){ const a=a0+i/n*Math.PI/2; pts.push([cz+Math.cos(a)*r, cy+Math.sin(a)*r]); }
+  return pts;
+}
+// válec podél osy z
+function tube(r0, r1, z0, z1, y = 0, x = 0, seg = 16, open = false){
+  const g = new THREE.CylinderGeometry(r1, r0, Math.abs(z1 - z0), seg, 1, open);
+  g.rotateX(-Math.PI/2); g.translate(x, y, (z0 + z1)/2);
+  return g;
+}
+function box(w, h, d, x, y, z){ const g = new THREE.BoxGeometry(w, h, d); g.translate(x, y, z); return g; }
+function capsule(a, b, r0, r1, seg = 10){
+  const dir = new THREE.Vector3().subVectors(b, a), len = dir.length();
+  const g = new THREE.CylinderGeometry(r1, r0, len, seg, 1, false);
+  g.translate(0, len/2, 0);
+  const s0 = new THREE.SphereGeometry(r0, seg, 6); const s1 = new THREE.SphereGeometry(r1, seg, 6); s1.translate(0, len, 0);
+  const m = mergeGeometries([g.toNonIndexed(), s0.toNonIndexed(), s1.toNonIndexed()]);
+  m.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0), dir.normalize()));
+  m.translate(a.x, a.y, a.z);
+  return m;
+}
+const ni = g => g.index ? g.toNonIndexed() : g;
+function addMerged(group, list, mat, name){
+  if(!list.length) return;
+  const geo = mergeGeometries(list.map(g=>{ const n = ni(g); if(!n.attributes.uv){ n.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(n.attributes.position.count*2), 2)); } for(const k of Object.keys(n.attributes)) if(!['position','normal','uv'].includes(k)) n.deleteAttribute(k); return n; }));
+  geo.computeVertexNormals();
+  const m = new THREE.Mesh(geo, mat); m.name = name || ''; m.castShadow = true; group.add(m); return m;
+}
+
+// ------------------------------------------------------------ M16A1
+function m16(M){
+  const g = new THREE.Group();
+  const by = 0.007;                      // osa hlavně
+  const alu = [], steel = [], plast = [], dark = [];
+  // horní pouzdro závěru
+  alu.push(prof([[-0.118,-0.016],[0.156,-0.016],[0.156,0.024],[0.10,0.03],[-0.085,0.03],[-0.118,0.022]], 0.032));
+  // nosné madlo s průhledem
+  alu.push(prof([[-0.088,0.028],[-0.070,0.028],[-0.062,0.048],[0.070,0.048],[0.078,0.028],[0.096,0.028],[0.098,0.058],[0.075,0.063],[-0.075,0.063],[-0.088,0.056]], 0.018, 0.0016));
+  // zadní hledí – dioptrie (kroužek v ose míření) s ochrannými křidélky
+  alu.push(prof([[0.074,0.058],[0.1,0.058],[0.1,0.064],[0.074,0.064]], 0.024, 0.001));
+  for(const sx of [-1,1]) alu.push(prof([[0.08,0.062],[0.095,0.062],[0.093,0.082],[0.082,0.082]], 0.004, 0.0008).translate(sx*0.0095, 0, 0));
+  { const ring = new THREE.RingGeometry(0.0032, 0.0072, 20); ring.translate(0, 0.0708, 0.088); alu.push(ring);
+    const ring2 = new THREE.RingGeometry(0.0032, 0.0072, 20); ring2.rotateY(Math.PI); ring2.translate(0, 0.0708, 0.0875); alu.push(ring2); }
+  // dolní pouzdro + šachta zásobníku
+  alu.push(prof([[-0.075,-0.016],[0.158,-0.016],[0.158,-0.05],[0.10,-0.055],[0.035,-0.055],[0.035,-0.09],[-0.052,-0.09],[-0.058,-0.06],[-0.075,-0.05]], 0.030));
+  // lícnice šachty (rozšíření)
+  alu.push(prof([[-0.056,-0.06],[0.036,-0.06],[0.036,-0.09],[-0.054,-0.09]], 0.034, 0.002));
+  // lučík
+  steel.push(prof([[0.03,-0.07],[0.11,-0.07],[0.11,-0.064],[0.036,-0.064]], 0.010, 0.0012));
+  steel.push(prof([[0.03,-0.058],[0.036,-0.058],[0.036,-0.072],[0.03,-0.072]], 0.012, 0.001));
+  // spoušť
+  steel.push(prof([[0.052,-0.054],[0.058,-0.054],[0.064,-0.064],[0.058,-0.066]], 0.006, 0.0008));
+  // pistolová rukojeť
+  plast.push(prof([[0.088,-0.052],[0.124,-0.052],[0.15,-0.148],[0.148,-0.158],[0.118,-0.158],[0.096,-0.072]], 0.027, 0.004));
+  // pažba A1
+  plast.push(prof([[0.156,0.022],[0.342,0.016],[0.342,-0.118],[0.33,-0.118],[0.25,-0.07],[0.156,-0.048]], 0.04, 0.009));
+  steel.push(prof([[0.338,0.018],[0.348,0.018],[0.348,-0.12],[0.338,-0.12]], 0.038, 0.002));            // botka
+  // nabíjecí páka
+  alu.push(box(0.012, 0.008, 0.03, 0, 0.028, 0.148), box(0.04, 0.006, 0.01, 0, 0.028, 0.158));
+  // asistent závěru (pravá strana) a víčko výhozného okénka
+  alu.push(tube(0.0075, 0.0075, 0.096, 0.13, 0.016, 0.018, 10).rotateY(0));
+  dark.push(box(0.0015, 0.016, 0.07, 0.0166, 0.006, 0.03));
+  steel.push(box(0.004, 0.006, 0.012, -0.017, -0.04, 0.084)); // přepínač
+  steel.push(box(0.006, 0.01, 0.01, 0.017, -0.04, 0.03));     // vypouštění zásobníku
+  // předpažbí A1 (trojúhelníkový průřez, zaoblený)
+  const hg = new THREE.CylinderGeometry(0.026, 0.030, 0.29, 6, 1, false);
+  hg.rotateX(-Math.PI/2); hg.translate(0, by - 0.004, -0.118 - 0.145);
+  plast.push(hg);
+  // chladicí otvory
+  for(let i=0;i<6;i++) for(const s of [-1,1]) dark.push(box(0.002, 0.006, 0.016, s*0.026, by-0.002+(i%2)*0.006, -0.15 - i*0.04));
+  alu.push(tube(0.034, 0.034, -0.128, -0.114, by, 0, 20));     // delta kroužek
+  steel.push(tube(0.024, 0.02, -0.418, -0.405, by, 0, 16));    // přední čepička
+  // hlaveň
+  steel.push(tube(0.0085, 0.0075, -0.41, -0.585, by, 0, 14));
+  // muška – trojúhelníková věž
+  steel.push(prof([[-0.445,by-0.012],[-0.418,by-0.012],[-0.418,by+0.006],[-0.428,by+0.05],[-0.436,by+0.05],[-0.445,by+0.006]], 0.014, 0.0012));
+  steel.push(tube(0.012, 0.012, -0.446, -0.418, by, 0, 14));
+  steel.push(prof([[-0.434,by+0.048],[-0.429,by+0.048],[-0.429,by+0.064],[-0.434,by+0.064]], 0.0026, 0.0003));  // zrno
+  steel.push(prof([[-0.44,by+0.046],[-0.422,by+0.046],[-0.422,by+0.05],[-0.44,by+0.05]], 0.022, 0.0008));       // ochrana zrna
+  for(const s of [-1,1]) steel.push(box(0.003, 0.02, 0.018, s*0.0098, by+0.056, -0.431));
+  steel.push(box(0.008, 0.01, 0.018, 0, by - 0.016, -0.432)); // bajonetové očko
+  // tlumič plamene (tříramenný / klec)
+  steel.push(tube(0.0105, 0.0105, -0.585, -0.648, by, 0, 14, true));
+  steel.push(tube(0.0095, 0.0095, -0.585, -0.648, by, 0, 14, true));
+  dark.push(tube(0.006, 0.006, -0.62, -0.649, by, 0, 10));
+  // poutka
+  steel.push(new THREE.TorusGeometry(0.012, 0.0015, 6, 14).rotateY(Math.PI/2).translate(0, by-0.03, -0.42));
+  // zásobník 20 ran (rovný)
+  const magPts = [[-0.047,-0.06],[0.026,-0.06],[0.026,-0.215],[-0.05,-0.215]];
+  steel.push(prof(magPts, 0.0225, 0.0025));
+  for(let i=0;i<4;i++) dark.push(box(0.024, 0.002, 0.07, 0, -0.1 - i*0.028, -0.012));
+  steel.push(prof([[-0.053,-0.212],[0.029,-0.212],[0.029,-0.222],[-0.053,-0.222]], 0.026, 0.002));
+  // náboj nahoře (lesk mosazi)
+  const brass = new THREE.MeshStandardMaterial({ color:'#b8924a', metalness:0.9, roughness:0.3, envMapIntensity:0.7 });
+  addMerged(g, alu, M.alu, 'receiver'); addMerged(g, steel, M.steel, 'steel'); addMerged(g, plast, M.plastic, 'furniture'); addMerged(g, dark, M.dark, 'dark');
+  addMerged(g, [tube(0.0045, 0.004, -0.04, 0.01, -0.052, 0, 8)], brass);
+  g.userData = { muzzle: new THREE.Vector3(0, by, -0.655), grip: new THREE.Vector3(0, -0.10, 0.118), fore: new THREE.Vector3(0, by, -0.28), foreR: 0.03, sightY: 0.0708 };
+  return g;
+}
+
+// ------------------------------------------------------------ AK-47 (Typ 56)
+function ak47(M){
+  const g = new THREE.Group();
+  const by = 0.008;
+  const steel = [], blued = [], wood = [], dark = [];
+  // pouzdro závěru
+  blued.push(prof([[-0.13,-0.046],[0.155,-0.046],[0.155,0.006],[-0.13,0.006]], 0.034, 0.0015));
+  // víko pouzdra (zaoblené)
+  blued.push(extZ(dome(0.033, 0.004, 0.02), -0.012, 0.162));
+  blued.push(extZ([[-0.004,0.004],[0.004,0.004],[0.004,0.03],[-0.004,0.03]], 0.15, 0.162, 0.001));   // západka víka
+  // trunnion + základna hledí
+  blued.push(prof([[-0.175,by-0.014],[-0.128,by-0.014],[-0.128,by+0.03],[-0.16,by+0.034],[-0.175,by+0.024]], 0.03, 0.002));
+  blued.push(prof([[-0.165,by+0.03],[-0.13,by+0.03],[-0.13,by+0.047],[-0.165,by+0.042]], 0.022, 0.0012));        // hledí – lišta
+  for(const sx of [-1,1]) blued.push(box(0.008, 0.007, 0.005, sx*0.0065, by+0.0485, -0.132));                       // hledí – hledí se zářezem
+  // páka přepínače (pravá strana, dlouhá)
+  steel.push(prof([[-0.04,-0.004],[0.11,-0.004],[0.11,-0.012],[0.02,-0.016],[-0.04,-0.012]], 0.003, 0.0006).translate(0.0185, 0, 0));
+  // nabíjecí páka (pravá)
+  steel.push(box(0.01, 0.008, 0.06, 0.02, 0.004, 0.085), tube(0.006, 0.006, 0.108, 0.122, 0.004, 0.028, 10));
+  // lučík + spoušť
+  steel.push(prof([[0.025,-0.07],[0.11,-0.07],[0.11,-0.064],[0.03,-0.064]], 0.009, 0.001));
+  steel.push(prof([[0.025,-0.046],[0.032,-0.046],[0.032,-0.07],[0.025,-0.07]], 0.01, 0.001));
+  steel.push(prof([[0.05,-0.046],[0.056,-0.046],[0.062,-0.062],[0.056,-0.064]], 0.006, 0.0008));
+  for(const s2 of [-1,1]){ for(const [z,y] of [[-0.118,-0.03],[-0.105,-0.03],[0.03,-0.036],[0.075,-0.036],[0.14,-0.02]]) dark.push(tube(0.0022,0.0022,0,0.002,0,0,8).rotateY(Math.PI/2).translate(s2*0.0172, y, z)); }
+  steel.push(box(0.03, 0.012, 0.008, 0, -0.05, 0.026));   // záchyt zásobníku
+  // pistolová rukojeť (dřevo)
+  wood.push(prof([[0.085,-0.044],[0.12,-0.044],[0.148,-0.142],[0.145,-0.152],[0.113,-0.152],[0.092,-0.068]], 0.028, 0.004));
+  // pažba (dřevo, výrazný sklon)
+  wood.push(prof([[0.152,0.004],[0.35,-0.018],[0.352,-0.128],[0.33,-0.13],[0.24,-0.082],[0.152,-0.04]], 0.04, 0.009));
+  blued.push(prof([[0.347,-0.016],[0.357,-0.016],[0.357,-0.132],[0.347,-0.132]], 0.038, 0.002));
+  // dolní předpažbí (dřevo, se žlábky)
+  wood.push(prof(rrect(-0.37, -0.175, by-0.034, by+0.004, 0.012), 0.044, 0.004));
+  for(const s of [-1,1]) dark.push(box(0.002, 0.006, 0.13, s*0.0222, by-0.012, -0.27));
+  // horní předpažbí přes plynovou trubici
+  wood.push(extZ(dome(0.036, by+0.016, 0.026), -0.362, -0.19, 0.003));
+  // plynová trubice, plynový blok
+  blued.push(tube(0.011, 0.011, -0.365, -0.41, by+0.028, 0, 14));
+  blued.push(prof([[-0.42,by-0.012],[-0.395,by-0.012],[-0.395,by+0.04],[-0.42,by+0.04]], 0.024, 0.003));
+  // hlaveň
+  blued.push(tube(0.0095, 0.0085, -0.175, -0.53, by, 0, 14));
+  // muška s krytem
+  blued.push(prof([[-0.528,by-0.014],[-0.502,by-0.014],[-0.502,by+0.02],[-0.51,by+0.036],[-0.52,by+0.036],[-0.528,by+0.02]], 0.016, 0.0012));
+  blued.push(tube(0.012, 0.012, -0.53, -0.5, by, 0, 14));
+  const hood = new THREE.TorusGeometry(0.012, 0.0022, 6, 18, Math.PI*1.1); hood.rotateY(Math.PI/2); hood.rotateX(-0.05*Math.PI); hood.translate(0, by+0.04, -0.515);
+  blued.push(hood);
+  blued.push(prof([[-0.518,by+0.034],[-0.512,by+0.034],[-0.512,by+0.049],[-0.518,by+0.049]], 0.0025, 0.0003));
+  // matka ústí
+  blued.push(tube(0.0105, 0.0105, -0.53, -0.555, by, 0, 14));
+  dark.push(tube(0.0055, 0.0055, -0.545, -0.5565, by, 0, 10));
+  // čisticí tyč
+  steel.push(tube(0.003, 0.003, -0.18, -0.52, by-0.016, 0, 8));
+  // bajonetový nástavec
+  blued.push(box(0.012, 0.012, 0.03, 0, by-0.016, -0.51));
+  // zahnutý zásobník (banán) – profil ohnutý dopředu
+  const N = 12, R = 0.36;
+  const arc = t=>{ const a = t*0.62; return [-0.012 - (R - R*Math.cos(a)), -0.046 - R*Math.sin(a)]; };
+  const front = [], back = [];
+  for(let i=0;i<=N;i++){ const t=i/N, a=t*0.62, [z,y]=arc(t), w=0.062 + t*0.014; const nz=Math.cos(a), ny=-Math.sin(a);
+    back.push([z + nz*w*0.5, y + ny*w*0.5]); front.push([z - nz*w*0.5, y - ny*w*0.5]); }
+  const magPts = [...back, ...front.reverse()];
+  steel.push(prof(magPts, 0.026, 0.0025));
+  for(let i=2;i<N;i+=3){ const [z,y]=arc(i/N); const a=(i/N)*0.62; const rib = box(0.0275, 0.004, 0.05, 0, 0, 0); rib.rotateX(a); rib.translate(0, y, z); dark.push(rib); }
+  addMerged(g, blued, M.blued, 'receiver'); addMerged(g, steel, M.steel, 'steel'); addMerged(g, wood, M.wood, 'wood'); addMerged(g, dark, M.dark, 'dark');
+  g.userData = { muzzle: new THREE.Vector3(0, by, -0.56), grip: new THREE.Vector3(0, -0.095, 0.115), fore: new THREE.Vector3(0, by - 0.012, -0.27), foreR: 0.026, sightY: 0.0567 };
+  return g;
+}
+
+// ------------------------------------------------------------ ruce
+function fingerArc(center, axis, radius, a0, sweep, segLen, r, out){
+  // články prstu po oblouku kolem osy (axis = jednotkový vektor), začátek v úhlu a0
+  const ref = new THREE.Vector3(0,1,0); if(Math.abs(axis.dot(ref)) > 0.9) ref.set(1,0,0);
+  const u = new THREE.Vector3().crossVectors(axis, ref).normalize(), v = new THREE.Vector3().crossVectors(axis, u);
+  const P = a => center.clone().addScaledVector(u, Math.cos(a)*radius).addScaledVector(v, Math.sin(a)*radius);
+  const n = 3; let prev = P(a0);
+  for(let i=1;i<=n;i++){ const p = P(a0 + sweep*i/n); out.push(capsule(prev, p, r*(1.06 - i*0.07), r*(1.0 - i*0.08), 8)); prev = p; }
+}
+function hands(gun, team, M){
+  const ud = gun.userData, g = new THREE.Group();
+  const skin = [], sleeve = [], cuff = [];
+  // pravá ruka na pistolové rukojeti
+  const gp = ud.grip.clone();
+  const gAxis = new THREE.Vector3(0, -0.94, 0.33).normalize();
+  const palmC = gp.clone().add(new THREE.Vector3(0.024, 0.0, 0.018));
+  skin.push(capsule(palmC.clone().add(new THREE.Vector3(0,0.03,-0.004)), palmC.clone().add(new THREE.Vector3(0.004,-0.03,0.012)), 0.024, 0.022, 10));
+  for(let k=0;k<4;k++){
+    const c = gp.clone().addScaledVector(gAxis, -0.022 + k*0.019);
+    if(k===0) c.add(new THREE.Vector3(0, 0.006, -0.028));    // ukazovák na spoušti
+    fingerArc(c, gAxis, 0.022, -0.4, -2.3, 0.02, 0.0085 - k*0.0006, skin);
+  }
+  // palec přes rukojeť nahoře
+  skin.push(capsule(gp.clone().add(new THREE.Vector3(0.02,0.04,0.01)), gp.clone().add(new THREE.Vector3(-0.022,0.052,-0.02)), 0.0095, 0.0085, 8));
+  // zápěstí, předloktí, rukáv
+  const wr = palmC.clone().add(new THREE.Vector3(0.012, -0.03, 0.05));
+  const el = wr.clone().add(new THREE.Vector3(0.11, -0.12, 0.26));
+  skin.push(capsule(palmC.clone().add(new THREE.Vector3(0.006,-0.012,0.02)), wr, 0.022, 0.026, 10));
+  skin.push(capsule(wr, wr.clone().lerp(el, 0.45), 0.026, 0.034, 12));
+  sleeve.push(capsule(wr.clone().lerp(el, 0.5), el.clone().add(new THREE.Vector3(0.05,-0.05,0.15)), 0.046, 0.052, 14));
+  cuff.push(new THREE.TorusGeometry(0.043, 0.011, 8, 18).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), el.clone().sub(wr).normalize())).translate(...wr.clone().lerp(el, 0.47).toArray()));
+
+  // levá ruka pod předpažbím
+  const fc = ud.fore.clone(), fAxis = new THREE.Vector3(0, 0, -1);
+  const lpalm = fc.clone().add(new THREE.Vector3(-0.012, -ud.foreR - 0.016, 0.0));
+  skin.push(capsule(lpalm.clone().add(new THREE.Vector3(-0.004,0,0.035)), lpalm.clone().add(new THREE.Vector3(0.004,0,-0.035)), 0.025, 0.023, 10));
+  for(let k=0;k<4;k++){
+    const c = fc.clone().addScaledVector(fAxis, -0.03 + k*0.02);
+    fingerArc(c, fAxis, ud.foreR + 0.008, 1.45, -1.95, 0.02, 0.0085, skin);   // prsty obemykají pravou stranu
+  }
+  skin.push(capsule(lpalm.clone().add(new THREE.Vector3(-0.02,0.004,0.02)), fc.clone().add(new THREE.Vector3(-ud.foreR-0.006, 0.004, -0.045)), 0.0095, 0.0085, 8));   // palec vlevo
+  const lwr = lpalm.clone().add(new THREE.Vector3(-0.02, -0.02, 0.06));
+  const lel = lwr.clone().add(new THREE.Vector3(-0.17, -0.13, 0.22));
+  skin.push(capsule(lpalm.clone().add(new THREE.Vector3(0,0,0.03)), lwr, 0.024, 0.026, 10));
+  skin.push(capsule(lwr, lwr.clone().lerp(lel, 0.42), 0.026, 0.034, 12));
+  sleeve.push(capsule(lwr.clone().lerp(lel, 0.47), lel.clone().add(new THREE.Vector3(-0.07,-0.05,0.14)), 0.046, 0.052, 14));
+  cuff.push(new THREE.TorusGeometry(0.043, 0.011, 8, 18).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), lel.clone().sub(lwr).normalize())).translate(...lwr.clone().lerp(lel, 0.44).toArray()));
+  // hodinky (US)
+  if(team === 'us') cuff.push(new THREE.TorusGeometry(0.028, 0.006, 6, 16).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), lel.clone().sub(lwr).normalize())).translate(...lwr.clone().lerp(lel, 0.1).toArray()));
+  const sm = team === 'us' ? M.sleeveUS : M.sleeveVC;
+  addMerged(g, skin, M.skin, 'skin'); addMerged(g, sleeve, sm, 'sleeve'); addMerged(g, cuff, team === 'us' ? sm : M.sleeveVC, 'cuff');
+  return g;
+}
+
+// ------------------------------------------------------------ veřejné API
+const CACHE = {};
+export function buildGun3(id, { withHands = false, team = 'us' } = {}){
+  if(!withHands && CACHE[id]){ const c = CACHE[id].clone(); c.userData = { muzzle: CACHE[id].userData.muzzle.clone(), sightY: CACHE[id].userData.sightY }; return c; }
+  const M = mats();
+  const inner = id === 'm16' ? m16(M) : ak47(M);
+  if(withHands) inner.add(hands(inner, team, M));
+  const outer = new THREE.Group(); outer.add(inner); inner.scale.setScalar(K);
+  outer.userData.muzzle = inner.userData.muzzle.clone().multiplyScalar(K);
+  outer.userData.sightY = inner.userData.sightY * K;
+  outer.traverse(o=>{ if(o.isMesh){ o.castShadow = true; o.receiveShadow = true; } });
+  if(!withHands) CACHE[id] = outer;
+  return withHands ? outer : buildGun3(id);
+}
+
+// ------------------------------------------------------------ v4: modely z Blenderu (GLB + vypečené PBR textury)
+const gltf = new GLTFLoader();
+const VM_CACHE = {};
+function pbr(prefix, env){
+  const albedo = loader.load(`models/${prefix}_albedo.jpg`); albedo.colorSpace = THREE.SRGBColorSpace; albedo.flipY = false; albedo.anisotropy = 8;
+  const orm = loader.load(`models/${prefix}_orm.jpg`); orm.flipY = false; orm.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({ map: albedo, aoMap: orm, roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1, aoMapIntensity: 1.0, envMapIntensity: env });
+}
+// zbraně vygenerované v Meshy (vlastní PBR textury v GLB) + ruce z Blenderu přizpůsobené úchopu
+const MESHY = { m16: true, ak47: true, m60: true, rpd: true, m40: true, mosin: true, m1911: true, tt33: true, m14: true, sks: true, m3a1: true, k50m: true, m79: true, b40: true };
+function flat(scene, fn){
+  const out = [];
+  scene.traverse(o=>{ if(!o.isMesh) return; const m = o.clone(); o.updateWorldMatrix(true, false); m.matrix.copy(o.matrixWorld); m.matrix.decompose(m.position, m.quaternion, m.scale); fn(m); out.push(m); });
+  return out;
+}
+// plechový buben na pás (RPD): válec s osou napříč zbraní, prolisy na čelech, držák pod pouzdrem
+function drumMesh(d){
+  const g = new THREE.Group(), can = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ color:'#35373a', metalness:0.85, roughness:0.5, envMapIntensity:0.8 });
+  // axis: osa bubnu – 'x' napříč zbraní (kruh je vidět z boku), 'z' podél hlavně (kruh zepředu), 'y' svisle (plochý talíř)
+  const ax = d.axis || 'x', H = ax === 'y' ? d.w/2 : d.r;      // výška bubnu nad jeho středem
+  can.add(new THREE.Mesh(new THREE.CylinderGeometry(d.r, d.r, d.w, 30).rotateZ(Math.PI/2), mat));
+  for(const s of [-1, 1]){
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(d.r*0.95, 0.004, 6, 30).rotateY(Math.PI/2), mat); rim.position.x = s*d.w/2; can.add(rim);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(d.r*0.56, 0.0035, 6, 24).rotateY(Math.PI/2), mat); ring.position.x = s*(d.w/2 + 0.0005); can.add(ring);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(d.r*0.15, d.r*0.2, 0.008, 12).rotateZ(Math.PI/2), mat); hub.position.x = s*(d.w/2 + 0.003); can.add(hub);
+  }
+  if(ax === 'z') can.rotation.y = Math.PI/2; else if(ax === 'y') can.rotation.z = Math.PI/2;
+  g.add(can);
+  const top = (d.top ?? d.r + 0.006) - d.r + H, bh = top - H*0.72, bw = ax === 'x' ? d.w*0.86 : Math.min(d.r*0.9, 0.06), bd = ax === 'z' ? d.w*0.86 : d.r*0.9;
+  const br = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), mat); br.position.y = H*0.72 + bh/2; g.add(br);
+  const latch = new THREE.Mesh(new THREE.BoxGeometry(bw*0.35, 0.012, 0.016), mat); latch.position.set(0, H*0.9, bd*0.55); g.add(latch);
+  g.position.set(0, d.c[0] + d.r - H, d.c[1]);
+  return g;
+}
+// rozdělení geometrie na díly podle trojúhelníků (díly sdílejí původní atributy, liší se jen indexem)
+function partsFromTris(geo, triPart, n){
+  const idx = geo.index ? geo.index.array : null, nt = (idx ? idx.length : geo.attributes.position.count)/3;
+  const lists = Array.from({ length:n }, ()=>[]);
+  for(let t=0;t<nt;t++){ const L = lists[triPart[t]]; for(let k=0;k<3;k++) L.push(idx ? idx[t*3+k] : t*3+k); }
+  return lists.map(L=>{ if(!L.length) return null; const g = new THREE.BufferGeometry(); for(const k in geo.attributes) g.setAttribute(k, geo.attributes[k]); g.setIndex(L); g.computeBoundingSphere(); g.computeBoundingBox(); return g; });
+}
+function splitTris(geo, fn, n, any = false){      // any: trojúhelník patří do dílu, když do něj sahá aspoň jedním vrcholem (čistý řez bez zbytků)
+  const pos = geo.attributes.position, idx = geo.index ? geo.index.array : null, nt = (idx ? idx.length : pos.count)/3, part = new Uint8Array(nt);
+  for(let t=0;t<nt;t++){ let p = -1, ok = true, mx = 0;
+    for(let k=0;k<3;k++){ const i = idx ? idx[t*3+k] : t*3+k, q = fn(pos.getX(i), pos.getY(i), pos.getZ(i)); mx = Math.max(mx, q); if(p < 0) p = q; else if(q !== p) ok = false; }
+    part[t] = any ? mx : ok ? p : 0; }
+  return partsFromTris(geo, part, n);
+}
+// zásobník přesně uříznutý rovinou y = mb.y (trojúhelníky přes řez se rozdělí, žádné zuby) + víčka řezu:
+// tmavé dno šachty na zbrani (vidět, když je zásobník venku) a vrch zásobníku. Vrací { body, mag, capBody, capMag }.
+function clipMag(geo, mb){
+  const g = geo.index ? geo.toNonIndexed() : geo, names = Object.keys(g.attributes).filter(n=>g.attributes[n].itemSize <= 4), A = names.map(n=>g.attributes[n]);
+  const out = [names.map(()=>[]), names.map(()=>[])], cut = [], Y = mb.y, np = g.attributes.position.count;
+  const vert = i=>A.map(a=>{ const v = []; for(let k=0;k<a.itemSize;k++) v.push(a.array[i*a.itemSize + k]); return v; });
+  const lerpV = (p, q, t)=>p.map((arr, ai)=>arr.map((x, k)=>x + (q[ai][k] - x)*t));
+  const yOf = v=>v[names.indexOf('position')][1];
+  const emit = (side, poly)=>{ for(let k=1;k+1<poly.length;k++) for(const v of [poly[0], poly[k], poly[k+1]]) v.forEach((arr, ai)=>out[side][ai].push(...arr)); };
+  const pi = names.indexOf('position'), P = g.attributes.position;
+  // šířka zásobníku = jeho spodní část (ta je celá pod pažbou); co je v řezu širší (pažba, šachta), patří zbrani
+  let hx = 0; for(let i=0;i<np;i++){ const y = P.getY(i), z = P.getZ(i); if(y < Y - 0.02 && z > mb.z0 && z < mb.z1) hx = Math.max(hx, Math.abs(P.getX(i))); }
+  hx = hx ? hx + 0.003 : Infinity;
+  for(let t=0;t<np;t+=3){
+    const V = [vert(t), vert(t+1), vert(t+2)], cz = (V[0][pi][2] + V[1][pi][2] + V[2][pi][2])/3, cx = (V[0][pi][0] + V[1][pi][0] + V[2][pi][0])/3;
+    if(cz <= mb.z0 || cz >= mb.z1 || Math.abs(cx) > hx){ emit(0, V); continue; }          // mimo šachtu zásobníku: celé zbraň
+    const below = V.map(v=>yOf(v) < Y);
+    if(below.every(b=>b)){ emit(1, V); continue; } if(!below.some(b=>b)){ emit(0, V); continue; }
+    const polys = [[], []];                                          // Sutherland–Hodgman pro obě poloviny
+    for(let k=0;k<3;k++){
+      const a = V[k], b = V[(k+1)%3], ya = yOf(a), yb = yOf(b), sa = ya < Y ? 1 : 0, sb = yb < Y ? 1 : 0;
+      polys[sa].push(a);
+      if(sa !== sb){ const m = lerpV(a, b, (Y - ya)/(yb - ya)); polys[0].push(m); polys[1].push(m); cut.push([m[pi][0], m[pi][2]]); }
+    }
+    emit(0, polys[0]); emit(1, polys[1]);
+  }
+  const mk = side=>{ const ng = new THREE.BufferGeometry(); names.forEach((n, ai)=>ng.setAttribute(n, new THREE.Float32BufferAttribute(out[side][ai], A[ai].itemSize))); ng.computeBoundingSphere(); return ng; };
+  // víčko = konvexní obal průřezu (zásobník je v řezu skoro obdélník)
+  let cap = null;
+  if(cut.length >= 3){
+    const P = cut.slice().sort((a, b)=>a[0] - b[0] || a[1] - b[1]), cr = (o, a, b)=>(a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0]), lo = [], hi = [];
+    for(const p of P){ while(lo.length >= 2 && cr(lo[lo.length-2], lo[lo.length-1], p) <= 0) lo.pop(); lo.push(p); }
+    for(const p of P.slice().reverse()){ while(hi.length >= 2 && cr(hi[hi.length-2], hi[hi.length-1], p) <= 0) hi.pop(); hi.push(p); }
+    const H = lo.slice(0, -1).concat(hi.slice(0, -1));
+    if(H.length >= 3){ const cx = H.reduce((s, p)=>s + p[0], 0)/H.length, cz = H.reduce((s, p)=>s + p[1], 0)/H.length; cap = { H, cx, cz }; }
+  }
+  const capGeo = (up, inset)=>{ if(!cap) return null; const v = []; const h = cap.H.map(p=>[cap.cx + (p[0]-cap.cx)*inset, cap.cz + (p[1]-cap.cz)*inset]);
+    for(let k=0;k<h.length;k++){ const a = h[k], b = h[(k+1)%h.length]; const tri = up ? [[cap.cx, cap.cz], b, a] : [[cap.cx, cap.cz], a, b]; for(const q of tri) v.push(q[0], Y + (up ? -0.0008 : 0.0008), q[1]); }
+    const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); cg.computeVertexNormals(); return cg; };
+  return { body:mk(0), mag:mk(1), capBody:capGeo(false, 0.98), capMag:capGeo(true, 0.98) };
+}
+// ---- čistá mířidla pro pohled přes mířidla (info.irons): model z Meshy má hledí a mušku hrbolaté a bez průhledu,
+// při míření se jeho části v boxech irons.hide schovají a místo nich se ukáže přesné hledí a muška na záměrné ose (info.sightY)
+//   rear: { type:'peep'|'notch', z, w, h, hole (peep: poloměr otvoru) | notch:[šířka, hloubka], t }   front: { z, w, h, wings:[rozteč, výška] | hood:r, base }
+function addIrons(inner, info){
+  const I = info.irons, Y = info.sightY, mat = new THREE.MeshStandardMaterial({ color:I.color || '#1b1c1d', metalness:0.55, roughness:0.62, envMapIntensity:0.6 });
+  const inBox = (x, y, z)=>I.hide.some(b=>x > b[0] && x < b[1] && y > b[2] && y < b[3] && z > b[4] && z < b[5]);
+  const meshes = []; inner.traverse(o=>{ if(o.isMesh && !o.userData.noIron) meshes.push(o); });
+  for(const m of meshes){
+    if(m.parent?.name === 'mag' || m.parent?.name === 'fold' || (m.parent?.name === 'cover' && !I.cover)) continue;
+    const parts = splitTris(m.geometry, inBox ? (x, y, z)=>inBox(x, y, z) ? 1 : 0 : ()=>0, 2, true);      // dřív zůstávaly trojúhelníky na okraji boxu jako „střepy“ kolem hledí
+    if(!parts[1]) continue;
+    m.geometry = parts[0]; const h = m.clone(); h.geometry = parts[1]; h.name = 'ironHide'; h.userData.noIron = true; m.parent.add(h);
+  }
+  const g = new THREE.Group(); g.name = 'irons'; g.visible = false;
+  const box = (w, h, d, x, y, z)=>{ const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); o.position.set(x, y, z); g.add(o); return o; };
+  const R = I.rear, F = I.front;
+  if(R.type === 'peep'){
+    // clona s kruhovým otvorem: plech s dírou (tvar s otvorem vytažený do tloušťky)
+    // plech hledí: od záměrné osy R.up nahoru a R.down dolů (dolní část sahá až na pouzdro, ať hledí nevisí ve vzduchu), horní rohy zaoblené
+    const up = R.up ?? R.h/2, dn = R.down ?? R.h/2, rr = Math.min(0.004, R.w/4), sh = new THREE.Shape();
+    if(R.ro){ sh.absarc(0, 0, R.ro, 0, Math.PI*2, false); }      // kulatá clona („ghost ring") – při míření rozmazaný prstenec kolem mušky
+    else { sh.moveTo(-R.w/2, -dn); sh.lineTo(R.w/2, -dn); sh.lineTo(R.w/2, up - rr); sh.quadraticCurveTo(R.w/2, up, R.w/2 - rr, up); sh.lineTo(-R.w/2 + rr, up); sh.quadraticCurveTo(-R.w/2, up, -R.w/2, up - rr); sh.closePath(); }
+    if(R.ro && R.stem){ const st = new THREE.Mesh(new THREE.BoxGeometry(R.stem[0], R.stem[1], R.t || 0.003), mat); st.position.set(0, Y - R.ro - R.stem[1]/2 + 0.001, R.z); g.add(st); }
+    const hole = new THREE.Path(); hole.absarc(0, 0, R.hole, 0, Math.PI*2, true); sh.holes.push(hole);
+    const geo = new THREE.ExtrudeGeometry(sh, { depth:R.t || 0.002, bevelEnabled:false, curveSegments:28 }); geo.translate(0, 0, -(R.t || 0.002)/2);
+    const o = new THREE.Mesh(geo, mat); o.position.set(0, Y, R.z); g.add(o);
+    if(R.ring){ const ring = new THREE.Mesh(new THREE.TorusGeometry(R.hole + 0.0012, 0.0012, 10, 40), mat); ring.position.set(0, Y, R.z - (R.t || 0.002)/2); g.add(ring); }
+    // M16A1: zadní konec nosného madla se dvěma „ušima“, mezi nimi kotouč s průhledem (jako na předloze)
+    if(R.ears){ const [W, top, nw, dep] = R.ears, y0 = -(R.ro || R.hole*1.6) - (R.earsDown ?? 0.007), e = new THREE.Shape();
+      e.moveTo(-W/2, y0); e.lineTo(W/2, y0); e.lineTo(W*0.46, top*0.2); e.lineTo(W*0.36, top - 0.003); e.quadraticCurveTo(W*0.34, top, W*0.3, top);
+      e.lineTo(nw/2 + 0.0008, top - 0.001); e.quadraticCurveTo(nw/2, top - 0.002, nw/2, top - 0.004); e.lineTo(nw/2, -(R.ro || 0)*0.35);
+      e.lineTo(-nw/2, -(R.ro || 0)*0.35); e.lineTo(-nw/2, top - 0.004); e.quadraticCurveTo(-nw/2, top - 0.002, -nw/2 - 0.0008, top - 0.001);
+      e.lineTo(-W*0.3, top); e.quadraticCurveTo(-W*0.34, top, -W*0.36, top - 0.003); e.lineTo(-W*0.46, top*0.2); e.closePath();
+      const ez = R.earsZ, d2 = ez ? ez[1] - ez[0] : dep;      // earsZ: od–do podél zbraně (uši sahají až k oku, kotouč je mezi nimi)
+      const eg = new THREE.ExtrudeGeometry(e, { depth:d2, bevelEnabled:true, bevelThickness:0.0008, bevelSize:0.0008, bevelSegments:2, curveSegments:10 }); eg.translate(0, 0, -d2);
+      const eo = new THREE.Mesh(eg, mat); eo.position.set(0, Y, ez ? ez[1] : R.z - (R.t || 0.002)/2 - 0.0004); g.add(eo); }
+  } else if(R.type === 'u'){
+    // dva sloupky s rovným zářezem (původní tvar M16 z modelu, jen začištěný): vršek sloupků = záměrná osa, vršek mušky je ve stejné výšce
+    const W = R.w/2, nw = R.notch[0]/2, nd = R.notch[1], yb = R.bottom - Y, rr = R.round ?? 0.003, ir = R.inner ?? 0.0007, sh = new THREE.Shape();
+    sh.moveTo(-W, yb); sh.lineTo(W, yb); sh.lineTo(W, -rr); sh.quadraticCurveTo(W, 0, W - rr, 0); sh.lineTo(nw, 0); sh.lineTo(nw, -nd + ir); sh.quadraticCurveTo(nw, -nd, nw - ir, -nd);
+    sh.lineTo(-nw + ir, -nd); sh.quadraticCurveTo(-nw, -nd, -nw, -nd + ir); sh.lineTo(-nw, 0); sh.lineTo(-W + rr, 0); sh.quadraticCurveTo(-W, 0, -W, -rr); sh.closePath();
+    const geo = new THREE.ExtrudeGeometry(sh, { depth:R.t, bevelEnabled:true, bevelThickness:0.0005, bevelSize:0.0005, bevelSegments:2, curveSegments:10 }); geo.translate(0, 0, -R.t/2);
+    const o = new THREE.Mesh(geo, mat); o.position.set(0, Y, R.z); g.add(o);
+  } else {
+    // hledí se zářezem: plech, uprostřed nahoře zářez tvaru U, dno zářezu na záměrné ose
+    const [nw, nd] = R.notch, top = R.level ? Y : Y + nd, yb = top - nd, sh = new THREE.Shape();      // level: vršek hledí na záměrné ose – muška je vidět v zářezu a její vršek lícuje s vrškem hledí
+    sh.moveTo(-R.w/2, top - R.h); sh.lineTo(R.w/2, top - R.h); sh.lineTo(R.w/2, top); sh.lineTo(nw/2, top); sh.lineTo(nw/2, yb + nw/2);
+    sh.absarc(0, yb + nw/2, nw/2, 0, Math.PI, true); sh.lineTo(-nw/2, top); sh.lineTo(-R.w/2, top); sh.closePath();
+    const geo = new THREE.ExtrudeGeometry(sh, { depth:R.t || 0.0025, bevelEnabled:false, curveSegments:12 }); geo.translate(0, 0, -(R.t || 0.0025)/2);
+    const o = new THREE.Mesh(geo, mat); o.position.z = R.z; g.add(o);
+  }
+  // muška: hranolek s vrcholem přesně na záměrné ose, pod ním patka
+  box(F.w, F.h, F.d || 0.003, 0, Y - F.h/2, F.z);
+  if(F.base) box(F.base[0], F.base[1], F.d ? F.d*2 : 0.008, 0, Y - F.h - F.base[1]/2, F.z);
+  if(F.wings){ const [dx, wh] = F.wings; for(const sx of [-1, 1]) box(0.0018, wh, 0.007, sx*dx, Y + (F.wingTop || 0.002) - wh/2, F.z); }
+  // kroužek kolem mušky (přání: u M16 kruhová ochrana mušky místo „uší“) – muška je ve středu kroužku
+  if(F.ring){ const ring = new THREE.Mesh(new THREE.TorusGeometry(F.ring, 0.0015, 8, 40), mat); ring.position.set(0, Y - F.ring*0.15, F.z); ring.scale.set(1, 1, 2.5); g.add(ring);
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.003, F.ring*0.9, 0.006), mat); leg.position.set(0, Y - F.ring*1.15 - F.ring*0.45 + 0.001, F.z); g.add(leg); }
+  // M16A1: věž mušky s ochrannými „ušima“ do tvaru U, muška uprostřed; spodek věže zakryje řez původního modelu
+  if(F.tower){ const T = F.tower, hw = T.hw, y0 = T.y0 - Y, top = T.top, nw = T.notch, nb = -F.h - 0.0012, e = new THREE.Shape();
+    e.moveTo(-hw, y0); e.lineTo(hw, y0); e.lineTo(hw*0.92, top - 0.0015); e.quadraticCurveTo(hw*0.9, top, hw*0.78, top); e.lineTo(nw + 0.0008, top); e.quadraticCurveTo(nw, top, nw, top - 0.0012);
+    e.lineTo(nw, nb); e.lineTo(-nw, nb); e.lineTo(-nw, top - 0.0012); e.quadraticCurveTo(-nw, top, -nw - 0.0008, top); e.lineTo(-hw*0.78, top); e.quadraticCurveTo(-hw*0.9, top, -hw*0.92, top - 0.0015); e.closePath();
+    const tg = new THREE.ExtrudeGeometry(e, { depth:T.dep, bevelEnabled:true, bevelThickness:0.0006, bevelSize:0.0006, bevelSegments:2, curveSegments:8 }); tg.translate(0, 0, -T.dep/2);
+    const to = new THREE.Mesh(tg, mat); to.position.set(0, Y, F.z); g.add(to);
+    if(T.base){ const [bx, by0, by1, bz0, bz1] = T.base; box(bx*2, by1 - by0, bz1 - bz0, 0, (by0 + by1)/2, (bz0 + bz1)/2); } }
+  if(F.cover){ const [cx, cy0, cy1, cz0, cz1] = F.cover; box(cx*2, cy1 - cy0, cz1 - cz0, 0, (cy0 + cy1)/2, (cz0 + cz1)/2); }      // spodek věže mušky (zakryje řez původního modelu)
+  if(R.channel){ const [cx, cy0, cy1, cz0, cz1] = R.channel; box(cx*2, cy1 - cy0, cz1 - cz0, 0, (cy0 + cy1)/2, (cz0 + cz1)/2); }      // dno žlábku v nosném madle (průhled k mušce bez zubatých hran modelu)
+  if(R.cap){ const [cx, cy0, cy1, cz0, cz1] = R.cap; box(cx*2, cy1 - cy0, cz1 - cz0, 0, (cy0 + cy1)/2, (cz0 + cz1)/2); }      // vršek madla pod hledím (zakryje řez původního modelu)
+  if(F.hood){ const r = F.hood, hood = new THREE.Mesh(new THREE.TorusGeometry(r, 0.0014, 8, 32, Math.PI*1.25), mat); hood.rotation.z = -Math.PI*0.125; hood.position.set(0, Y - r*0.35, F.z); hood.scale.set(1, 1, 3); g.add(hood); }
+  inner.add(g);
+}
+// souvislé ostrovy sítě (vrcholy svařené podle polohy) roztříděné funkcí fn(těžiště)
+export function splitIslands(geo, fn, n){
+  const pos = geo.attributes.position, idx = geo.index ? geo.index.array : null, nv = pos.count, nt = (idx ? idx.length : nv)/3;
+  const weld = new Map(), rep = new Int32Array(nv), par = new Int32Array(nv);
+  for(let i=0;i<nv;i++){ const k = Math.round(pos.getX(i)*2e4)+','+Math.round(pos.getY(i)*2e4)+','+Math.round(pos.getZ(i)*2e4); let r = weld.get(k); if(r === undefined){ r = i; weld.set(k, i); } rep[i] = r; par[i] = i; }
+  const find = a=>{ while(par[a] !== a){ par[a] = par[par[a]]; a = par[a]; } return a; };
+  for(let t=0;t<nt;t++){ const a = find(rep[idx ? idx[t*3] : t*3]); for(let k=1;k<3;k++){ const b = find(rep[idx ? idx[t*3+k] : t*3+k]); if(a !== b) par[b] = a; } }
+  const acc = new Map();
+  for(let i=0;i<nv;i++){ const r = find(rep[i]); let e = acc.get(r); if(!e){ e = [0,0,0,0]; acc.set(r, e); } e[0] += pos.getX(i); e[1] += pos.getY(i); e[2] += pos.getZ(i); e[3]++; }
+  const cls = new Map(); for(const [r, e] of acc) cls.set(r, fn(new THREE.Vector3(e[0]/e[3], e[1]/e[3], e[2]/e[3])));
+  const part = new Uint8Array(nt); for(let t=0;t<nt;t++) part[t] = cls.get(find(rep[idx ? idx[t*3] : t*3]));
+  return partsFromTris(geo, part, n);
+}
+// Ruce z vlastního pohledu (v21): skenované modely paží (předloktí podél +X, zápěstí u počátku), společné pro všechny zbraně.
+// Umístění na zbraň je v <id>_meshy.json pod klíčem fp: { kind, R, L, Lmag }, každé { f:[směr předloktí], roll:°, a:[bod v ruce], at:[bod na zbrani], s }.
+const FP_CACHE = {};
+// v62 (Filip: „tohle vyhladit“ – hranaté žíly na hřbetu ruky): sken má žíly a klouby z velkých plošek, normálová mapa je jen zakrývala.
+// Tvar se vyhladí (Taubin λ/μ – nesmršťuje, prsty zůstávají na místě), normály se zprůměrují i přes švy UV a mapa se zeslabí.
+function smoothArm(geo, it = 15){
+  const p = geo.attributes.position, key = i=>p.getX(i).toFixed(5) + ',' + p.getY(i).toFixed(5) + ',' + p.getZ(i).toFixed(5);
+  const id = new Map(), w = new Int32Array(p.count), pos = [];
+  for(let i=0;i<p.count;i++){ const kk = key(i); if(!id.has(kk)){ id.set(kk, pos.length/3); pos.push(p.getX(i), p.getY(i), p.getZ(i)); } w[i] = id.get(kk); }
+  const n = pos.length/3, nb = Array.from({ length:n }, ()=>new Set()), ix = geo.index ? geo.index.array : [...Array(p.count).keys()];
+  for(let t=0;t<ix.length;t+=3){ const a = w[ix[t]], b = w[ix[t+1]], c = w[ix[t+2]]; nb[a].add(b).add(c); nb[b].add(a).add(c); nb[c].add(a).add(b); }
+  const NB = nb.map(s=>[...s]); let P0 = Float32Array.from(pos);
+  const step = f=>{ const P1 = P0.slice(); for(let v=0;v<n;v++){ const L = NB[v]; if(!L.length) continue; let sx = 0, sy = 0, sz = 0; for(const u of L){ sx += P0[u*3]; sy += P0[u*3+1]; sz += P0[u*3+2]; } const k = L.length;
+    P1[v*3] += f*(sx/k - P0[v*3]); P1[v*3+1] += f*(sy/k - P0[v*3+1]); P1[v*3+2] += f*(sz/k - P0[v*3+2]); } P0 = P1; };
+  for(let i=0;i<it;i++){ step(0.5); step(-0.53); }
+  for(let i=0;i<p.count;i++) p.setXYZ(i, P0[w[i]*3], P0[w[i]*3+1], P0[w[i]*3+2]);
+  p.needsUpdate = true; geo.computeVertexNormals();
+  const nr = geo.attributes.normal, acc = new Float32Array(n*3);
+  for(let i=0;i<p.count;i++){ acc[w[i]*3] += nr.getX(i); acc[w[i]*3+1] += nr.getY(i); acc[w[i]*3+2] += nr.getZ(i); }
+  for(let i=0;i<p.count;i++){ const j = w[i]*3, l = Math.hypot(acc[j], acc[j+1], acc[j+2]) || 1; nr.setXYZ(i, acc[j]/l, acc[j+1]/l, acc[j+2]/l); }
+  nr.needsUpdate = true; geo.computeBoundingSphere(); geo.computeBoundingBox();
+}
+/* v65 (Filip: levá ruka u pistole má vypadat kůží jako pravá): žíly a stíny hřbetu ruky jsou zapečené v textuře i v normálové mapě – kontrast kůže se zploští (FP_FLAT), mapa zeslabí (FP_NRM) a kůže dostane slabý dosvit (FP_FILL). Zkouška z adresy test-fp.html: &flat=&nrm=&fill= */
+const FP_Q = new URLSearchParams(globalThis.location?.search || ''), FP_FLAT = +(FP_Q.get('flat') ?? 0.55), FP_NRM = +(FP_Q.get('nrm') ?? 0.12), FP_FILL = +(FP_Q.get('fill') ?? 0.10);
+/* v65 (Filip: „je tam takový patvar"): sken předloktí má u zápěstí boule (napnuté svaly při úchopu) – z vlastního pohledu u pistole vypadaly jako hrby.
+   Poloměr předloktí se po délce vyhladí: řezy po 5 mm, 24 směrů kolem osy, klouzavý průměr ±win; ruka (x > −3 cm) se nemění. Zkouška: test-fp.html?…&lump=0..1&lwin=počet řezů */
+const FP_LUMP = +(FP_Q.get('lump') ?? 0.85), FP_LWIN = +(FP_Q.get('lwin') ?? 10), FP_LANG = +(FP_Q.get('lang') ?? 3);
+function deLump(geo, k){
+  const p = geo.attributes.position, BX = 0.005, NA = 24; let mn = Infinity; for(let i=0;i<p.count;i++) mn = Math.min(mn, p.getX(i));
+  const nb = Math.ceil(-mn / BX) + 1, bi = x => Math.min(nb - 1, Math.max(0, (0 - x) / BX)); if(nb < 8) return;
+  const cy = new Float64Array(nb), cz = new Float64Array(nb), cn = new Float64Array(nb);
+  for(let i=0;i<p.count;i++){ const x = p.getX(i); if(x > 0) continue; const b = Math.round(bi(x)); cy[b] += p.getY(i); cz[b] += p.getZ(i); cn[b]++; }
+  for(let b=0;b<nb;b++){ if(cn[b]){ cy[b] /= cn[b]; cz[b] /= cn[b]; } else if(b){ cy[b] = cy[b-1]; cz[b] = cz[b-1]; } }
+  const avg = (a, w) => { const o = new Float64Array(a.length); for(let b=0;b<a.length;b++){ let s = 0, n = 0; for(let j=Math.max(0, b-w); j<=Math.min(a.length-1, b+w); j++){ s += a[j]; n++; } o[b] = s / n; } return o; };
+  const sy = avg(cy, 6), sz = avg(cz, 6);
+  const R = Array.from({ length:NA }, () => new Float64Array(nb)), N = Array.from({ length:NA }, () => new Float64Array(nb));
+  const ang = (i, b) => { const dy = p.getY(i) - sy[b], dz = p.getZ(i) - sz[b]; return [Math.hypot(dy, dz), (Math.atan2(dz, dy) / (2 * Math.PI) + 1) % 1 * NA]; };
+  for(let i=0;i<p.count;i++){ const x = p.getX(i); if(x > 0) continue; const b = Math.round(bi(x)), [r, a] = ang(i, b), ai = Math.floor(a) % NA; R[ai][b] += r; N[ai][b]++; }
+  for(let a=0;a<NA;a++) for(let b=0;b<nb;b++){ if(N[a][b]) R[a][b] /= N[a][b]; }
+  for(let it=0;it<3;it++) for(let a=0;a<NA;a++) for(let b=0;b<nb;b++){ if(!N[a][b]){ const c = [R[(a+1)%NA][b], R[(a+NA-1)%NA][b], b ? R[a][b-1] : 0, b < nb-1 ? R[a][b+1] : 0].filter(v => v > 0); if(c.length){ R[a][b] = c.reduce((s, v) => s + v, 0) / c.length; N[a][b] = 0.5; } } }
+  const S1 = R.map(row => avg(row, FP_LWIN)), AW = FP_LANG;      /* po délce, pak po obvodu (hrana šlachy běží podél paže – samotné vyhlazení po délce ji nechalo) */
+  const Q = R.map((row, a) => row.map((v, b) => { let s = 0, n = 0; for(let j=-AW;j<=AW;j++){ const wj = AW + 1 - Math.abs(j); s += S1[(a + j + NA) % NA][b] * wj; n += wj; } return v > 1e-5 ? (s / n) / v : 1; }));
+  for(let i=0;i<p.count;i++){ const x = p.getX(i); if(x > -0.02) continue; const bf = bi(x), b = Math.round(bf), [r, a] = ang(i, b); if(r < 1e-5) continue;
+    const a0 = Math.floor(a) % NA, a1 = (a0 + 1) % NA, fa = a - Math.floor(a), b0 = Math.floor(bf), b1 = Math.min(nb - 1, b0 + 1), fb = bf - b0;
+    const q = (Q[a0][b0] * (1 - fb) + Q[a0][b1] * fb) * (1 - fa) + (Q[a1][b0] * (1 - fb) + Q[a1][b1] * fb) * fa;
+    const w = k * THREE.MathUtils.smoothstep(-x, 0.02, 0.055) * THREE.MathUtils.smoothstep(x - mn, 0.0, 0.03), s = 1 + w * (THREE.MathUtils.clamp(q, 0.6, 1.5) - 1);
+    p.setY(i, sy[b] + (p.getY(i) - sy[b]) * s); p.setZ(i, sz[b] + (p.getZ(i) - sz[b]) * s); }
+  p.needsUpdate = true;
+}
+function loadFpArm(kind, side){
+  const k = `${kind}_${side}`;
+  return FP_CACHE[k] ||= gltf.loadAsync(`models/fp_${k}.glb`).then(g=>{
+    let mesh = null; g.scene.traverse(o=>{ if(o.isMesh && !mesh) mesh = o; });
+    if(FP_LUMP > 0) deLump(mesh.geometry, FP_LUMP);
+    smoothArm(mesh.geometry);
+    const m = mesh.material; m.metalness = 0; m.metalnessMap = null; m.roughness = 1; if(!globalThis.__fpGloss){ m.roughnessMap = null; }      /* v65: mapa lesku ze skenu dělala jednu paži mastně lesklou a oranžovou, druhou matnou („každá ruka je jiná") */
+    /* v65: sken má na kůži skvrny dvou odstínů (růžová × oranžovohnědá) – podle natočení paže pak byla jedna ruka oranžová a druhá hnědá. Odstín kůže se sjednotí, jas zůstává z textury; rukáv (zelená) se nemění. */
+    if(!globalThis.__fpTone){ m.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nfloat d67sk = smoothstep(1.3, 1.6, diffuseColor.r / max(diffuseColor.g, 0.001));\nfloat d67l = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));\nfloat d67f = mix(d67l, 0.24, ' + FP_FLAT.toFixed(3) + ' * d67sk);\ndiffuseColor.rgb = mix(diffuseColor.rgb, d67f * vec3(1.81, 0.81, 0.53), d67sk * 0.85);\ntotalEmissiveRadiance += diffuseColor.rgb * ' + FP_FILL.toFixed(3) + ' * d67sk;'); }; m.customProgramCacheKey = () => 'd67fptone'; }
+    m.envMapIntensity = 0.3; m.side = THREE.FrontSide; m.color.setRGB(0.9, 0.875, 0.85);
+    if(m.map) m.map.anisotropy = 8; if(m.normalScale) m.normalScale.set(FP_NRM, FP_NRM);
+    mesh.castShadow = false; mesh.receiveShadow = false;
+    // konec rukávu (loket): odtud vede ve hře jednoduchý rukáv k rameni, aby paže nikdy nekončila v obraze
+    const p = mesh.geometry.attributes.position; let mn = Infinity; for(let i=0;i<p.count;i++) mn = Math.min(mn, p.getX(i));
+    let cx = 0, cy = 0, cz = 0, n = 0; for(let i=0;i<p.count;i++) if(p.getX(i) < mn + 0.03){ cx += p.getX(i); cy += p.getY(i); cz += p.getZ(i); n++; }
+    cx /= n; cy /= n; cz /= n; let rr = 0; for(let i=0;i<p.count;i++) if(p.getX(i) < mn + 0.03) rr += Math.hypot(p.getY(i) - cy, p.getZ(i) - cz);
+    mesh.userData.elbow = [mn + 0.035, cy, cz]; mesh.userData.elbowR = rr / n;
+    return mesh;
+  });
+}
+// rozevření prstů levé ruky podle tloušťky předpažbí: prsty se pootočí kolem kloubů u dlaně (plynulý přechod), palec zůstává
+const OPEN_CACHE = new Map();
+function openHand(geo, deg){
+  if(!deg) return geo; const key = geo.uuid + ':' + deg; if(OPEN_CACHE.has(key)) return OPEN_CACHE.get(key);
+  const g = geo.clone(), p = g.attributes.position, nr = g.attributes.normal, th = deg * Math.PI / 180, px = 0.085, py = 0.005;
+  for(let i=0;i<p.count;i++){
+    const x = p.getX(i), y = p.getY(i), w = THREE.MathUtils.smoothstep(x, 0.070, 0.098); if(w <= 0) continue;
+    const a = th * w, c = Math.cos(a), s = Math.sin(a), dx = x - px, dy = y - py;
+    p.setXY(i, px + c*dx + s*dy, py - s*dx + c*dy);
+    if(nr){ const nx = nr.getX(i), ny = nr.getY(i); nr.setXY(i, c*nx + s*ny, -s*nx + c*ny); }
+  }
+  p.needsUpdate = true; g.computeBoundingSphere(); g.computeBoundingBox(); OPEN_CACHE.set(key, g); return g;
+}
+// jen ruka od zápěstí (pro postavy z pohledu třetí osoby): zápěstí = nejužší místo předloktí kousek před konečky prstů
+const HAND_CACHE = new Map();
+function handOnly(geo){
+  if(HAND_CACHE.has(geo.uuid)) return HAND_CACHE.get(geo.uuid);
+  const p = geo.attributes.position; let mx = -Infinity; for(let i=0;i<p.count;i++) mx = Math.max(mx, p.getX(i));
+  // v62: pásy po 2 cm a jen dost hustě obsazené – v 1cm pásech s pár vrcholy vycházela falešně „úzká“ místa a zápěstí se našlo
+  // o 10–15 cm výš na předloktí (postavy pak měly skenovanou paži skoro k lokti i s kusem rukávu a při míření trčela jinam než paže)
+  const bins = {}; for(let i=0;i<p.count;i++){ const x = p.getX(i); if(x < mx - 0.25 || x > mx - 0.07) continue; const k = Math.round(x*50), b = bins[k] || (bins[k] = [9, -9, 9, -9, 0]); b[0] = Math.min(b[0], p.getY(i)); b[1] = Math.max(b[1], p.getY(i)); b[2] = Math.min(b[2], p.getZ(i)); b[3] = Math.max(b[3], p.getZ(i)); b[4]++; }
+  let wk = null, best = Infinity; for(const [k, b] of Object.entries(bins)){ if(b[4] < 20) continue; const w = (b[1] - b[0]) + (b[3] - b[2]); if(w < best){ best = w; wk = +k * 2; } }
+  const X0 = wk/100 - 0.03; /* v62: 3 cm (dřív 7,5) – skenované předloktí je opálenější než předloktí postav, přechod má být hned u zápěstí */                                   // v62: zůstává 7,5 cm předloktí – postava ho ohne do směru své paže (soldiers.js, ohyb v zápěstí) a překryje jím konec vlastního předloktí; dřív řez 1,2 cm za zápěstím a mezi rukou a paží byla mezera
+  let cy = 0, cz = 0, n = 0; for(let i=0;i<p.count;i++) if(Math.abs(p.getX(i) - wk/100) < 0.006){ cy += p.getY(i); cz += p.getZ(i); n++; }
+  const g = geo.clone(), keep = v=>p.getX(v) > X0;
+  // v62: rovný řez – trojúhelníky přes hranici zůstanou a jejich vrcholy za řezem se posunou do roviny řezu (dřív zubatý okraj u lokte);
+  // posledních 2,5 cm se k ose paže zúží o 12 %, aby konec zapadl do předloktí postavy a nebyl vidět schod
+  if(g.index){ const src = g.index.array, out = [], gp = g.attributes.position, used = new Set();
+    for(let i=0;i<src.length;i+=3) if(keep(src[i]) || keep(src[i+1]) || keep(src[i+2])){ out.push(src[i], src[i+1], src[i+2]); used.add(src[i]).add(src[i+1]).add(src[i+2]); }
+    let ay = 0, az = 0, an = 0; for(const v of used){ if(Math.abs(gp.getX(v) - X0) < 0.01){ ay += gp.getY(v); az += gp.getZ(v); an++; } } if(an){ ay /= an; az /= an; }
+    for(const v of used){ const x = Math.max(X0, gp.getX(v)), t = Math.min(1, (x - X0) / 0.015), s = 0.9 + 0.1 * t;
+      gp.setXYZ(v, x, an ? ay + (gp.getY(v) - ay) * s : gp.getY(v), an ? az + (gp.getZ(v) - az) * s : gp.getZ(v)); }
+    gp.needsUpdate = true; g.setIndex(out); }
+  g.computeBoundingSphere(); g.userData.wrist = [wk/100, n ? cy/n : 0, n ? cz/n : 0];
+  HAND_CACHE.set(geo.uuid, g); return g;
+}
+/** Skenované ruce svírající zbraň pro postavy ostatních hráčů: stejné úchopy jako z vlastního pohledu (info.fp), jen od zápěstí.
+ *  Vrací { meshes:{R,L} v souřadnicích modelu zbraně, hw:{ wristR, armDirR, wristL, armDirL } pro napojení paží postavy }. */
+export function fpHands(info){
+  const fp = info?.fp; if(!fp || !fp.R || !fp.L) return Promise.resolve(null);
+  return Promise.all([loadFpArm(fp.kind, 'R'), loadFpArm(fp.kind, 'L')]).then(([R, L])=>{
+    const out = { meshes:{}, hw:{}, kind:fp.kind };
+    for(const [side, src, sp] of [['R', R, fp.R], ['L', L, fp.L]]){
+      const geo = handOnly(openHand(src.geometry, sp.open || 0)), m = new THREE.Mesh(geo, src.material);
+      fpPlace(m, sp); m.updateMatrix();
+      out.meshes[side] = m;
+      out.hw['wrist' + side] = new THREE.Vector3(...geo.userData.wrist).applyMatrix4(m.matrix).toArray();
+      out.hw['armDir' + side] = new THREE.Vector3(...sp.f).normalize().negate().toArray();      // od zápěstí k lokti
+    }
+    return out;
+  }).catch(()=>null);
+}
+export function fpPlace(obj, sp){
+  const X = new THREE.Vector3(...sp.f).normalize(), up = new THREE.Vector3(0, 1, 0);
+  if(sp.n) up.set(...sp.n);                                    // kam má mířit dlaň (u pravé pěsti hrana s ukazovákem); jinak nahoru
+  const Z0 = up.clone().addScaledVector(X, -up.dot(X)).normalize(), Y0 = new THREE.Vector3().crossVectors(Z0, X), r = (sp.roll || 0) * Math.PI / 180;
+  const Z = Z0.clone().multiplyScalar(Math.cos(r)).addScaledVector(Y0, Math.sin(r)), Y = new THREE.Vector3().crossVectors(Z, X), s = sp.s || 1;
+  // model je v souřadnicích Blenderu (X prsty, Y dlaň/palec, Z nahoru) → glTF (x, z, −y)
+  obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Z, Y.clone().negate())); obj.scale.setScalar(s);
+  const a = sp.a || [0, 0, 0];
+  obj.position.set(...sp.at).sub(new THREE.Vector3(a[0], a[2], -a[1]).multiplyScalar(s).applyQuaternion(obj.quaternion));
+  return obj;
+}
+// schránka na 100 nábojů v plátěném obalu (M60): tělo, víko s chlopní, popruh, závěs na zbraň; volitelně pás nábojů do podavače
+function ammoBoxMesh(ab, cv, brass){
+  const [cx, cy, cz] = ab.c, [w, h, l] = ab.s, box = new THREE.Group(), belt = new THREE.Group();
+  const tx = (f, rep)=>{ const t = loader.load('tex/' + f); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep, rep); t.anisotropy = 8; return t; };
+  const cmap = tx('canvas_c.jpg', 0.5), nmap = tx('canvas_n.jpg', 0.5); cmap.colorSpace = THREE.SRGBColorSpace;
+  const cloth = new THREE.MeshStandardMaterial({ map:cmap, normalMap:nmap, color:'#c4c6c8', roughness:0.95, metalness:0, envMapIntensity:0.25 }), cloth2 = new THREE.MeshStandardMaterial({ map:cmap, normalMap:nmap, color:'#95979a', roughness:0.95, metalness:0, envMapIntensity:0.2 });
+  const web = new THREE.MeshStandardMaterial({ map:cmap, color:'#d9d2b8', roughness:0.9, envMapIntensity:0.2 }), steel = new THREE.MeshStandardMaterial({ color:'#3a3b3a', metalness:0.75, roughness:0.5, envMapIntensity:0.8 });
+  // zaoblený kvádr: vrcholy se stáhnou k vnitřnímu kvádru a vysunou o poloměr hrany
+  const rbox = (sx, sy, sz, r)=>{ const g = new THREE.BoxGeometry(sx, sy, sz, 6, 8, 8), p = g.attributes.position, v = new THREE.Vector3(), q = new THREE.Vector3();
+    for(let i=0;i<p.count;i++){ v.fromBufferAttribute(p, i); q.set(THREE.MathUtils.clamp(v.x, -sx/2 + r, sx/2 - r), THREE.MathUtils.clamp(v.y, -sy/2 + r, sy/2 - r), THREE.MathUtils.clamp(v.z, -sz/2 + r, sz/2 - r)); v.sub(q); if(v.lengthSq() > 1e-12) v.setLength(r); v.add(q); p.setXYZ(i, v.x, v.y, v.z); }
+    g.computeVertexNormals(); return g; };
+  const add = (g, m, x, y, z)=>{ const o = new THREE.Mesh(g, m); o.position.set(x, y, z); box.add(o); return o; };
+  add(rbox(w, h, l, 0.011), cloth, cx, cy, cz);                                                            // tělo v plátěném obalu
+  add(rbox(w*1.03, 0.02, l*1.03, 0.008), cloth2, cx, cy + h/2 - 0.012, cz);                                // lem víka
+  add(rbox(0.006, h*0.46, l*0.58, 0.0028), cloth2, cx - w/2 - 0.0015, cy + h*0.2, cz);                     // chlopeň na vnější straně
+  add(new THREE.BoxGeometry(0.006, 0.014, 0.02), steel, cx - w/2 - 0.005, cy + h*0.0, cz);                 // přezka chlopně
+  add(new THREE.BoxGeometry(w*1.05, 0.003, 0.026), web, cx, cy + h/2 + 0.0005, cz + l*0.3);                // popruh přes víko a boky
+  add(new THREE.BoxGeometry(0.003, h*0.96, 0.026), web, cx - w/2 - 0.0008, cy, cz + l*0.3);
+  add(new THREE.BoxGeometry(0.003, h*0.96, 0.026), web, cx + w/2 + 0.0008, cy, cz + l*0.3);
+  // závěs: plech od schránky k pouzdru závěru
+  const hx = -cv.hw - 0.001, top = cy + h/2;
+  add(new THREE.BoxGeometry(Math.abs(cx + w/2 - hx) + 0.012, 0.004, l*0.5), steel, (cx + w/2 + hx)/2, top - 0.012, cz);
+  add(new THREE.BoxGeometry(0.004, 0.03, l*0.5), steel, hx - 0.002, top + 0.002, cz);
+  if(brass){
+    const link = new THREE.MeshStandardMaterial({ color:'#2c2c2a', metalness:0.7, roughness:0.5 }), tip = new THREE.MeshStandardMaterial({ color:'#a5673a', metalness:0.8, roughness:0.4 });
+    /* v62 (hlášení): náboj 7,62×51 – nábojnice s okrajem, drážkou a zúžením do krčku, střela s ogiválou, zápalka na dně (dřív válec a kužel) */
+    const lathe = pts=>new THREE.LatheGeometry(pts.map(p=>new THREE.Vector2(p[0], p[1])), 12).rotateX(-Math.PI/2).translate(0, 0, 0.024);
+    const cg = lathe([[0, 0], [0.0056, 0], [0.0056, 0.0014], [0.0046, 0.0019], [0.0046, 0.003], [0.0055, 0.0036], [0.0052, 0.031], [0.0041, 0.035], [0.0041, 0.04]]);
+    const tg = lathe([[0.0039, 0.04], [0.0039, 0.046], [0.0034, 0.052], [0.0022, 0.057], [0.0007, 0.0605], [0, 0.061]]), lg = new THREE.BoxGeometry(0.0125, 0.004, 0.016);
+    const pg = new THREE.CircleGeometry(0.0024, 10).translate(0, 0, 0.02415), primer = new THREE.MeshStandardMaterial({ color:'#8f8a7c', metalness:0.9, roughness:0.35 });
+    // pás: z otvoru ve víku schránky obloukem nahoru k levé hraně podavače
+    const P0 = new THREE.Vector3(cx + w*0.12, top - 0.004, cz), P1 = new THREE.Vector3(cx + w*0.2, cv.y + 0.03, cz), P2 = new THREE.Vector3(-cv.hw + 0.004, cv.y + 0.008, cz), n = 8;
+    /* v63: oblouk pásu jako čísla v userData – funkce by se při clone() viewmodelu ztratila (pás se proto nehýbal) */
+    belt.name = 'beltArc'; belt.userData.arc = { p:[...P0.toArray(), ...P1.toArray(), ...P2.toArray()], n };
+    for(let i=0;i<n;i++){ const r = new THREE.Group();
+      const c = new THREE.Mesh(cg, brass), b = new THREE.Mesh(tg, tip), k = new THREE.Mesh(lg, link), pr = new THREE.Mesh(pg, primer); k.position.set(0.004, 0, 0.006); r.add(c, b, k, pr); belt.add(r); }
+    beltFeed(belt, 0);
+  }
+  return { box, belt };
+}
+/* posun pásu M60: f 0→1 = o jeden náboj dál do podavače (při f = 1 vypadá stejně jako při 0); poslední náboj mizí v podavači */
+export function beltFeed(belt, f){
+  const a = belt && belt.userData.arc; if(!a) return; const p = a.p, n = a.n;
+  for(let i=0;i<n && i<belt.children.length;i++){
+    const r = belt.children[i], t = (i + f)/(n-1), u = 1 - t;
+    r.position.set(u*u*p[0] + 2*u*t*p[3] + t*t*p[6], u*u*p[1] + 2*u*t*p[4] + t*t*p[7], u*u*p[2] + 2*u*t*p[5] + t*t*p[8]);
+    r.rotation.z = Math.atan2(-2*u*p[1] + (2*u - 2*t)*p[4] + 2*t*p[7], -2*u*p[0] + (2*u - 2*t)*p[3] + 2*t*p[6]);
+    r.visible = t <= 1.001;
+  }
+}
+// lehká úprava původního modelu: vnitřní stěny zářezu hledí srovnané do rovné svislé stěny (model z Meshy je má zubaté)
+//   nf = { z:[od, do], y:[od, do], x:hranice, wall:poloha stěny } v souřadnicích zbraně; posunou se jen vrcholy u zářezu
+function notchFix(m, nf){
+  const geo = m.geometry; if(geo.userData.notchFixed) return; geo.userData.notchFixed = true;
+  const P = geo.attributes.position, inv = m.matrix.clone().invert(), v = new THREE.Vector3();
+  for(let i=0;i<P.count;i++){
+    v.fromBufferAttribute(P, i).applyMatrix4(m.matrix);
+    if(v.z < nf.z[0] || v.z > nf.z[1] || v.y < nf.y[0] || v.y > nf.y[1] || Math.abs(v.x) >= nf.x || Math.abs(v.x) < 1e-6) continue;
+    v.x = Math.sign(v.x) * nf.wall; v.applyMatrix4(inv); P.setXYZ(i, v.x, v.y, v.z);
+  }
+  P.needsUpdate = true;
+}
+function loadMeshy(id, kind){
+  const infoP = fetch(`models/${id}_meshy.json`).then(r=>r.json()).then(i=>{ const o = globalThis.__fp?.[id]; if(o) i.fp = o; if(kind && i.fp) i.fp = { ...i.fp, kind }; return i; });
+  return Promise.all([
+    gltf.loadAsync(`models/${id}_meshy.glb`), infoP.then(i=>i.fp ? Promise.all([loadFpArm(i.fp.kind, 'R'), loadFpArm(i.fp.kind, 'L')]) : gltf.loadAsync(`models/${id}_arms.glb`)), infoP,
+    infoP.then(i=>i.magHand && !i.fp ? gltf.loadAsync(`models/${id}_armsmag.glb`).catch(()=>null) : null),          // levá ruka svírající zásobník (jen pušky)
+  ]).then(([g, a, info, am])=>{
+    const inner = new THREE.Group(), gunOnly = new THREE.Group();
+    const fp = info.fp, mArms = fp ? null : pbr(`${id}_arms2`, 0.35); let mi = 0;
+    for(const m of flat(g.scene, m=>{ m.material = m.material.clone(); m.material.envMapIntensity = info.env ?? 0.8;      /* info.env: slabší odlesk okolí pro lesklé koupené modely */ if(m.material.map) m.material.map.anisotropy = 8; if(info.notchFix) notchFix(m, info.notchFix); })){
+      // část modelu nahrazená vlastním dílem (buben RPD, který AI otočila špatně)
+      const dc = info.drum?.cut, inCut = dc ? (x,y,z)=>y < dc.y && z > dc.z0 && z < dc.z1 : null;
+      // sklopná část (nosné držadlo M60): při střelbě je sklopené na bok, jinak by zakrývalo mířidla
+      const fd = info.fold, inFold = fd ? (x,y,z)=>y > fd.y && z > fd.z0 && z < fd.z1 && (!fd.x || (x > fd.x[0] && x < fd.x[1])) : null;
+      const folded = geo=>{ const f = m.clone(); f.geometry = geo; f.position.y -= fd.py; const pv = new THREE.Group(); pv.name = 'fold'; pv.position.y = fd.py; pv.rotation.z = fd.rot; pv.add(f); return pv; };
+      const c = m.clone(); c.castShadow = true; mi++;
+      if(inCut || inFold){ const kp = splitTris(m.geometry, (x,y,z)=>inCut && inCut(x,y,z) ? 1 : inFold && inFold(x,y,z) ? 2 : 0, 3); if(kp[0]) c.geometry = kp[0];
+        if(kp[2]){ const f2 = folded(kp[2]); f2.traverse(o=>{ o.castShadow = true; }); gunOnly.add(f2); } }
+      gunOnly.add(c);
+      if(info.break){      // zlamovací granátomet (M79): hlaveň jako samostatný díl otočný kolem čepu pod komorou
+        const bk = info.break, kp = splitTris(m.geometry, (x,y,z)=>z < bk.z ? 1 : 0, 2);
+        if(kp[0]){ const body = m.clone(); body.geometry = kp[0]; inner.add(body); }
+        if(kp[1]){ const br = m.clone(); br.geometry = kp[1]; br.position.y -= bk.py; br.position.z -= bk.z;
+          const pv = new THREE.Group(); pv.name = 'barrel'; pv.position.set(0, bk.py, bk.z); pv.add(br);
+          const steel = new THREE.MeshStandardMaterial({ color:'#2b2c2d', metalness:0.8, roughness:0.5 }), black = new THREE.MeshStandardMaterial({ color:'#050505', metalness:0, roughness:1 });
+          const by = bk.bore - bk.py, cyl = (mat, r, l, z)=>{ const c = new THREE.Mesh(new THREE.CylinderGeometry(r, r, l, 20).rotateX(Math.PI/2), mat); c.position.set(0, by, z); return c; };
+          pv.add(cyl(steel, 0.027, 0.004, -0.001), cyl(black, 0.0205, 0.0044, -0.0008));      // čelo hlavně s komorou
+          inner.add(pv);
+          const face = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.07, 0.004), steel); face.position.set(0, bk.bore - 0.012, bk.z + 0.004); inner.add(face); }      // čelo závěru
+        continue;
+      }
+      if(info.rocket){      // nasazená raketa (B-40) jako samostatný díl: po výstřelu zmizí, při nabíjení se vrátí
+        const kp = splitTris(m.geometry, (x,y,z)=>z < info.rocket.z ? 1 : 0, 2);
+        if(kp[0]){ const body = m.clone(); body.geometry = kp[0]; inner.add(body); }
+        if(kp[1]){ const rk = m.clone(); rk.geometry = kp[1]; const pv = new THREE.Group(); pv.name = 'rocket'; pv.add(rk); inner.add(pv); }
+        continue;
+      }
+      // zásobník nebo víko podavače jako samostatný díl (pro animaci přebíjení z vlastního pohledu)
+      const mb = info.magBox && (info.magMesh == null || info.magMesh === mi - 1) ? info.magBox : null, cv = info.cover;      // magMesh: zásobník je jen v téhle síti (koupený model z více sítí)
+      const cls = (x,y,z)=>inCut && inCut(x,y,z) ? 2 : inFold && inFold(x,y,z) ? 3 : mb ? (y < mb.y && z > mb.z0 && z < mb.z1 ? 1 : 0) : cv ? (y > cv.y && z > cv.z0 && z < cv.z1 ? 1 : 0) : 0;
+      const parts = mb || cv || inCut || inFold ? splitTris(m.geometry, cls, 4) : null;
+      if(parts && parts[3]) inner.add(folded(parts[3]));
+      if(parts && parts[1] && mb){
+        // rovný řez + víčka (dřív zůstaly zuby trojúhelníků a díra ve zbrani)
+        const cm = clipMag(m.geometry, mb), dark = new THREE.MeshStandardMaterial({ color:'#1d1e1f', metalness:0.6, roughness:0.6, envMapIntensity:0.5, side:THREE.DoubleSide });
+        const body = m.clone(); body.geometry = cm.body; inner.add(body);
+        if(cm.capBody){ const cb = new THREE.Mesh(cm.capBody, dark); cb.name = 'magwell'; inner.add(cb); }
+        const mag = m.clone(); mag.geometry = cm.mag; const pv = new THREE.Group(); pv.name = 'mag'; pv.add(mag); inner.add(pv);
+        if(cm.capMag){ const ct = new THREE.Mesh(cm.capMag, new THREE.MeshStandardMaterial({ color:'#3a3428', metalness:0.7, roughness:0.45, envMapIntensity:0.6, side:THREE.DoubleSide })); pv.add(ct); }
+      } else if(parts && parts[1] && cv){
+        // víko podavače kulometu: otočné kolem předního čepu; pod ním podávací stůl, aby nebylo vidět dovnitř
+        const body = m.clone(); body.geometry = parts[0]; inner.add(body);
+        const piv = new THREE.Vector3(0, cv.y + 0.004, cv.z0), lid = m.clone(); lid.geometry = parts[1]; lid.position.sub(piv);
+        /* v63: model z více sítí (M60) – víko z dalších sítí do jednoho dílu; podavač, pás a schránka jen jednou (dřív 2×, druhá sada se při přebíjení nehýbala) */
+        const pv0 = inner.getObjectByName('cover'); if(pv0){ pv0.add(lid); continue; }
+        const pv = new THREE.Group(); pv.name = 'cover'; pv.position.copy(piv); pv.add(lid); inner.add(pv);
+        const L = cv.z1 - cv.z0, dark = new THREE.MeshStandardMaterial({ color:'#3a3b3a', metalness:0.75, roughness:0.5, envMapIntensity:0.8 });
+        const under = new THREE.Mesh(new THREE.BoxGeometry(cv.hw*2 - 0.004, 0.004, L - 0.006), dark); under.position.set(0, 0.001, L/2); pv.add(under);
+        for(const [w, h, d, z] of [[cv.hw*1.1, 0.008, L*0.22, L*0.3], [cv.hw*0.5, 0.012, L*0.3, L*0.66]]){ const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), dark); b.position.set(0, -h/2, z); pv.add(b); }   // podávací mechanismus na spodku víka
+        const tray = new THREE.Group(); tray.name = 'tray';
+        const bed = new THREE.Mesh(new THREE.BoxGeometry(cv.hw*2 - 0.003, 0.02, L - 0.004), dark); bed.position.set(0, cv.y - 0.008, cv.z0 + L/2); tray.add(bed);
+        const brass = new THREE.MeshStandardMaterial({ color:'#b08a3c', metalness:0.85, roughness:0.4 }), rounds = new THREE.Group(); rounds.name = 'trayBelt';
+        for(let i=0;i<5;i++){ const c = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0052, 0.05, 7).rotateZ(Math.PI/2), brass); c.position.set(-0.004, cv.y + 0.0065, cv.z0 + L*0.5 + (i-2)*0.0125); rounds.add(c); }
+        tray.add(rounds); inner.add(tray);
+        if(info.ammoBox){        // schránka s pásem zavěšená vlevo pod podavačem (M60) + pás vedoucí ze schránky do podavače
+          const ab = info.ammoBox, mk = (withBelt)=>{ const bx = ammoBoxMesh(ab, cv, withBelt ? brass : null); return bx; };
+          const b1 = mk(true); b1.box.name = 'ammoBox'; inner.add(b1.box); rounds.add(b1.belt);
+          const b2 = mk(false); b2.box.traverse(o=>{ o.castShadow = true; }); gunOnly.add(b2.box);
+        }
+      } else if(parts && parts[0]){ const body = m.clone(); body.geometry = parts[0]; inner.add(body); }
+      else inner.add(m);
+    }
+    { const mags = inner.children.filter(o=>o.name === 'mag'); for(const g of mags.slice(1)){ for(const ch of [...g.children]) mags[0].add(ch); inner.remove(g); } }      // model z více sítí: kusy zásobníku do jednoho dílu (hra hýbe jedním)
+    if(info.magProc){      // zásobník pistole jako samostatný díl (při přebíjení vyjede z pažbičky s levou rukou)
+      const mp = info.magProc, box = new THREE.Mesh(new THREE.BoxGeometry(...mp.s), new THREE.MeshStandardMaterial({ color:'#2f3032', metalness:0.8, roughness:0.45, envMapIntensity:0.8 }));
+      box.position.set(...mp.c); box.rotation.x = mp.tilt || 0; const pv = new THREE.Group(); pv.name = 'mag'; pv.add(box); inner.add(pv);
+    }
+    if(info.drum){ inner.add(drumMesh(info.drum)); const d2 = drumMesh(info.drum); d2.traverse(o=>{ o.castShadow = true; }); gunOnly.add(d2); }
+    if(fp){
+      const mk = (mesh, sp, name)=>{ const h = fpPlace(new THREE.Group(), sp); h.name = name; h.add(mesh.clone()); return h; };
+      inner.add(mk(a[0], fp.R, 'fpR'));
+      const pv = new THREE.Group(); pv.name = 'armL'; const hl = mk(a[1], fp.L, 'fpL'); hl.children[0].geometry = openHand(a[1].geometry, fp.L.open || 0); pv.add(hl); inner.add(pv);
+      // úchop zásobníku: stejná ruka, jen jinak natočená – při přebíjení se mezi oběma polohami plynule přechází
+      hl.userData.p0 = hl.position.toArray(); hl.userData.q0 = hl.quaternion.toArray(); hl.userData.a = fp.L.a; hl.userData.sp0 = fp.L; if(fp.Lmag) hl.userData.sp1 = fp.Lmag;
+      if(fp.Lmag){ const t = fpPlace(new THREE.Group(), fp.Lmag); hl.userData.p1 = t.position.toArray(); hl.userData.q1 = t.quaternion.toArray(); }
+    } else for(const m of flat(a.scene, m=>{ m.material = mArms; })){
+      // levá a pravá ruka zvlášť, aby levá mohla při přebíjení pustit předpažbí
+      const wl = new THREE.Vector3(...info.wristL), dl = new THREE.Vector3(...info.armDirL).normalize(), wr = new THREE.Vector3(...info.wristR), dr = new THREE.Vector3(...info.armDirR).normalize();
+      const dist = (p, w, d)=>{ const t = THREE.MathUtils.clamp(p.clone().sub(w).dot(d), -0.14, 0.7); return p.distanceTo(w.clone().addScaledVector(d, t)); };
+      const parts = splitIslands(m.geometry, c=>dist(c, wl, dl) < dist(c, wr, dr) ? 1 : 0, 2);
+      if(parts && parts[0] && parts[1]){
+        const R = m.clone(); R.geometry = parts[0]; inner.add(R);
+        const L = m.clone(); L.geometry = parts[1]; const pv = new THREE.Group(); pv.name = 'armL'; pv.add(L); inner.add(pv);
+      } else inner.add(m);
+    }
+    if(am){
+      const mat = pbr(`${id}_armsmag`, 0.35), w0 = new THREE.Vector3(...info.wristL), d0 = new THREE.Vector3(...info.armDirL).normalize();
+      const mh = info.magHand || { dy:0, dz:0 }, wl = w0.clone().add(new THREE.Vector3(0, mh.dy, mh.dz)), wr = new THREE.Vector3(...info.wristR), dr = new THREE.Vector3(...info.armDirR).normalize();
+      const dist = (p, w, d)=>{ const t = THREE.MathUtils.clamp(p.clone().sub(w).dot(d), -0.14, 0.7); return p.distanceTo(w.clone().addScaledVector(d, t)); };
+      for(const m of flat(am.scene, m=>{ m.material = mat; })){
+        const parts = splitIslands(m.geometry, c=>dist(c, wl, d0) < dist(c, wr, dr) ? 1 : 0, 2);
+        if(parts && parts[1]){ const L = m.clone(); L.geometry = parts[1]; const pv = new THREE.Group(); pv.name = 'armLmag'; pv.visible = false; pv.add(L); inner.add(pv); }
+      }
+    }
+    if(info.boltHandle){        // napínací páka závěru (vpravo) – AI model ji nevytvořil
+      const b = info.boltHandle, L = b.x1 - b.x0;
+      const mat = new THREE.MeshStandardMaterial({ color:'#4a4a47', metalness:0.85, roughness:0.42, envMapIntensity:0.8 });
+      const mk = ()=>{ const g = new THREE.Group();
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(b.r*0.8, b.r, L, 14).rotateZ(-Math.PI/2), mat); stem.position.set(b.x0 + L/2, b.y, b.z);
+        const knob = new THREE.Mesh(new THREE.SphereGeometry(b.r*1.05, 14, 10).scale(1.5, 1, 1.15), mat); knob.position.set(b.x1, b.y, b.z);
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.006, b.r*2.2, 0.022), mat); base.position.set(b.x0 + 0.003, b.y, b.z + 0.006);
+        g.add(stem, knob, base); return g; };
+      inner.add(mk()); const h2 = mk(); h2.traverse(o=>{ o.castShadow = true; }); gunOnly.add(h2);
+    }
+    inner.scale.setScalar(K); gunOnly.scale.setScalar(K);
+    if(info.irons) addIrons(inner, info);
+    if(info.frontPost){      // muška mezi křidélky původního modelu (původní mířidla z Meshy, jen doplněná čárka uprostřed)
+      const F = info.frontPost, m = new THREE.Mesh(new THREE.BoxGeometry(F.w, F.h, F.d), new THREE.MeshStandardMaterial({ color:F.color || '#1d1e1f', metalness:0.6, roughness:0.55, envMapIntensity:0.6 }));
+      m.position.set(0, F.top - F.h/2, F.z); m.name = 'frontPost'; inner.add(m);
+      const m2 = m.clone(); m2.castShadow = true; gunOnly.add(m2); }
+    return { inner, gunOnly, info, muzzle: new THREE.Vector3(...info.muzzle).multiplyScalar(K), sightY: info.sightY * K };
+  });
+}
+// ruce z vlastního pohledu podle strany hráče, ne podle zbraně (Američan s ukořistěnou AK má svoje rukávy a pleť); modely paží mají obě strany stejný tvar, liší se jen texturou
+const DEF_KIND = { m16:'us', m60:'us', m40:'us', m14:'us', m3a1:'us', m1911:'us', ak47:'vc', rpd:'vc', mosin:'vc', sks:'vc', k50m:'vc', tt33:'vc', m79:'us', b40:'vc' };
+export function loadViewmodel(id, kind){
+  const kk = kind === 'us' || kind === 'vc' ? kind : DEF_KIND[id];
+  if(MESHY[id] && kk && kk !== DEF_KIND[id]){
+    const key = id + '|' + kk;
+    return VM_CACHE[key] ||= loadMeshy(id, kk).catch(e=>{ console.warn('Meshy model se nenačetl', e); delete VM_CACHE[key]; return loadViewmodel(id); });
+  }
+  if(MESHY[id] && !VM_CACHE[id]) VM_CACHE[id] = loadMeshy(id).catch(e=>{ console.warn('Meshy model se nenačetl, použiji záložní', e); delete MESHY[id]; delete VM_CACHE[id]; return loadViewmodel(id); });
+
+  if(VM_CACHE[id]) return VM_CACHE[id];
+  VM_CACHE[id] = Promise.all([
+    gltf.loadAsync(`models/${id}.glb`),
+    fetch(`models/${id}.json`).then(r=>r.json()),
+  ]).then(([g, info])=>{
+    const inner = new THREE.Group(), gunOnly = new THREE.Group();
+    const mGun = pbr(`${id}_gun`, 0.7), mArms = pbr(`${id}_arms`, 0.35);
+    g.scene.traverse(o=>{
+      if(!o.isMesh) return;
+      const isArm = o.name.startsWith('arms') || o.parent?.name?.startsWith('arms');
+      const m = o.clone(); m.material = isArm ? mArms : mGun;
+      m.castShadow = false; m.receiveShadow = false;
+      o.updateWorldMatrix(true, false); m.matrix.copy(o.matrixWorld); m.matrix.decompose(m.position, m.quaternion, m.scale);
+      inner.add(m);
+      if(!isArm){ const g2 = m.clone(); g2.castShadow = true; gunOnly.add(g2); }
+    });
+    inner.scale.setScalar(K); gunOnly.scale.setScalar(K);
+    return { inner, gunOnly, muzzle: new THREE.Vector3(...info.muzzle).multiplyScalar(K), sightY: info.sightY * K };
+  }).catch(e=>{ console.warn('GLB zbraň se nenačetla', e); return null; });
+  return VM_CACHE[id];
+}

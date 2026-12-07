@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Delta 67 – náhled pohybu</title><style>body{margin:0;background:#888;overflow:hidden}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script></head><body>
+<script type="module">
+// Náhled jednoho pohybu (klipu) na modelu vojáka i s pohybem boků – na prohlížení nasnímaných pohybů před zapojením do hry.
+//   test-clip.html?m=us_holy1&c=anim_vaultrifle&gear=helma_us,opasek_us&box=0.9,0.5,0.7  (box = výška, z od, z do: překážka pro představu)
+//   &loop=0 (zastavit na konci) · ladění: window.__tc { dur, setT(t), draw(), cam }
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { wearGear } from './gear.js';
+const P = new URLSearchParams(location.search), gl = new GLTFLoader();
+const R = new THREE.WebGLRenderer({ antialias:true, preserveDrawingBuffer:true }); R.setSize(innerWidth, innerHeight); document.body.appendChild(R.domElement);
+R.toneMapping = THREE.ACESFilmicToneMapping; R.shadowMap.enabled = true;
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#8c9296');
+sc.add(new THREE.HemisphereLight('#cfd8dc', '#4a4030', 1.4)); const d = new THREE.DirectionalLight('#ffe2b4', 3); d.position.set(3, 5, 4); d.castShadow = true; Object.assign(d.shadow.camera, { left:-5, right:5, top:5, bottom:-5 }); d.shadow.mapSize.set(2048, 2048); sc.add(d);
+const gr = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI/2), new THREE.MeshLambertMaterial({ color:'#6a6048' })); gr.receiveShadow = true; sc.add(gr);
+const grid = new THREE.GridHelper(10, 20, '#3a3424', '#5a5038'); grid.position.y = 0.002; sc.add(grid);
+if(P.get('box')){ const [h, z0, z1, w = 1.6] = P.get('box').split(',').map(Number); const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, z1 - z0), new THREE.MeshLambertMaterial({ color:'#7a6a4a', transparent:true, opacity:0.75 })); b.position.set(0, h/2, (z0 + z1)/2); b.castShadow = true; sc.add(b); }
+const cam = new THREE.PerspectiveCamera(32, innerWidth/innerHeight, 0.1, 100); const C = (P.get('cam') || '6,1.3,0.6,0,1.0,0.6').split(',').map(Number); cam.position.set(C[0], C[1], C[2]); cam.lookAt(C[3], C[4], C[5]);
+const model = await gl.loadAsync('models/' + (P.get('m') || 'us_holy1') + '.glb'), ch = model.scene; sc.add(ch);
+ch.traverse(o=>{ if(o.isMesh){ o.castShadow = true; o.frustumCulled = false; o.material.metalness = 0; o.material.roughness = 1; o.material.color.setScalar(1.45); } });
+for(const id of (P.get('gear') || '').split(',').filter(Boolean)) await wearGear(ch, id, P.get('m') || 'us_holy1', m=>m.color.setScalar(1.45));
+const mixer = new THREE.AnimationMixer(ch), files = (P.get('c') || 'anim_idle').split(','), acts = [];
+for(const f of files){ const g = await gl.loadAsync('models/' + f + '.glb'), c = g.animations[0]; c.tracks = c.tracks.filter(t=>/\.quaternion$/.test(t.name) || /^Hips\.position$/.test(t.name)); const a = mixer.clipAction(c); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; acts.push(a); }
+const dur = acts.reduce((s, a)=>s + a.getClip().duration, 0);
+function setT(t){ let u = Math.max(0, Math.min(dur - 1e-4, t)); for(const a of acts){ const L = a.getClip().duration; if(u < L || a === acts[acts.length - 1]){ for(const b of acts){ b.stop(); } a.play(); a.paused = true; a.time = Math.min(u, L); mixer.update(0); return; } u -= L; } }
+function draw(){ R.render(sc, cam); }
+let t = 0, last = performance.now(), auto = P.get('auto') !== '0';
+function loop(now){ const dt = Math.min(0.05, (now - last)/1000); last = now; if(auto){ t += dt * Number(P.get('speed') || 1); if(t > dur + 0.5) t = P.get('loop') === '0' ? dur : 0; setT(t); draw(); } requestAnimationFrame(loop); }
+setT(0); draw(); requestAnimationFrame(loop);
+window.__tc = { dur, setT, draw, cam, R, sc, ch, stop(){ auto = false; }, names:files };
+</script></body></html>

@@ -1,0 +1,108 @@
+// ===================================================================
+//  DELTA 67 — ošetřování z vlastního pohledu (obvaz, lékárnička)
+//  Zbraň sjede dolů, do obrazu se zvedne levé předloktí a pravá ruka kolem něj motá obvaz; bílý pruh na předloktí přibývá.
+//  Používá skenované paže hráče (stejné jako na zbrani), souřadnice kamery: x vpravo, y nahoru, −z dopředu.
+// ===================================================================
+import * as THREE from 'three';
+import { fpPlace } from './weapons.js';
+
+const sm01 = (a, b, x)=>{ const t = Math.min(1, Math.max(0, (x - a)/(b - a))); return t*t*(3 - 2*t); };
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _y = new THREE.Vector3(0, 1, 0), _q = new THREE.Quaternion();
+
+// střed průřezu paže v daném místě (souřadnice sítě: x = od lokte k prstům)
+function sliceCenter(geo, x, w = 0.012){
+  const p = geo.attributes.position; let cy = 0, cz = 0, n = 0;
+  for(let i = 0; i < p.count; i++) if(Math.abs(p.getX(i) - x) < w){ cy += p.getY(i); cz += p.getZ(i); n++; }
+  if(!n) return null; cy /= n; cz /= n; let r = 0;
+  for(let i = 0; i < p.count; i++) if(Math.abs(p.getX(i) - x) < w) r += Math.hypot(p.getY(i) - cy, p.getZ(i) - cz);
+  return { c:new THREE.Vector3(x, cy, cz), r:r/n };
+}
+
+/** meshL / meshR = skenované paže (z modelu zbraně), k0 = měřítko modelu zbraně v obraze. Vrací { group, arms, update(k, t, show, long) }. */
+export function createHealRig(meshL, meshR, k0, P = {}){
+  const group = new THREE.Group(); group.visible = false;
+  const S = new THREE.Group(); S.scale.setScalar(k0); group.add(S);               // uvnitř S jsou jednotky modelu (metry / k0)
+  const mL = meshL.clone(), mR = meshR.clone(); mL.visible = mR.visible = true;
+  const hL = new THREE.Group(), hR = new THREE.Group(); hL.add(mL); hR.add(mR); S.add(hL, hR);
+  // geometrie levého předloktí: osa od lokte k zápěstí a tloušťka v místě obvazu
+  const gL = mL.geometry; gL.computeBoundingBox(); const x0 = gL.boundingBox.min.x, x1 = gL.boundingBox.max.x;
+  const el = mL.userData.elbow || [x0 + 0.03, 0, 0];
+  const xw = P.wristX ?? (x1 - 0.185), sW = sliceCenter(gL, xw) || { c:new THREE.Vector3(xw, 0, 0), r:0.03 }, sM = sliceCenter(gL, xw - 0.09) || sW;
+  const white = new THREE.MeshStandardMaterial({ color:'#e9e3d2', roughness:0.95, metalness:0, side:THREE.DoubleSide });
+  // obvaz na předloktí: tři závity, které se postupně objevují (každý o kousek jinak nakloněný, ať to není hladká trubka)
+  const wraps = [];
+  // každý závit kopíruje skutečný průřez předloktí (obrys sítě v tom místě + pár milimetrů), takže obvaz leží NA ruce a nezapouští se do ní;
+  // kreslí se postupně po obvodu (drawRange) – vypadá to jako namotávání
+  const NB = 28, wrapGeo = (xc, wd, lift)=>{
+    const p = gL.attributes.position, c = sliceCenter(gL, xc, wd/2 + 0.008) || sW, rad = new Float32Array(NB).fill(0);
+    for(let i = 0; i < p.count; i++){ if(Math.abs(p.getX(i) - xc) > wd/2 + 0.008) continue; const dy = p.getY(i) - c.c.y, dz = p.getZ(i) - c.c.z, b = ((Math.round(Math.atan2(dz, dy)/(Math.PI*2)*NB) % NB) + NB) % NB; rad[b] = Math.max(rad[b], Math.hypot(dy, dz)); }
+    const mx = Math.max(...rad) || c.r; for(let i = 0; i < NB; i++) if(!rad[i]) rad[i] = Math.max(rad[(i + 1) % NB], rad[(i + NB - 1) % NB]) || mx;
+    const sm = Array.from(rad, (r, i)=>Math.max(r, (rad[(i + 1) % NB] + r + rad[(i + NB - 1) % NB])/3) + lift);      // vyhlazení, nikdy pod obrys
+    const pos = [], idx = [];
+    for(let i = 0; i <= NB; i++){ const a = i/NB*Math.PI*2, r = sm[i % NB], y = c.c.y + Math.cos(a)*r, z = c.c.z + Math.sin(a)*r; pos.push(xc - wd/2, y, z, xc + wd/2, y, z); }
+    for(let i = 0; i < NB; i++){ const k = i*2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); return g;
+  };
+  for(let i = 0; i < 4; i++){ const m = new THREE.Mesh(wrapGeo(xw - 0.016 - i*0.027, 0.034, 0.004 + i*0.0007), white); m.visible = false; m.frustumCulled = false; mL.add(m); wraps.push(m); }
+  const axis = sW.c.clone().sub(sM.c).normalize();                                 // směr k prstům v souřadnicích sítě
+  const wrapAt = i => sW.c.clone().addScaledVector(axis, -(0.014 + i*0.027));      // středy závitů od zápěstí k lokti
+  // role obvazu v pravé ruce a pruh od role k předloktí
+  const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, 0.046, 14), white), strip = new THREE.Mesh(new THREE.BoxGeometry(1, 0.0015, 0.04), white);
+  S.add(roll, strip);
+  // nadloktí: rukáv od lokte až mimo obraz, ve stejné látce jako ohrnutý rukáv na paži (dřív jen tenká šedá trubka – paže vypadala useknutá)
+  const sleeves = [];
+  for(const [m, sh] of [[mL, P.shL || [-0.62, -0.22, -0.12]]      /* v62 (hlášení „zlomená ruka“): rameno víc vlevo a výš – dřív nadloktí šlo z lokte kolmo dolů */, [mR, P.shR || [0.40, -0.46, 0.08]]]){
+    const g = m.geometry, p = g.attributes.position, uv = g.attributes.uv; g.computeBoundingBox(); const mn = g.boundingBox.min.x;
+    const e = m.userData.elbow || [mn + 0.035, 0, 0];
+    // největší poloměr ohrnutého rukávu a místo v textuře, kde je jeho látka (vrchol na vnějším okraji rukávu)
+    let rr = 0, bu = 0.5, bv = 0.5;
+    for(let i = 0; i < p.count; i++) if(p.getX(i) < mn + 0.06){ const r = Math.hypot(p.getY(i) - e[1], p.getZ(i) - e[2]); if(r > rr){ rr = r; if(uv){ bu = uv.getX(i); bv = uv.getY(i); } } }
+    const cg = new THREE.CylinderGeometry(1.2, 1, 1, 22, 1, true), cu = cg.attributes.uv;
+    for(let i = 0; i < cu.count; i++) cu.setXY(i, bu, bv);                              // jednolitá látka rukávu
+    // barva látky: jeden bod textury z ohrnutého rukávu (jednoduchý materiál bez textury – žádný nový shader navíc)
+    let col = null;
+    try { const map = m.material.map, img = map && map.image; if(img && img.width){ const cv = document.createElement('canvas'); cv.width = cv.height = 1; const cx = cv.getContext('2d');
+        cx.drawImage(img, Math.max(0, Math.min(img.width - 4, Math.floor(bu*img.width) - 2)), Math.max(0, Math.min(img.height - 4, Math.floor((map.flipY ? 1 - bv : bv)*img.height) - 2)), 4, 4, 0, 0, 1, 1);
+        const d = cx.getImageData(0, 0, 1, 1).data; col = new THREE.Color().setRGB(d[0]/255, d[1]/255, d[2]/255, THREE.SRGBColorSpace).multiply(m.material.color); } } catch {}
+    if(!col) col = new THREE.Color(P.team === 'vc' ? '#17171a' : '#474a2c');
+    const mat = new THREE.MeshStandardMaterial({ color:col, roughness:1, metalness:0, side:THREE.DoubleSide }); mat.envMapIntensity = 0.3;
+    const c = new THREE.Mesh(cg, mat); c.frustumCulled = false; group.add(c);
+    sleeves.push({ m, c, e:new THREE.Vector3(e[0] + 0.012, e[1], e[2]), r:rr*0.82, sh:new THREE.Vector3(...sh) });
+  }
+  const L0 = P.L || { f:[0.90, 0.12, -0.42], n:[0.1, 1, 0.25], a:[sW.c.x, 0, 0], at:[0.07, -0.115, -0.45] };      // zápěstí levé ruky v obraze (metry)
+  const R0 = P.R || { f:[-0.62, 0.10, -0.78], n:[0.2, 1, 0], a:[-0.012, 0.003, 0.035] };      // a = střed sevření pravé ruky (stejný jako u pažbičky zbraně)
+  const rad = P.rad ?? 0.062, back = P.back ?? 0.075;
+
+  function update(k, t, show, long){
+    // k = 0..1 průběh ošetření, show = 0..1 zvednutí paží do obrazu, long = lékárnička (delší obvaz)
+    group.visible = show > 0.01; if(!group.visible) return;
+    const drop = (1 - sm01(0, 1, show))*0.34, sway = Math.sin(t*2.1)*0.004;
+    const at = [L0.at[0] + sway, L0.at[1] - drop + Math.sin(t*3.3)*0.003, L0.at[2]];
+    fpPlace(hL, { f:L0.f, n:L0.n, a:L0.a, at:at.map(v=>v/k0) });
+    // střed obvazu v jednotkách S a osa předloktí
+    hL.updateMatrix(); const fa = _a.set(...L0.f).normalize().clone();
+    const wc = sW.c.clone().applyMatrix4(hL.matrix).addScaledVector(fa, -back/k0);
+    const u = new THREE.Vector3(0, 1, 0).addScaledVector(fa, -fa.y).normalize(), v = new THREE.Vector3().crossVectors(fa, u);
+    const turns = long ? 7 : 4, wk = sm01(0.10, 0.92, k), th = wk*turns*Math.PI*2 + 0.6;
+    const c = Math.cos(th), s = Math.sin(th), R = rad/k0;
+    const hp = wc.clone().addScaledVector(u, c*R*1.05 + 0.02/k0).addScaledVector(v, s*R).addScaledVector(fa, (0.02 - wk*0.05)/k0);
+    hp.y -= drop*0.6/k0;
+    fpPlace(hR, { f:R0.f, n:R0.n, a:R0.a, at:hp.toArray() });
+    hR.rotateX(s*0.22); hR.rotateZ(c*0.12);
+    // role v dlani pravé ruky + pruh k předloktí
+    hR.updateMatrix(); roll.position.set(R0.a[0], R0.a[2], -R0.a[1]).applyMatrix4(hR.matrix);
+    roll.quaternion.setFromUnitVectors(_y, fa); roll.visible = k < 0.95;
+    const n = wraps.length, shown = wk*(long ? n : n - 1);
+    wraps.forEach((m, i)=>{ const a = Math.min(1, Math.max(0, shown - i)); m.visible = a > 0.02; m.geometry.setDrawRange(0, Math.round(a*NB)*6); });
+    const tp = wc.clone().addScaledVector(u, (sW.r*1.15)/1); _b.subVectors(roll.position, tp); const len = _b.length();
+    // rukávy nadloktí: od lokte (kousek uvnitř ohrnutého rukávu) k rameni mimo obraz
+    group.updateMatrixWorld(true);
+    for(const S2 of sleeves){
+      const a0 = group.worldToLocal(S2.m.localToWorld(S2.e.clone())), d = S2.sh.clone().sub(a0); d.y -= drop*0.3; const L = d.length(); if(L < 0.02){ S2.c.visible = false; continue; }
+      S2.c.visible = true; S2.c.position.copy(a0).addScaledVector(d, 0.5); S2.c.quaternion.setFromUnitVectors(_y, d.multiplyScalar(1/L)); const rw = S2.r*k0; S2.c.scale.set(rw, L, rw);
+    }
+    strip.visible = roll.visible && wk > 0.02 && len > 0.01/k0;
+    if(strip.visible){ strip.position.copy(tp).addScaledVector(_b, 0.5); strip.scale.set(len, 1, 1); strip.quaternion.setFromUnitVectors(_a.set(1, 0, 0), _b.multiplyScalar(1/len)); }
+  }
+  return { group, arms:[mL, mR], update };
+}

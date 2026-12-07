@@ -1,0 +1,111 @@
+{
+ "ver": 65,
+ "list": [
+  {
+   "ver": 65,
+   "title": "oprava rukou",
+   "items": [
+    "RUCE OSTATNÍCH VOJÁKŮ: ve v64 chyběly ruce na zbrani skoro u všech zbraní kromě M16 a AK-47 (paže končily u zápěstí). Opraveno.",
+    "NAPOJENÍ RUKY NA PŘEDLOKTÍ: předloktí vojáků se u zápěstí zužovalo do špičky a ruka z něj trčela širší a jinak barevná. Předloktí teď drží šířku až k ruce, manžeta ruky je užší a barva ruky je doladěná pro každou podobu vojáka (i ve stínu).",
+    "POSÁDKA VRTULNÍKU: zásobovací Huey už neletí prázdný – vpředu sedí pilot a druhý pilot v leteckých přilbách (okny kabiny je na ně vidět), v obou dveřích sedí palubní střelec s kulometem M60 na čepu, jak se ve Vietnamu opravdu létalo.",
+    "PALUBNÍ STŘELCI STŘÍLEJÍ: po Vietcongu (botech i hráčích) na dohled do 120 m pálí krátké dávky ze svého boku. Z letícího stroje jsou nepřesní – většina ran jde do země kolem, ale zabít umí. Do tunelu a za kryt nevidí. Kdo po vrtulníku střílí, toho si střelec všimne a pošle po něm dlouhou dávku (12–18 ran, přesnější).",
+    "VRTULNÍK VYDRŽÍ VÍC: kulky, ruční granáty ani minomet mu už neublíží. Sestřelí ho jen raketa B-40 – jednu vydrží (začne kouřit), druhá ho sundá. Raketa do něj teď opravdu narazí (dřív jím proletěla). Boti Vietcongu s B-40 po něm rakety taky pálí.",
+    "PŘELÉZÁNÍ: mezerník stačí podržet 1 s (dřív 2 s). Kdo si dobu sám nastavil v Nastavení → Pohyb, tomu zůstává jeho volba.",
+    "RUCE Z VLASTNÍHO POHLEDU: jedna paže byla lesklá a oranžová, druhá matná a hnědá (nejvíc vidět u pistole). Obě mají stejný matný povrch a stejný odstín kůže."
+   ]
+  },
+  {
+   "ver": 64,
+   "title": "přeskoky, okna, pohyb se zbraní",
+   "items": [
+    "PŘESKOK PLOTU A ZÁBRADLÍ: nasnímaný pohyb – ruka na překážku, nohy přehodit bokem, zbraň v druhé ruce. Nízká překážka pomaleji s oporou, plot z rozběhu.",
+    "PROSKOK OKNEM: nohama napřed, dlaně na parapetu, puška jde na záda a po dopadu zpět do rukou. Rohož v okně chýše se při průlezu zvedne a zůstane opřená o toho, kdo pod ní stojí.",
+    "PŘELÉZÁNÍ SE DRŽÍ: první stisk mezerníku u překážky je výskok, přeleze se až po podržení (výchozí 2 s). Dobu změníš v Nastavení → Pohyb → Přelézání překážek a oken (hned / 1 s / 2 s).",
+    "POHYB VOJÁKŮ SE ZBRANÍ: zbraň a paže jdou při chůzi a běhu s hrudníkem v rytmu kroku (dřív zbraň „plavala\" před tělem). Těžký kulomet je při rozběhu a zastavení znát. Zmizelo škubnutí těla při každém kroku běhu a při zastavení. Hod granátu uprostřed přebíjení už rukou neškubne."
+   ]
+  },
+  {
+   "ver": 63,
+   "title": "dveře, kulomet, kouř",
+   "items": [
+    "DVEŘE JAKO NAOPRAVDU: dveře zůstanou pootevřené přesně tam, kde se zastavily. Když do nich vejdeš, přivřeš je nebo otevřeš víc podle toho, ze které strany jdeš. Ostatní hráči vidí dveře ve stejné poloze.",
+    "KULOMET M60: pás se při střelbě posouvá do zbraně. Nové přebíjení: otevřít víko, vytáhnout starý pás, vyměnit bednu s náboji, vložit nový pás, zavřít víko.",
+    "PISTOLE OBĚMA RUKAMA: M1911 a TT-33 držíš oběma rukama i ze svého pohledu, stejně jako to vidí ostatní.",
+    "PLAVÁNÍ S PISTOLÍ: u ostatních je vidět pistole v ruce nad vodou (dřív plaval bez zbraně a přitom střílel).",
+    "KOUŘ V MÍSTNOSTI: dýmovnice hozená do chýše zůstane uvnitř, ven jde jen dveřmi a okny, ne skrz zeď.",
+    "SVÍTILNA: neprosvítí stěnou, stavby vrhají stín.",
+    "OKNO CHÝŠE: střel do klacku, který drží rohož, a rohož spadne – okno se zavře všem.",
+    "KRUHY NA VODĚ: vypadají jako opravdové vlnky, ne jako pravidelné oblouky.",
+    "KREV: kaluž se rozlije až po pádu, z místa zásahu (hlava, tělo…).",
+    "KŮLY POD MOSTY: už se jimi nedá projít.",
+    "RÝŽOVÉ POLE: voda zůstane v poli, nepřetéká přes hrázku.",
+    "TRÁVA už neroste z cílů a z vnitřku staveb.",
+    "ESC V PAUZE: hned vrátí do hry; držený Esc pauzu znovu neotevře."
+   ]
+  },
+  {
+   "ver": 62,
+   "title": "aktualizace hned a sama",
+   "items": [
+    "AKTUALIZACE HNED PO VYDÁNÍ: nová verze je ke stažení okamžitě (dřív ji hra viděla až asi po pěti minutách).",
+    "SAMA PŘI ZAPNUTÍ: když po zapnutí hry vyjde nebo čeká nová verze, stáhne se sama a hra se spustí znovu.",
+    "OZNÁMENÍ BĚHEM HRY: když nová verze vyjde, zatímco hraješ, nahoře na obrazovce se na chvíli objeví oznámení. Po hře stačí v hlavním menu kliknout na Aktualizace, nebo hru zapnout znovu.",
+    "RUCE VOJÁKŮ: ruce ostatních hráčů mají stejnou barvu jako jejich paže (na slunci i ve stínu) a navazují na předloktí bez zlomeného zápěstí. Opraven voják s tmavýma rukama a světlýma pažema.",
+    "PISTOLE: ruce teď pistoli opravdu svírají – pravá kryje pažbičku, levá ji obepíná zboku (dřív pistole visela nad dlaněmi). Platí z vlastního pohledu i u ostatních hráčů. Ostatní vojáci drží pistoli v pohotovosti: paže šikmo dolů, hlaveň k zemi před sebou; při střelbě ji zvednou do výšky očí s nataženýma rukama a rameny čelem k cíli (dřív zalomené lokty a pistole nad hlavou). Ruka navazuje na vlastní předloktí vojáka přímo v zápěstí.",
+    "HLADŠÍ RUCE: hranaté žíly a plošky na hřbetu ruky a předloktí jsou vyhlazené; ruka u ostatních vojáků navazuje na předloktí bez zubatého okraje. Tmavý voják má ruce i předloktí ve stejném odstínu jako obličej.",
+    "NEVIDITELNÉ PŘEKÁŽKY V DŽUNGLI: na nižší kvalitě obrazu se část stromů nekreslila, ale dál stála v cestě hráčům i střelám. Teď je vidět každý strom, do kterého se dá narazit.",
+    "SKÁKÁNÍ POHLEDU: přidán filtr falešných skoků myši a surový vstup myši (hlášeno jako teleport / reset kamery). Kdyby se ti po aktualizaci zdála myš jinak citlivá, uprav si citlivost v Nastavení.",
+    "BALVANY: zastaví tě až skutečný kámen, ne neviditelný kruh kolem něj. Obří stromy drží i kořeny.",
+    "VAL U MINOMETU: dá se vlézt dovnitř a stát jde jen na pytlích (dřív se nahoře stálo ve vzduchu).",
+    "ZÁBRADLÍ MOSTU: mezerníkem čelem k zábradlí ho přelezeš.",
+    "OKENICE CHÝŠE: vyklopenou rohoží už neprojdeš vestoje, přikrčený ji podejdeš.",
+    "DÍRY PO KULKÁCH NA STROMECH: zásah je vidět přesně na kůře kmene.",
+    "VOJÁCI DO SEBE NARÁŽEJÍ: už se nedá projít skrz jiného hráče ani bota, postavy se plynule odtlačí.",
+    "LANA U STANU: vestoje tě zastaví, přikrčený pod nimi projdeš.",
+    "ESC V PAUZE vrací do hry. TABULKA (Tab) ukazuje odezvu hráčů v ms.",
+    "GRANÁT: držený granát zruší i klávesy vybavení 3–5.",
+    "PROLÉZÁNÍ OKNEM: u ostatních hráčů je vidět, jak oknem lezou (předklon, ruce napřed), a nedrží při tom zbraň.",
+    "PLAVÁNÍ: v hluboké vodě si voják sám vezme pistoli do jedné ruky (dá se z ní střílet od boku), druhou rukou plave tempa. Po vylezení na břeh se vrátí původní zbraň. Kolem plavce a toho, kdo se brodí, se na hladině dělají kruhy.",
+    "STŘELBA DO VODY: zásah udělá na hladině rozbíhající se kruhy a pod vodou krátkou stopu bublinek.",
+    "STUDNA: voda ve studni vypadá jako voda, zásah do ní dělá kruhy místo bílého obláčku a záblesk výstřelu osvítí zdivo.",
+    "KEŘE A TRÁVA se před tebou při chůzi rozhrnou a chvějí se.",
+    "VRAK VRTULNÍKU a přistálý vrtulník: nedají se projít.",
+    "BALVANY A STŘECHY CHÝŠÍ: na balvan vysoký do 1,8 m nad nohama vylezeš mezerníkem (čelem k němu) – ze svahu nad kamenem to jde snadno, zdola na vysoký ne. Po střeše chýše se dá chodit: ze svahu na ni vyskočíš nebo vylezeš na okap.",
+    "VĚCI U CÍLŮ: pytle, sudy a stůl s mapou u cílů už nejdou projít.",
+    "PROHLÍDKA ZBRANĚ: klávesa U – voják si zbraň zvedne a ukáže z obou stran. Zruší ji výstřel, míření, přebíjení nebo výměna zbraně.",
+    "M60: pás se při každém výstřelu posune o náboj a náboje mají skutečný tvar 7,62×51.",
+    "ZVUK VRTULNÍKU: plynulý, bez lupání a o polovinu tišší (dřív „trhal uši“).",
+    "ZÁSAHY: na zasaženém vojákovi zůstanou rány od kulek (i na padlém) a pod padlým se rozleje kaluž krve.",
+    "DVEŘE se zastaví o hráče, který jim stojí v cestě, a dojedou, až uhne. Otevřené dveře zavřeš i tím, že do nich zboku vejdeš; zavřené se pohybem neotevřou, jen klávesou F.",
+    "OŠETŘOVÁNÍ: levá paže už při obvazování nevypadá zlomeně v lokti.",
+    "RÝŽOVÁ POLE: hrázky jsou nižší, mírně se vlní, navazují na sebe a mají hliněnou texturu. Břeh vody už není rovná čára.",
+    "BANÁNOVNÍKY: kmen má listové pochvy, skvrny a suché hnědé pochvy u země (dřív hladký zelený válec).",
+    "M16 A M60: nové, propracovanější modely (ve hře už od minulé verze). M16 míří kruhovým průhledem v nosném madle, M60 přes sklopné hledí se zářezem.",
+    "GRANÁTY A GRANÁTOMETY: silnější (už od minulé verze). Ruční granát zabije do 5 m (dřív 3 m), granát z M79 do 3,5 m (dřív necelé 2 m), raketa z B-40 do 4,5 m (dřív 3 m). Zraní i o kus dál než dřív. Kryt za zdí nebo pytli chrání stejně jako předtím.",
+    "MINOMET: silnější (už od minulé verze). Výbuch zabije do 5,5 m od dopadu (dřív do 2,3 m) a zraní až do 10,5 m (dřív 8,5 m)."
+   ]
+  },
+  {
+   "ver": 61,
+   "title": "čtvrtá várka hlášení – TRNY",
+   "items": [
+    "OKENICE CHÝŠÍ: místo dvou prkenných křídel je jedna rohož zavěšená nahoře, vyklopená ven a podepřená klackem. Zavřít jde odkudkoli (F), otevřít jen zvenku. Když oknem prolezeš, vyrazíš klacek a okenice za tebou spadne.",
+    "DÍRY PO KULKÁCH: u stanů, aut, věží, pytlů, beden a sudů už díry nevisí ve vzduchu – sedí přímo na povrchu, který je vidět. Když střela věc jen těsně mine, díra se neudělá.",
+    "MĚSTO: domy, střechy, silnice a podlahy mají skutečné textury (omítka, pálené tašky, asfalt, prkna, beton).",
+    "HLÁŠENÍ (F1) V MENU: když je otevřené menu (Esc), výstroj nebo hlavní menu, vyfotí se celé okno i s nabídkou. V prohlížeči se přitom prohlížeč zeptá na sdílení karty.",
+    "STUDNA: dole už není úplná tma, je vidět zdivo."
+   ]
+  },
+  {
+   "ver": 60,
+   "title": "novinky přímo ve hře a na Discordu",
+   "items": [
+    "NOVINKY VE HŘE: po aktualizaci se v hlavním menu samo otevře okno „Co je nového“ se změnami nové verze. Kdykoli později ho najdeš pod položkou Novinky (posledních šest verzí).",
+    "DISCORD: při vydání nové verze se seznam změn sám napíše do kanálu hry.",
+    "M14: nový, propracovanější model pušky (dřevěná pažba, kovové díly, zásobník). Při míření je zbraň blíž u oka a míří se kruhovým průhledem na skutečnou mušku modelu.",
+    "HLAS PŘI ZRANĚNÍ: byl tak tichý, že v boji nebyl slyšet. Je asi třikrát hlasitější.",
+    "MÍŘENÍ: zbraň už při míření není rozmazaná. Kdo rozmazání chce, zapne si ho v Nastavení."
+   ]
+  }
+ ]
+}

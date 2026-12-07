@@ -1,0 +1,16 @@
+// Delta 67 – načítání textur z public/tex (generované nástrojem tools/gen_textures.py)
+import * as THREE from 'three';
+
+const loader = new THREE.TextureLoader();
+const cache = {};
+const MIRROR = /^(bamboo|planks)_/;
+export function T(name, { srgb = true, repeat = 1, aniso = 8, clamp = false } = {}){
+  const key = name + '|' + repeat + '|' + clamp;
+  if(cache[key]) return cache[key];
+  const t = loader.load('tex/' + name);
+  t.wrapS = t.wrapT = clamp ? THREE.ClampToEdgeWrapping : MIRROR.test(name) ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;   // pravidelné vzory (pletivo, prkna) se zrcadlí, aby nebyl vidět šev
+  t.repeat.set(repeat, repeat); t.anisotropy = aniso;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  return (cache[key] = t);
+}
+export const N = (name, o = {}) => T(name, Object.assign({}, o, { srgb:false }));

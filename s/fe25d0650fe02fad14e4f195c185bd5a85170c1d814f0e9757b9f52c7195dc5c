@@ -1,0 +1,203 @@
+// ===================================================================
+//  DELTA 67 — stavění ve hře na dev mapě (v54), něco jako tvořivý režim:
+//  N = stavění, E = inventář, 1–9 / kolečko = lišta, levé tl. = položit, pravé = smazat,
+//  R = otočit, Shift + kolečko = velikost, Z = vrátit, V = létání (mezerník nahoru, C dolů).
+//  Kroky jdou na server (zpráva build), ten je zapíše do maps/dev.json a pošle všem hráčům.
+// ===================================================================
+import * as THREE from 'three';
+import { getMapEdits, PLAY_LIMIT } from './map.js';
+import { isCity, citySize } from './citykit.js';
+
+// rad = dosah pro mazání a odstup od hráče; size = čím se mění velikost (Shift + kolečko)
+export const BUILD_ITEMS = [
+  { type:'crate',    name:'Bedna',          cat:'Rekvizity', ic:'■', box:[1.1, 0.7, 0.8], rad:0.8 },
+  { type:'drum',     name:'Sud',            cat:'Rekvizity', ic:'◍', cyl:[0.35, 0.95], rad:0.5 },
+  { type:'haystack', name:'Kupka sena',     cat:'Rekvizity', ic:'▲', cyl:[1.3, 2.2], rad:1.4 },
+  { type:'well',     name:'Studna',         cat:'Rekvizity', ic:'◎', cyl:[0.9, 0.9], rad:1.0 },
+  { type:'truck',    name:'Náklaďák',       cat:'Rekvizity', ic:'▭', box:[6.9, 2.75, 2.5], rad:3.6 },
+  { type:'sandwall', name:'Pytle s pískem', cat:'Kryt',      ic:'▬', box:[4, 1.1, 1.3], rad:1.2, ang:'across', step:Math.PI/8, size:{ k:'len', min:1, max:12, step:0.5, def:4 } },
+  { type:'fence',    name:'Plot',           cat:'Kryt',      ic:'┄', box:[6, 1.1, 0.2], rad:1.0, ang:'across', step:Math.PI/2, snap:true, size:{ k:'len', min:1, max:12, step:0.5, def:6 } },
+  { type:'rock',     name:'Balvan',         cat:'Kryt',      ic:'●', cyl:[1.4, 1.6], rad:1.4, size:{ k:'r', min:0.5, max:4, step:0.2, def:1.4 } },
+  { type:'hut',      name:'Chýše',          cat:'Stavby',    ic:'⌂', box:[6, 2.6, 5], rad:3.6, door:true },
+  { type:'tent',     name:'Stan',           cat:'Stavby',    ic:'⛺', box:[8, 2.8, 5], rad:4.2, ang:'along', step:Math.PI/2, snap:true },
+  { type:'bunker',   name:'Bunkr',          cat:'Stavby',    ic:'▣', box:[7, 2.4, 5], rad:4 },
+  { type:'dum1',     name:'Přízemní dům',   cat:'Město',     ic:'⌂', box:[8, 3.2, 6], rad:4.6, city:true },
+  { type:'dum2',     name:'Dům s patrem',   cat:'Město',     ic:'▦', box:[9, 6.9, 7], rad:5.2, city:true },
+  { type:'blok',     name:'Vysoký dům',     cat:'Město',     ic:'▮', box:[10, 12, 10], rad:6.5, city:true },
+  { type:'zed',      name:'Zeď',            cat:'Město',     ic:'▬', box:[8, 2.2, 0.25], rad:1.0, ang:'across', step:Math.PI/2, snap:true, size:{ k:'len', min:2, max:30, step:1, def:8 } },
+  { type:'silnice',  name:'Silnice',        cat:'Město',     ic:'═', box:[20, 0.12, 6], rad:3, ang:'along', step:Math.PI/2, snap:true, size:{ k:'len', min:4, max:60, step:2, def:20 } },
+  { type:'lavka',    name:'Lávka / most',   cat:'Město',     ic:'╤', box:[24, 0.4, 5], rad:2.5, ang:'along', step:Math.PI/2, snap:true, size:{ k:'len', min:4, max:60, step:2, def:24 } },
+  { type:'target',   name:'Terč',           cat:'Střelnice', ic:'⊕', box:[0.1, 1.75, 0.5], rad:0.6, ang:'face', step:Math.PI/8 },
+  { type:'range',    name:'Střelnice',      cat:'Střelnice', ic:'⇶', box:[2.6, 1.1, 7.5], rad:4, ang:'along', step:Math.PI/8 },
+];
+const BY = Object.fromEntries(BUILD_ITEMS.map(i=>[i.type, i])), DOORS = ['+z', '-x', '-z', '+x'];
+const ls = { get:(k, d)=>{ try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set:(k, v)=>{ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+
+// api: { scene, camera, map, me, send, isLocked, lock, unlock, softFree, click }
+export function initBuild(api){
+  const { scene, camera, map, me } = api, SLOT_KEY = map.id === 'mesto' ? 'd67build_mesto' : 'd67build';
+  const S = { on:true, inv:false, fly:false, sel:0, rot:0, sizes:{}, aim:null, del:null, lastSend:0,
+    slots:ls.get(SLOT_KEY, null) || (map.id === 'mesto' ? ['dum1', 'dum2', 'zed', 'silnice', 'blok', 'lavka', 'crate', 'sandwall', 'truck'] : null) || ['crate', 'sandwall', 'rock', 'target', 'hut', 'tent', 'fence', 'drum', 'range'] };
+  S.slots = S.slots.map(t=>BY[t] ? t : null).slice(0, 9); while(S.slots.length < 9) S.slots.push(null);
+
+  // ---------------------------------------------------------------- vzhled (lišta, inventář, nápověda)
+  const css = document.createElement('style');
+  css.textContent = `
+  #bldBar{position:fixed;left:50%;bottom:74px;transform:translateX(-50%);z-index:45;display:none;gap:4px;font-family:"IBM Plex Mono",monospace;pointer-events:none}
+  #bldBar.on{display:flex}
+  #bldBar .s{width:54px;height:54px;border:2px solid rgba(233,226,200,.3);background:rgba(10,12,8,.62);color:#e9e2c8;display:grid;grid-template-rows:14px 1fr 12px;justify-items:center;align-items:center;font-size:9px;letter-spacing:.04em}
+  #bldBar .s b{font-size:20px;font-weight:400;line-height:1} #bldBar .s i{font-style:normal;opacity:.6;justify-self:start;padding-left:4px} #bldBar .s u{text-decoration:none;white-space:nowrap;overflow:hidden;max-width:50px;text-overflow:ellipsis}
+  #bldBar .s.sel{border-color:#e78a2e;background:rgba(40,30,12,.8)}
+  #bldHint{position:fixed;left:50%;bottom:134px;transform:translateX(-50%);z-index:45;display:none;padding:4px 12px;background:rgba(10,12,8,.62);color:#e9e2c8;font:600 11px "IBM Plex Mono",monospace;letter-spacing:.04em;white-space:nowrap;pointer-events:none}
+  #bldHint.on{display:block} #bldHint em{font-style:normal;color:#e78a2e}
+  #bldInv{position:fixed;inset:0;z-index:60;display:none;place-items:center;background:rgba(6,8,5,.55);font-family:"IBM Plex Mono",monospace;color:#e9e2c8}
+  #bldInv.on{display:grid}
+  #bldInv .w{width:min(760px,92vw);background:#14170f;border:1px solid rgba(233,226,200,.3);padding:18px 20px}
+  #bldInv h3{margin:0 0 4px;font:700 20px "IBM Plex Mono",monospace;letter-spacing:.08em;text-transform:uppercase} #bldInv p{margin:0 0 12px;font-size:12px;opacity:.75}
+  #bldInv h4{margin:12px 0 6px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#e78a2e}
+  #bldInv .g{display:flex;flex-wrap:wrap;gap:6px}
+  #bldInv button{width:104px;height:70px;background:rgba(233,226,200,.06);border:1px solid rgba(233,226,200,.25);color:inherit;font:inherit;font-size:11px;cursor:pointer;display:grid;justify-items:center;align-items:center}
+  #bldInv button b{font-size:24px;font-weight:400} #bldInv button:hover,#bldInv button:focus-visible{border-color:#e78a2e;background:rgba(231,138,46,.15);outline:none}
+  #bldInv .row{display:flex;gap:6px;margin-top:14px;align-items:center;font-size:11px} #bldInv .row button{width:54px;height:44px} #bldInv .row button.sel{border-color:#e78a2e}
+  #bldInv .tg{margin-top:14px;display:flex;gap:8px} #bldInv .tg button{width:auto;height:auto;padding:8px 12px} #bldInv .tg button[aria-pressed=true]{background:#d9cca0;color:#15110a}`;
+  document.head.append(css);
+  const bar = document.createElement('div'); bar.id = 'bldBar';
+  const hint = document.createElement('div'); hint.id = 'bldHint';
+  const inv = document.createElement('div'); inv.id = 'bldInv';
+  document.body.append(bar, hint, inv);
+
+  const cur = ()=>BY[S.slots[S.sel]] || null;
+  const sizeOf = it=>it.size ? (S.sizes[it.type] ?? it.size.def) : 0;
+  function drawBar(){
+    bar.innerHTML = S.slots.map((t, i)=>{ const it = BY[t]; return `<div class="s${i === S.sel ? ' sel' : ''}"><i>${i + 1}</i><b>${it ? it.ic : ''}</b><u>${it ? it.name : ''}</u></div>`; }).join('');
+    const vis = S.on && me.alive; bar.classList.toggle('on', vis); hint.classList.toggle('on', vis && !S.inv);
+  }
+  function drawHint(){
+    const it = cur(); let t = it ? `<em>${it.name}</em>${it.size ? ' ' + sizeOf(it).toFixed(1) + ' m' : ''} · LT položit` : 'prázdný slot';
+    if(S.del) t += ` · PT smazat <em>${BY[S.del.type]?.name || S.del.type}</em>`;
+    t += ` · R otočit${it?.size ? ' · Shift+kolečko velikost' : ''} · Z zpět · E inventář · V létání${S.fly ? ' <em>ZAP</em>' : ''} · N = střílet`;
+    if(hint.innerHTML !== t) hint.innerHTML = t;
+  }
+  function drawInv(){
+    const cats = [...new Set(BUILD_ITEMS.map(i=>i.cat))];
+    inv.innerHTML = `<div class="w"><h3>Stavění</h3><p>Klikni na prvek – dá se do vybraného slotu lišty (${S.sel + 1}). Slot vybereš dole nebo klávesou 1–9. Zavřít: E nebo Esc.</p>
+      ${cats.map(c=>`<h4>${c}</h4><div class="g">${BUILD_ITEMS.filter(i=>i.cat === c).map(i=>`<button type="button" data-it="${i.type}"><b>${i.ic}</b>${i.name}</button>`).join('')}</div>`).join('')}
+      <div class="row">Lišta: ${S.slots.map((t, i)=>`<button type="button" data-slot="${i}" class="${i === S.sel ? 'sel' : ''}"><b style="font-size:16px">${BY[t]?.ic || '·'}</b>${i + 1}</button>`).join('')}</div>
+      <div class="tg"><button type="button" data-fly aria-pressed="${S.fly}">Létání (V)</button><button type="button" data-clear>Vyprázdnit slot</button></div>
+      <h4>Uložení mapy</h4><p style="margin:0 0 8px">Co postavíš, zůstává jen na tomhle serveru. S heslem jde mapa uložit jako výchozí pro všechny (půjde do příštího vydání), nebo místní stavby zahodit.</p>
+      <div class="tg" style="margin-top:0"><input type="password" id="bldPw" placeholder="heslo" autocomplete="off" style="width:130px;padding:8px;background:#0c0e09;border:1px solid rgba(233,226,200,.25);color:inherit;font:inherit"><button type="button" data-pub>Uložit jako výchozí</button><button type="button" data-reset>Vrátit výchozí mapu</button></div></div>`;
+  }
+  inv.addEventListener('mousedown', e=>e.stopPropagation());
+  inv.addEventListener('click', e=>{
+    const b = e.target.closest('button'); if(!b){ if(e.target === inv) closeInv(true); return; }
+    if(b.dataset.it){ S.slots[S.sel] = b.dataset.it; ls.set(SLOT_KEY, S.slots); S.rot = 0; closeInv(true); }
+    else if(b.dataset.slot){ S.sel = +b.dataset.slot; drawInv(); drawBar(); }
+    else if('fly' in b.dataset){ S.fly = !S.fly; drawInv(); }
+    else if('pub' in b.dataset || 'reset' in b.dataset){ const pw = inv.querySelector('#bldPw').value; if(!pw){ inv.querySelector('#bldPw').focus(); return; } api.send({ t:'build', op:'pub' in b.dataset ? 'publish' : 'reset', pw }); closeInv(true); }
+    else if('clear' in b.dataset){ S.slots[S.sel] = null; ls.set(SLOT_KEY, S.slots); drawInv(); drawBar(); }
+    api.click?.();
+  });
+  function openInv(){ S.inv = true; drawInv(); inv.classList.add('on'); drawBar(); api.unlock(); }
+  function closeInv(relock){ S.inv = false; inv.classList.remove('on'); drawBar(); if(relock) api.lock(); else api.softFree?.(); }
+
+  // ---------------------------------------------------------------- náhled prvku ve světě
+  const mOk = new THREE.MeshBasicMaterial({ color:0x6cff7a, transparent:true, opacity:0.38, depthWrite:false }), mBad = new THREE.MeshBasicMaterial({ color:0xff5a4a, transparent:true, opacity:0.38, depthWrite:false });
+  const mDel = new THREE.MeshBasicMaterial({ color:0xff3a2a, transparent:true, opacity:0.3, depthWrite:false, wireframe:true });
+  const gBox = new THREE.BoxGeometry(1, 1, 1), gCyl = new THREE.CylinderGeometry(1, 1, 1, 16), gArrow = new THREE.ConeGeometry(0.25, 0.7, 8).rotateZ(-Math.PI/2);
+  const ghost = new THREE.Mesh(gBox, mOk), arrow = new THREE.Mesh(gArrow, mOk), delBox = new THREE.Mesh(gBox, mDel);
+  for(const m of [ghost, arrow, delBox]){ m.visible = false; m.renderOrder = 9; m.frustumCulled = false; scene.add(m); }
+
+  // úhel prvku podle směru pohledu: across = napříč pohledu (zeď před tebou), along = ve směru pohledu, face = čelem k tobě
+  function angOf(it){
+    const a = Math.atan2(-Math.cos(me.yaw), -Math.sin(me.yaw)); let v = (it.ang === 'across' ? a + Math.PI/2 : it.ang === 'face' ? a + Math.PI : a) + S.rot*(it.step || 0);
+    if(it.snap) v = Math.round(v/(Math.PI/2))*(Math.PI/2);
+    return +((v % (Math.PI*2) + Math.PI*2) % (Math.PI*2)).toFixed(3);
+  }
+  function entry(it, x, z){
+    const a = { type:it.type, x:+x.toFixed(2), z:+z.toFixed(2) };
+    if(it.ang) a.ang = angOf(it);
+    if(it.size) a[it.size.k] = +sizeOf(it).toFixed(2);
+    if(it.type === 'rock') a.h = +(a.r*1.15).toFixed(2);
+    if(it.type === 'hut'){ a.w = 6; a.d = 5; const q = Math.round(Math.atan2(-Math.cos(me.yaw), -Math.sin(me.yaw))/(Math.PI/2)); a.door = DOORS[(((q + 3 + S.rot) % 4) + 4) % 4]; }      // dveře k hráči, R je otáčí
+    if(it.type === 'range') a.lanes = 3;
+    if(it.city){ const q = Math.round(Math.atan2(-Math.cos(me.yaw), -Math.sin(me.yaw))/(Math.PI/2)); a.rot = (((q + 3 + S.rot) % 4) + 4) % 4; }      // dveře k hráči, R otáčí po čtvrtkách
+    return a;
+  }
+  const dir = new THREE.Vector3();
+  function aimPoint(){
+    camera.getWorldDirection(dir); const o = camera.position, r = map.raycast(o.x, o.y, o.z, dir.x, dir.y, dir.z, 60);
+    if(!r || r.kind === 'none' || !(r.t < 60)) return null;
+    return { x:o.x + dir.x*r.t, y:o.y + dir.y*r.t, z:o.z + dir.z*r.t };
+  }
+  function findDel(p){
+    const add = getMapEdits()?.add || []; let best = null, bd = 0.9;
+    for(const a of add){ const it = BY[a.type]; if(!it) continue; const d = isCity(a.type) ? (()=>{ const [sx, , sz] = citySize(a); return Math.hypot(Math.max(0, Math.abs(p.x - a.x) - sx/2), Math.max(0, Math.abs(p.z - a.z) - sz/2)) + (a.type === 'silnice' ? 0.5 : 0); })() : Math.hypot(a.x - p.x, a.z - p.z) - (a.type === 'rock' ? (a.r || 1.4) : a.type === 'sandwall' || a.type === 'fence' ? Math.max(it.rad, (a.len || 4)/2) : it.rad); if(d < bd){ bd = d; best = a; } }
+    return best;
+  }
+  function update(){
+    const show = S.on && !S.inv && me.alive && !me.inTunnel && api.isLocked();
+    ghost.visible = arrow.visible = delBox.visible = false; S.aim = null; S.del = null;
+    if(bar.classList.contains('on') !== (S.on && !!me.alive)) drawBar();
+    if(!show){ if(S.on) drawHint(); return; }
+    const p = aimPoint(), it = cur();
+    if(p){
+      S.del = findDel(p);
+      if(S.del){ const d = BY[S.del.type], r = S.del.type === 'rock' ? (S.del.r || 1.4) : d.rad, h = d.box ? d.box[1] : S.del.type === 'rock' ? (S.del.h || 1.6) : d.cyl[1], y = map.height(S.del.x, S.del.z);
+        if(isCity(S.del.type)){ const [sx, sy, sz] = citySize(S.del); delBox.scale.set(sx + 0.3, sy + 0.3, sz + 0.3); delBox.position.set(S.del.x, y + sy/2, S.del.z); } else {
+        delBox.scale.set(r*2, h + 0.3, r*2); delBox.position.set(S.del.x, y + h/2, S.del.z); } delBox.visible = true; }
+      if(it){
+        const x = Math.round(p.x*4)/4, z = Math.round(p.z*4)/4, y = map.height(x, z), a = entry(it, x, z), sz = sizeOf(it);
+        const far = it.type === 'silnice' || it.type === 'lavka' || Math.hypot(x - me.pos.x, z - me.pos.z) > (it.type === 'rock' ? sz : it.rad) + 0.5, ok = far && Math.max(Math.abs(x), Math.abs(z)) < PLAY_LIMIT - 2;
+        if(it.cyl){ const r = it.type === 'rock' ? sz : it.cyl[0], h = it.type === 'rock' ? sz*1.15 : it.cyl[1]; ghost.geometry = gCyl; ghost.scale.set(r, h, r); ghost.position.set(x, y + h/2, z); ghost.rotation.y = 0; }
+        else { let [w, h, d] = it.box; if(it.size) w = sz; ghost.geometry = gBox; ghost.scale.set(w, h, d); ghost.position.set(x, y + h/2, z); ghost.rotation.y = it.ang ? -(a.ang - (it.ang === 'face' ? 0 : 0)) : 0;
+          if(it.type === 'tent' || it.type === 'fence'){ const ax = Math.abs(Math.sin(a.ang)) > 0.7; ghost.rotation.y = ax ? Math.PI/2 : 0; }
+          if(isCity(it.type)){ const [sx, sy, sz] = citySize(a); ghost.scale.set(sx, Math.max(sy, 0.12), sz); ghost.position.y = y + Math.max(sy, 0.12)/2; ghost.rotation.y = 0; } }
+        ghost.material = ok ? mOk : mBad; ghost.visible = true;
+        // šipka: kam prvek míří (terč čelem, střelnice směr střelby, dveře chýše)
+        const fa = it.type === 'hut' || (it.city && it.type !== 'blok') ? { '+x':0, '+z':Math.PI/2, '-x':Math.PI, '-z':-Math.PI/2 }[it.city ? DOORS[a.rot] : a.door] : (it.type === 'target' || it.type === 'range') ? a.ang : null;
+        if(fa != null){ const L = it.city ? (a.rot & 1 ? it.box[0] : it.box[2])/2 + 0.8 : it.type === 'hut' ? 3.4 : it.type === 'range' ? 3 : 0.9; arrow.position.set(x + Math.cos(fa)*L, y + 1, z + Math.sin(fa)*L); arrow.rotation.y = -fa; arrow.material = ghost.material; arrow.visible = true; }
+        S.aim = ok ? a : null;
+      }
+    }
+    drawHint();
+  }
+
+  // ---------------------------------------------------------------- ovládání
+  const can = ()=>performance.now() - S.lastSend > 160;
+  function place(){ if(!S.aim || !can()) return; S.lastSend = performance.now(); api.send({ t:'build', op:'add', a:S.aim }); api.click?.(); }
+  function remove(){ if(!S.del || !can()) return; S.lastSend = performance.now(); api.send({ t:'build', op:'del', type:S.del.type, x:S.del.x, z:S.del.z }); api.click?.(); }
+  function toggle(){ S.on = !S.on; if(!S.on && S.inv) closeInv(true); S.rot = 0; drawBar(); drawHint(); api.onMode?.(S.on); }
+  // vrací true, když klávesu spotřebovalo stavění (hra ji pak nedostane)
+  function key(ev){
+    const c = ev.code;
+    if(S.inv && ev.target?.id === 'bldPw'){ if(c === 'Escape'){ closeInv(false); } ev.stopImmediatePropagation?.(); return false; }      // psaní hesla: klávesy nechat poli, hře je nepustit
+    if(ev.repeat && c !== 'KeyR') return S.on && (c === 'KeyN' || c === 'KeyE' || c === 'KeyV' || c === 'KeyZ');
+    if(S.inv){ if(c === 'Escape'){ closeInv(false); return true; } if(c === 'KeyE' || c === 'KeyN'){ closeInv(true); if(c === 'KeyN') toggle(); return true; }
+      if(/^Digit[1-9]$/.test(c)){ S.sel = +c.slice(5) - 1; drawInv(); drawBar(); return true; } return c !== 'F5' && c !== 'F12'; }
+    if(!api.isLocked() || !me.alive) return false;
+    if(c === 'KeyN'){ toggle(); return true; }
+    if(c === 'KeyV' && (S.on || S.fly)){ S.fly = !S.fly; drawHint(); return true; }
+    if(!S.on) return false;
+    if(c === 'KeyE'){ openInv(); return true; }
+    if(/^Digit[1-9]$/.test(c)){ S.sel = +c.slice(5) - 1; S.rot = 0; drawBar(); return true; }
+    if(c === 'KeyR'){ S.rot += ev.shiftKey ? -1 : 1; return true; }
+    if(c === 'KeyZ'){ if(can()){ S.lastSend = performance.now(); api.send({ t:'build', op:'undo' }); } return true; }
+    if(c === 'KeyG' || c === 'KeyQ' || c === 'KeyB') return true;      // při stavění ne granát ani přepnutí střelby (v57: F projde – dveře jdou otvírat i při stavění)
+    return false;
+  }
+  function mouse(ev){
+    if(!S.on || S.inv || !api.isLocked()) return false;
+    if(ev.button === 0){ place(); return true; }
+    if(ev.button === 2){ remove(); return true; }
+    return false;
+  }
+  function wheel(ev){
+    if(!S.on || S.inv || !api.isLocked() || Math.abs(ev.deltaY) < 4) return S.on && !S.inv && api.isLocked();
+    const s = ev.deltaY > 0 ? 1 : -1, it = cur();
+    if(ev.shiftKey && it?.size){ const z = it.size; S.sizes[it.type] = Math.max(z.min, Math.min(z.max, +(sizeOf(it) - s*z.step).toFixed(2))); }
+    else if(!ev.shiftKey){ S.sel = (S.sel + s + 9) % 9; S.rot = 0; drawBar(); }
+    return true;
+  }
+  drawBar();
+  return { key, mouse, wheel, update, get on(){ return S.on; }, get invOpen(){ return S.inv; }, get fly(){ return S.fly; }, state:S };
+}

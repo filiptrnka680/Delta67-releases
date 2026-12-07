@@ -1,0 +1,56 @@
+// Delta 67 – živý náhled vojáka ve výběru výstroje: postava drží zvolenou zbraň, pomalu se natáčí a občas přebije.
+// Jedno plátno pro všechny panely výstroje (menu, lobby, pauza) – stěhuje se do toho panelu, který je právě vidět.
+import * as THREE from 'three';
+import { buildGun3, loadViewmodel } from './weapons.js';
+import { attachSoldier } from './soldiers.js';
+
+let R = null;
+const slots = new Set();      // { host, team, look, wid }
+
+function init(){
+  const canvas = document.createElement('canvas'); canvas.className = 'lopvc';
+  let renderer;
+  try { renderer = new THREE.WebGLRenderer({ canvas, antialias:true, alpha:true, powerPreference:'low-power' }); } catch { return null; }
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2)); renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.setClearColor(0x000000, 0);
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight('#cfd8dc', '#4a4030', 1.5));
+  const sun = new THREE.DirectionalLight('#ffe2b4', 3); sun.position.set(3, 5, 4); scene.add(sun);
+  const rim = new THREE.DirectionalLight('#9fb6c8', 1.1); rim.position.set(-4, 3, -3); scene.add(rim);
+  const cam = new THREE.PerspectiveCamera(30, 0.62, 0.1, 50); cam.position.set(0.4, 1.2, 3.55); cam.lookAt(0, 0.95, 0);
+  R = { canvas, renderer, scene, cam, key:'', root:null, st:null, slot:null, t:0, relAt:5, last:performance.now(), w:0, h:0 };
+  requestAnimationFrame(frame);
+  return R;
+}
+
+function build(team, look, wid){
+  if(R.root) R.scene.remove(R.root);
+  const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
+  const gun = buildGun3(wid); root.add(gun); root.userData = { body, gun };
+  const st = { moving:false, crouch:false, sprint:false, pitch:0, alive:true, swim:false, info:null };
+  loadViewmodel(wid).then(x => { st.info = x.info; gun.clear(); gun.add(x.gunOnly.clone()); }).catch(() => {});
+  R.scene.add(root); attachSoldier(root, team, look, wid);
+  R.root = root; R.st = st; R.t = 0; R.relAt = 4.5;
+}
+
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - R.last)/1000); R.last = now;
+  let vis = null; for(const s of slots){ if(!s.host.isConnected){ slots.delete(s); continue; } if(s.host.offsetParent !== null){ vis = s; break; } }
+  if(!vis){ R.slot = null; return; }
+  if(R.canvas.parentElement !== vis.host) vis.host.appendChild(R.canvas);
+  const key = vis.team + '|' + vis.look + '|' + vis.wid; if(key !== R.key){ R.key = key; build(vis.team, vis.look, vis.wid); }
+  const w = vis.host.clientWidth | 0, h = vis.host.clientHeight | 0; if(w < 8 || h < 8) return;
+  if(w !== R.w || h !== R.h){ R.w = w; R.h = h; R.renderer.setSize(w, h, false); R.cam.aspect = w/h; R.cam.updateProjectionMatrix(); }
+  const rig = R.root.userData.rig; if(!rig || !R.st.info) return;
+  R.t += dt; R.root.rotation.y = Math.PI - 0.45 + Math.sin(R.t*0.45)*0.5;      // pomalé natáčení ze strany na stranu
+  if(R.t > R.relAt){ rig.reload(Math.max(1.6, R.st.info.reload || 2.4)); R.relAt = R.t + 9; }      // občas přebije
+  rig.update(dt, R.st);
+  R.renderer.render(R.scene, R.cam);
+}
+
+/** Zaregistruje místo pro náhled. Vrací { set(team, look, wid) }. */
+export function previewSlot(host){
+  const s = { host, team:'us', look:0, wid:'m16' }; slots.add(s);
+  if(!R) init();
+  return { set(team, look, wid){ s.team = team; s.look = look; s.wid = wid; } };
+}

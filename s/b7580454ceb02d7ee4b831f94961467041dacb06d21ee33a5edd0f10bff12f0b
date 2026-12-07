@@ -1,0 +1,351 @@
+// ===================================================================
+//  DELTA 67 — Dílna: 3D pohled pro editor map a misí
+//  Skutečný svět ze hry (terén, voda, porost, chýše) a volná kamera („letecký mód"):
+//    pravé tlačítko + myš = rozhlížení, W A S D = let, Q / E = dolů / nahoru, Shift = rychle,
+//    kolečko = dopředu / dozadu (s pravým tlačítkem mění rychlost letu), prostřední tlačítko = posun,
+//    F = přiletět k vybranému, Home = pohled shora.
+//  Levé tlačítko dělá to, co vybraný nástroj (stejně jako ve 2D): místo pod kurzorem se hledá na terénu.
+// ===================================================================
+import * as THREE from 'three';
+import * as W from './world.js';
+import * as G from './gfx.js';
+import { upgradeTerrain, upgradeStructures } from './terrain2.js';
+import { MAP_HALF, GRID_N, GRID_STEP, WATER_Y } from './map.js';
+
+const clamp = (v, a, b)=>v < a ? a : v > b ? b : v;
+
+export function create3D(view, H){
+  const S = H.S, C = H.consts;
+  // ---------------------------------------------------------------- renderer, scéna, světlo
+  // ?q=low = slabší PC: řidší porost, bez vyhlazení, nižší rozlišení
+  const LOW = new URLSearchParams(location.search).get('q') === 'low';
+  const renderer = new THREE.WebGLRenderer({ antialias:!LOW, powerPreference:'high-performance' });
+  renderer.setPixelRatio(LOW ? 0.75 : Math.min(1.5, devicePixelRatio || 1));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.86;
+  renderer.domElement.className = 'v3';
+  renderer.domElement.tabIndex = 0;
+  view.insertBefore(renderer.domElement, view.firstChild.nextSibling);
+
+  const scene = new THREE.Scene();
+  scene.background = G.FOG_COLOR.clone();
+  scene.fog = new THREE.FogExp2(G.FOG_COLOR, 0.0022);      // řidší než ve hře, ať je z výšky vidět celá mapa
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 2500);
+  camera.rotation.order = 'YXZ';
+  const TEX0 = W.buildTextures();
+  const sky = G.buildSky2(); scene.add(sky);
+  scene.add(new THREE.HemisphereLight('#c3ccc6', '#6a5638', 1.75));
+  const sun = new THREE.DirectionalLight(G.SUN_COLOR, 3.4); sun.position.copy(G.SUN_DIR).multiplyScalar(300); scene.add(sun);
+
+  // ---------------------------------------------------------------- svět ze hry (přestaví se po každém přegenerování mapy)
+  const world = new THREE.Group(); scene.add(world);
+  let terrain = null, curMap = null;
+  const Q = { veg:LOW ? 0.4 : 0.8, mist:0, shadows:false, shadowSize:1024 };
+  // textury se nemažou: tex.js je má v mezipaměti a další přestavba je použije znovu
+  function disposeTree(root){
+    const mats = new Set();
+    root.traverse(o=>{ if(o.geometry) o.geometry.dispose(); for(const m of [].concat(o.material || [])) mats.add(m); });
+    for(const m of mats) m.dispose();
+  }
+  function setMap(map){
+    const first = !curMap; curMap = map;
+    for(const c of [...world.children]){ world.remove(c); disposeTree(c); }
+    G.refreshHeightTexture(map);
+    terrain = upgradeTerrain(W.buildTerrain(map), map); world.add(terrain);
+    world.add(G.buildWater2(map));
+    const veg = G.buildVegetation2(map, Q, W.buildVegetation(map, 'high')); veg.userData.veg = true; world.add(veg);
+    const st = W.buildStructures(map, 'high'); upgradeStructures(st, TEX0); world.add(st);
+    dirtyM = true;
+    if(first) home();
+  }
+
+  // živá úprava terénu při tahu štětcem (porost se dopočítá po puštění tlačítka)
+  let terrDirty = null;
+  function terrainDirty(x, z, r){
+    if(!terrain || !curMap) return;
+    const d = terrDirty || (terrDirty = { i0:1e9, i1:-1, j0:1e9, j1:-1 });
+    d.i0 = Math.min(d.i0, Math.floor((x - r + MAP_HALF)/GRID_STEP) - 1); d.i1 = Math.max(d.i1, Math.ceil((x + r + MAP_HALF)/GRID_STEP) + 1);
+    d.j0 = Math.min(d.j0, Math.floor((z - r + MAP_HALF)/GRID_STEP) - 1); d.j1 = Math.max(d.j1, Math.ceil((z + r + MAP_HALF)/GRID_STEP) + 1);
+  }
+  function flushTerrain(){
+    if(!terrDirty || !terrain) return;
+    const d = terrDirty; terrDirty = null;
+    const pos = terrain.geometry.attributes.position, Hm = curMap.H;
+    for(let j=Math.max(0,d.j0); j<=Math.min(GRID_N-1,d.j1); j++) for(let i=Math.max(0,d.i0); i<=Math.min(GRID_N-1,d.i1); i++){ const k = j*GRID_N + i; pos.setY(k, Hm[k]); }
+    pos.needsUpdate = true; terrain.geometry.computeVertexNormals(); terrain.geometry.computeBoundingSphere();
+    G.refreshHeightTexture(curMap);
+    dirtyM = true;
+  }
+
+  // ---------------------------------------------------------------- kamera: volný let
+  const cam = { x:-60, y:120, z:180, yaw:0, pitch:-0.6, speed:40 };
+  const keys = new Set();
+  let look = false, panM = null, active = false;
+  function home(){ Object.assign(cam, { x:0, y:330, z:250, yaw:0, pitch:-0.92 }); }
+  function top(){ Object.assign(cam, { x:0, y:520, z:0.01, yaw:0, pitch:-1.5607 }); }
+  function focus(x, z, r = 10){
+    const h = curMap ? Math.max(WATER_Y, curMap.height(x, z)) : 0, dist = Math.max(28, r*2.6);
+    cam.pitch = -0.55; const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+    cam.x = x - fx*dist*Math.cos(cam.pitch); cam.z = z - fz*dist*Math.cos(cam.pitch); cam.y = h + dist*Math.sin(-cam.pitch) + 2;
+  }
+  const cvs = renderer.domElement;
+  cvs.addEventListener('contextmenu', e=>e.preventDefault());
+  const typing = e=>e.target.closest?.('input,textarea,select');
+  addEventListener('keydown', e=>{
+    if(!active || typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','ShiftLeft','ShiftRight'].includes(e.code)){ keys.add(e.code); if(e.code.startsWith('Key')) e.preventDefault(); }
+    if(e.code === 'KeyF'){ const o = S.sel?.o; if(o){ const p = S.sel.kind === 'patrol' ? { x:o.patrol[S.sel.pi][0], z:o.patrol[S.sel.pi][1] } : S.sel.kind === 'hut' ? { x:(o.x1 + o.x2)/2, z:(o.z1 + o.z2)/2 } : o; focus(p.x, p.z, p.r); } }
+    if(e.code === 'Home'){ top(); e.preventDefault(); }
+  });
+  addEventListener('keyup', e=>keys.delete(e.code));
+  addEventListener('blur', ()=>{ keys.clear(); look = false; });
+
+  // ---------------------------------------------------------------- kam míří kurzor
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  let mouse = null;      // [sx, sy] v pixelech plátna
+  function groundAt(sx, sy){
+    if(!curMap) return null;
+    const r = cvs.getBoundingClientRect(); ndc.set(sx/r.width*2 - 1, -(sy/r.height)*2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const o = ray.ray.origin, d = ray.ray.direction, hgt = (x, z)=>Math.abs(x) <= MAP_HALF && Math.abs(z) <= MAP_HALF ? curMap.height(x, z) : -50;
+    let t0 = 0, step = 1.5, prev = o.y - hgt(o.x, o.z);
+    if(prev < 0) return null;
+    for(let t=step; t<3000; t+=step){
+      const x = o.x + d.x*t, y = o.y + d.y*t, z = o.z + d.z*t;
+      if(Math.abs(x) > MAP_HALF + 400 || Math.abs(z) > MAP_HALF + 400 || y < -60) return null;
+      const f = y - hgt(x, z);
+      if(f < 0){ let a = t0, b = t;      // dohledat přesně půlením
+        for(let k=0;k<18;k++){ const m = (a + b)/2, fx = o.y + d.y*m - hgt(o.x + d.x*m, o.z + d.z*m); if(fx > 0) a = m; else b = m; }
+        const tt = (a + b)/2, X = o.x + d.x*tt, Z = o.z + d.z*tt;
+        if(Math.abs(X) > MAP_HALF || Math.abs(Z) > MAP_HALF) return null;
+        return { x:X, z:Z, y:o.y + d.y*tt, dist:tt }; }
+      t0 = t; prev = f; step = Math.min(6, 1.5 + t*0.01);
+    }
+    return null;
+  }
+  // značky na obrazovce: nejbližší do 18 px vyhrává (jednotka, cíl, bod trasy…), jinak se hledá na zemi
+  const _v = new THREE.Vector3();
+  function pickScreen(sx, sy){
+    const r = cvs.getBoundingClientRect(); let best = null, bd = 18;
+    for(const m of pickables){
+      _v.set(m.x, m.y, m.z).project(camera); if(_v.z > 1) continue;
+      const px = (_v.x + 1)/2*r.width, py = (1 - _v.y)/2*r.height, d = Math.hypot(px - sx, py - sy);
+      if(d < bd){ bd = d; best = m.res; }
+    }
+    return best;
+  }
+  const local = e=>{ const r = cvs.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  cvs.addEventListener('pointerdown', e=>{
+    if(!active || H.busy()) return;
+    cvs.focus(); cvs.setPointerCapture(e.pointerId);
+    const [sx, sy] = local(e); mouse = [sx, sy];
+    if(e.button === 2){ look = true; cvs.requestPointerLock?.(); return; }
+    if(e.button === 1){ panM = [sx, sy]; e.preventDefault(); return; }
+    if(e.button !== 0) return;
+    const g = groundAt(sx, sy);
+    const pre = (S.tool === 'select' || S.tool === 'delete') ? pickScreen(sx, sy) : null;
+    if(!g && !pre) return;
+    S.pickR = g ? clamp(g.dist*0.03, 0.8, 30) : 3;
+    const x = g ? g.x : pre.o?.x ?? 0, z = g ? g.z : pre.o?.z ?? 0;
+    H.down(x, z, pre || undefined);
+  });
+  cvs.addEventListener('pointermove', e=>{
+    if(!active) return;
+    if(look){ cam.yaw -= e.movementX*0.0028; cam.pitch = clamp(cam.pitch - e.movementY*0.0028, -1.56, 1.2); return; }
+    const [sx, sy] = local(e); mouse = [sx, sy];
+    if(panM){ const dx = sx - panM[0], dy = sy - panM[1]; panM = [sx, sy]; const k = Math.max(0.05, cam.y/500);
+      const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); cam.x -= rx*dx*k; cam.z -= rz*dx*k; cam.y += dy*k; return; }
+    hoverMove();
+  });
+  function hoverMove(){
+    if(!mouse) return;
+    const g = groundAt(mouse[0], mouse[1]);
+    if(g){ S.pickR = clamp(g.dist*0.03, 0.8, 30); H.move(g.x, g.z); } else if(!H.stroking()) H.setHover(null);
+  }
+  const endBtn = e=>{
+    if(e.button === 2 || look){ look = false; if(document.pointerLockElement === cvs) document.exitPointerLock(); return; }
+    if(e.button === 1){ panM = null; return; }
+    if(e.button === 0) H.up();
+  };
+  cvs.addEventListener('pointerup', e=>{ if(active) endBtn(e); });
+  cvs.addEventListener('pointerleave', ()=>{ if(!H.stroking()){ mouse = null; H.setHover(null); dirtyRing = true; } });
+  cvs.addEventListener('wheel', e=>{
+    if(!active) return; e.preventDefault();
+    if(e.shiftKey && H.isBrush()){ H.brushWheel(e.deltaY); return; }
+    if(look){ cam.speed = clamp(cam.speed*(e.deltaY > 0 ? 0.8 : 1.25), 4, 400); flash(`Rychlost letu ${Math.round(cam.speed)} m/s`); return; }
+    // dopředu / dozadu po směru pohledu, krok podle výšky nad terénem
+    const hNow = curMap ? cam.y - Math.max(WATER_Y, curMap.height(clamp(cam.x, -MAP_HALF, MAP_HALF), clamp(cam.z, -MAP_HALF, MAP_HALF))) : 50;
+    const st = clamp(hNow*0.18, 1.2, 60)*(e.deltaY > 0 ? -1 : 1);
+    const cp = Math.cos(cam.pitch); cam.x += -Math.sin(cam.yaw)*cp*st; cam.z += -Math.cos(cam.yaw)*cp*st; cam.y += Math.sin(cam.pitch)*st;
+    hoverMove();
+  }, { passive:false });
+  const flashEl = document.createElement('div'); flashEl.style.cssText = 'position:absolute;left:50%;top:14px;transform:translateX(-50%);font:500 12px var(--mono);background:rgba(0,0,0,.6);padding:5px 10px;pointer-events:none;display:none;';
+  view.appendChild(flashEl); let flashT = 0;
+  function flash(t){ flashEl.textContent = t; flashEl.style.display = ''; clearTimeout(flashT); flashT = setTimeout(()=>flashEl.style.display = 'none', 1200); }
+
+  // ---------------------------------------------------------------- značky editoru (body, jednotky, spouštěče…)
+  const marks = new THREE.Group(); scene.add(marks);
+  let pickables = [], dirtyM = true, dirtyRing = true;
+  const labelCache = new Map();
+  function labelTex(text, col){
+    const key = text + '|' + col; let t = labelCache.get(key); if(t) return t;
+    const c = document.createElement('canvas'), g = c.getContext('2d'), f = '500 26px IBM Plex Mono, Consolas, monospace';
+    g.font = f; const w = Math.ceil(g.measureText(text).width) + 20; c.width = w; c.height = 40;
+    g.font = f; g.fillStyle = 'rgba(0,0,0,.62)'; g.fillRect(0, 0, w, 40); g.fillStyle = col; g.textBaseline = 'middle'; g.fillText(text, 10, 21);
+    t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.userData.aspect = w/40;
+    if(labelCache.size > 400){ for(const v of labelCache.values()) v.dispose(); labelCache.clear(); }
+    labelCache.set(key, t); return t;
+  }
+  function label(text, col, x, y, z, sz = 0.028){
+    const t = labelTex(text, col), m = new THREE.SpriteMaterial({ map:t, depthTest:false, sizeAttenuation:false, transparent:true, fog:false });
+    const s = new THREE.Sprite(m); s.scale.set(sz*t.userData.aspect*1.6, sz*1.6, 1); s.center.set(0.5, 0); s.position.set(x, y, z); s.renderOrder = 20; marks.add(s); return s;
+  }
+  const ghw = (x, z)=>curMap ? Math.max(WATER_Y, curMap.height(x, z)) : 0;
+  const matCache = new Map();
+  const mat = (col, o = {})=>{ const k = col + JSON.stringify(o); let m = matCache.get(k); if(!m){ m = new THREE.MeshBasicMaterial({ color:col, transparent:true, opacity:o.op ?? 1, depthWrite:false, depthTest:false, side:o.side ?? THREE.FrontSide, fog:false }); /* značky jsou vidět i skrz koruny stromů */ matCache.set(k, m); } return m; };
+  const lmat = (col, o = {})=>{ const k = 'L' + col + JSON.stringify(o); let m = matCache.get(k); if(!m){ m = o.dash ? new THREE.LineDashedMaterial({ color:col, dashSize:o.dash, gapSize:o.dash*0.7, depthTest:o.depth ?? false, fog:false, transparent:true, opacity:o.op ?? 1 }) : new THREE.LineBasicMaterial({ color:col, depthTest:o.depth ?? false, fog:false, transparent:true, opacity:o.op ?? 1 }); matCache.set(k, m); } return m; };
+  const GEO = {
+    pole:new THREE.CylinderGeometry(0.12, 0.12, 1, 6).translate(0, 0.5, 0),
+    dia:new THREE.OctahedronGeometry(1), cone:new THREE.ConeGeometry(0.9, 2.2, 4), box:new THREE.BoxGeometry(1, 1, 1), sph:new THREE.SphereGeometry(1, 12, 8),
+    cyl:new THREE.CylinderGeometry(1, 1, 1, 48, 1, true).translate(0, 0.5, 0), flag:new THREE.PlaneGeometry(1.6, 1).translate(0.8, 0, 0),
+    arrow:new THREE.ConeGeometry(1, 2.6, 3).rotateX(-Math.PI/2),
+  };
+  // kruh po terénu (spouštěče, cíle, vykácení, štětec)
+  function ringPts(x, z, r, lift = 0.35, n = 0){
+    n = n || clamp(Math.round(r*3), 24, 160); const pts = [];
+    for(let i=0;i<=n;i++){ const a = i/n*Math.PI*2, px = x + Math.cos(a)*r, pz = z + Math.sin(a)*r; pts.push(new THREE.Vector3(px, ghw(px, pz) + lift, pz)); }
+    return pts;
+  }
+  function ring(x, z, r, col, o = {}){ const g = new THREE.BufferGeometry().setFromPoints(ringPts(x, z, r, o.lift ?? 0.35)); const l = new THREE.Line(g, lmat(col, o)); if(o.dash) l.computeLineDistances(); l.renderOrder = 10; marks.add(l); return l; }
+  function line(pts, col, o = {}){ const g = new THREE.BufferGeometry().setFromPoints(pts); const l = new THREE.Line(g, lmat(col, o)); if(o.dash) l.computeLineDistances(); l.renderOrder = 10; marks.add(l); return l; }
+  function mesh(geo, m, x, y, z, s = 1){ const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.scale.setScalar(s); o.renderOrder = 11; o.userData.ss = 1; marks.add(o); return o; }
+  // čára po terénu mezi dvěma body (hlídkové trasy)
+  function groundPath(list, lift = 0.6){ const pts = []; for(let i=0;i<list.length-1;i++){ const [ax, az] = list[i], [bx, bz] = list[i+1], n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az)/3));
+    for(let k=0;k<n;k++){ const t = k/n, x = ax + (bx - ax)*t, z = az + (bz - az)*t; pts.push(new THREE.Vector3(x, ghw(x, z) + lift, z)); } }
+    const [lx, lz] = list[list.length - 1]; pts.push(new THREE.Vector3(lx, ghw(lx, lz) + lift, lz)); return pts; }
+
+  const isSel = (kind, i, extra)=>S.sel && S.sel.kind === kind && (i == null || S.sel.i === i) && (extra == null || extra());
+  function buildMarks(){
+    for(const c of [...marks.children]){ marks.remove(c); if(c.geometry && !Object.values(GEO).includes(c.geometry)) c.geometry.dispose(); if(c.isSprite) c.material.dispose(); }
+    pickables = [];
+    if(!curMap) return;
+    const m = curMap, tabMap = S.tab === 'map';
+    if(tabMap){
+      // cíle, vesnice, základna, nástupy (posuvné body)
+      for(const h of H.posHandles()){
+        const on = S.sel?.kind === 'pos' && S.sel.k === h.k, y0 = ghw(h.x, h.z), big = h.k.startsWith('obj:'), col = on ? '#ffffff' : h.col;
+        const hh = big ? 9 : h.spawn ? 4.5 : 6;
+        mesh(GEO.pole, mat(col), h.x, y0, h.z).scale.set(1, hh, 1);
+        if(h.spawn) mesh(GEO.cone, mat(col), h.x, y0 + hh + 1, h.z).rotation.x = Math.PI;
+        else mesh(big ? GEO.sph : GEO.box, mat(col), h.x, y0 + hh, h.z, big ? 1.1 : 1.4);
+        label(big ? `Cíl ${h.lab}` : h.lab, on ? '#ffffff' : '#e9e2cc', h.x, y0 + hh + 2, h.z);
+        if(big) ring(h.x, h.z, C.OBJ_RADIUS, '#f07a3c', { dash:2, op:0.9 });
+        pickables.push({ x:h.x, y:y0 + hh, z:h.z, res:{ kind:'pos', k:h.k, o:h } });
+      }
+      // vykácená místa
+      for(const [x, z, r] of S.edits.clear) ring(x, z, r, '#f0a05a', { dash:1.2, op:0.7 });
+      // přidané objekty (oranžový obrys, ať je jasné, co je z editoru)
+      S.edits.add.forEach((a, i)=>{ const on = isSel('add', i), col = on ? '#ffffff' : '#f0a05a', y0 = ghw(a.x, a.z);
+        if(a.type === 'hut'){ const w = (a.w || 6)/2, d = (a.d || 5)/2; line([[-w,-d],[w,-d],[w,d],[-w,d],[-w,-d]].map(([dx, dz])=>new THREE.Vector3(a.x + dx, ghw(a.x + dx, a.z + dz) + 0.3, a.z + dz)), col); }
+        else ring(a.x, a.z, a.type === 'sandwall' ? (a.len || 4)/2 : a.type === 'rock' ? (a.r || 1.4) + 0.3 : 1.2, col);
+        mesh(GEO.pole, mat(col), a.x, y0, a.z).scale.set(1, 4.2, 1); label(C.ADD_NAME[a.type] || a.type, col, a.x, y0 + 4.6, a.z, 0.024);
+        pickables.push({ x:a.x, y:y0 + 4.2, z:a.z, res:{ kind:'add', i, o:a } }); });
+      // vybraná původní chýše nebo balvan
+      if(S.sel?.kind === 'hut'){ const h = S.sel.o; line([[h.x1,h.z1],[h.x2,h.z1],[h.x2,h.z2],[h.x1,h.z2],[h.x1,h.z1]].map(([x, z])=>new THREE.Vector3(x, ghw(x, z) + 0.4, z)), '#ffffff', { depth:false }); }
+      if(S.sel?.kind === 'rock'){ const r = S.sel.o; ring(r.x, r.z, r.r + 0.5, '#ffffff', { depth:false }); }
+    }
+    if(!tabMap || S.layers.mission) buildMission(!tabMap);
+    dirtyRing = true;
+  }
+  function buildMission(full){
+    const M = S.mission, op = full ? 1 : 0.4, add = full;      // v editoru map jen bledě a bez výběru
+    // spouštěče: průhledný válec
+    M.triggers.forEach((t, i)=>{ const on = full && isSel('trigger', i), col = on ? '#ffffff' : '#f0a05a', y0 = ghw(t.x, t.z);
+      ring(t.x, t.z, t.r, col, { dash:2, op });
+      if(full){ const c = mesh(GEO.cyl, mat('#f0a05a', { op:on ? 0.16 : 0.08, side:THREE.DoubleSide }), t.x, y0 - 1, t.z); c.scale.set(t.r, 7, t.r); }
+      label('◌ ' + (t.name || 'Spouštěč ' + (i + 1)), col, t.x, y0 + 7, t.z, 0.024);
+      if(add) pickables.push({ x:t.x, y:y0 + 7, z:t.z, res:{ kind:'trigger', i, o:t } }); });
+    // cíle: vlajka
+    M.objectives.forEach((o, i)=>{ if(o.x == null) return; const on = full && isSel('objective', i), col = on ? '#ffffff' : '#7fc45a', y0 = ghw(o.x, o.z);
+      if(o.r) ring(o.x, o.z, o.r, '#7fc45a', { op:0.8*op });
+      mesh(GEO.pole, mat(col), o.x, y0, o.z).scale.set(1, 5, 1); const f = mesh(GEO.flag, mat(col, { side:THREE.DoubleSide }), o.x, y0 + 4.4, o.z); f.scale.set(1.3, 1.1, 1);
+      label(`${i + 1}. ${o.text || C.OBJ_T[o.type]}`, '#a9d98a', o.x, y0 + 5.8, o.z, 0.024);
+      if(add) pickables.push({ x:o.x, y:y0 + 4.5, z:o.z, res:{ kind:'objective', i, o } }); });
+    // hlídkové trasy
+    M.units.forEach((u, i)=>{ if(!u.patrol?.length) return; const col = C.TEAM_COL[u.team];
+      line(groundPath([[u.x, u.z], ...u.patrol]), col, { dash:1.2, op });
+      u.patrol.forEach((p, pi)=>{ const on = full && S.sel?.kind === 'patrol' && S.sel.o === u && S.sel.pi === pi, y0 = ghw(p[0], p[1]);
+        mesh(GEO.box, mat(on ? '#ffffff' : col), p[0], y0 + 0.6, p[1], 0.7);
+        if(add) pickables.push({ x:p[0], y:y0 + 0.6, z:p[1], res:{ kind:'patrol', i, pi, o:u } }); }); });
+    // jednotky: kosočtverec nad zemí, počet a jméno
+    M.units.forEach((u, i)=>{ const on = full && (isSel('unit', i) || (S.sel?.kind === 'patrol' && S.sel.o === u)), col = on ? '#ffffff' : C.TEAM_COL[u.team], y0 = ghw(u.x, u.z);
+      mesh(GEO.pole, mat(col), u.x, y0, u.z).scale.set(1, 3, 1);
+      mesh(u.team === 'civ' ? GEO.sph : GEO.dia, mat(col), u.x, y0 + 3.6, u.z, 0.9);
+      if(u.spawn === 'trigger') ring(u.x, u.z, 2.2, '#f0a05a', { dash:0.6 });
+      label(`${u.name || u.id} ×${u.count || 1}`, C.TEAM_COL[u.team], u.x, y0 + 4.8, u.z, 0.024);
+      if(add) pickables.push({ x:u.x, y:y0 + 3.6, z:u.z, res:{ kind:'unit', i, o:u } }); });
+    // předměty
+    M.items.forEach((it, i)=>{ const on = full && isSel('item', i), y0 = ghw(it.x, it.z);
+      mesh(GEO.box, mat(on ? '#ffffff' : '#d8c49a'), it.x, y0 + 0.6, it.z, 0.9); label(C.ITEMS[it.type] || it.type, '#d8c49a', it.x, y0 + 1.4, it.z, 0.022);
+      if(add) pickables.push({ x:it.x, y:y0 + 0.6, z:it.z, res:{ kind:'item', i, o:it } }); });
+    // start hráče: žlutá šipka ve směru natočení
+    { const p = M.player, on = full && S.sel?.kind === 'player', y0 = ghw(p.x, p.z), col = on ? '#ffffff' : '#ffd23a';
+      mesh(GEO.pole, mat(col), p.x, y0, p.z).scale.set(1, 2.5, 1);
+      const a = mesh(GEO.arrow, mat(col), p.x, y0 + 3, p.z, 0.9); a.rotation.y = (p.yaw || 0);
+      label('START HRÁČE', '#ffd23a', p.x, y0 + 4.4, p.z, 0.024);
+      if(add) pickables.push({ x:p.x, y:y0 + 3, z:p.z, res:{ kind:'player', o:p } }); }
+  }
+  // štětec (kruh pod kurzorem)
+  let brushRing = null, brushIn = null;
+  function updateRing(){
+    const hv = H.hover(), show = hv && H.isBrush();
+    if(!show){ if(brushRing){ brushRing.visible = false; brushIn.visible = false; } return; }
+    const r = H.brushR(), col = S.tool === 'lower' ? '#9fc4e0' : S.tool === 'clear' ? '#f0a05a' : '#ffffff';
+    if(!brushRing){ brushRing = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color:'#fff', depthTest:false, fog:false })); brushIn = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color:'#fff', depthTest:false, fog:false, transparent:true, opacity:0.35 })); brushRing.renderOrder = brushIn.renderOrder = 30; scene.add(brushRing, brushIn); }
+    brushRing.geometry.setFromPoints(ringPts(hv[0], hv[1], r, 0.25, 72)); brushIn.geometry.setFromPoints(ringPts(hv[0], hv[1], r*0.5, 0.25, 48));
+    brushRing.material.color.set(col); brushIn.material.color.set(col); brushRing.visible = brushIn.visible = true;
+  }
+
+  // ---------------------------------------------------------------- smyčka
+  let last = performance.now(), raf = 0;
+  function frame(now){
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min(0.1, (now - last)/1000); last = now;
+    // let
+    let mx = 0, my = 0, mz = 0;
+    if(keys.has('KeyW')) mz -= 1; if(keys.has('KeyS')) mz += 1; if(keys.has('KeyA')) mx -= 1; if(keys.has('KeyD')) mx += 1; if(keys.has('KeyE')) my += 1; if(keys.has('KeyQ')) my -= 1;
+    if(mx || my || mz){
+      const sp = cam.speed*(keys.has('ShiftLeft') || keys.has('ShiftRight') ? 4 : 1)*dt, cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), spi = Math.sin(cam.pitch);
+      // dopředu = směr pohledu (i nahoru / dolů), do stran vodorovně
+      cam.x += (-sy*cp*-mz + cy*mx)*sp; cam.z += (-cy*cp*-mz - sy*mx)*sp; cam.y += (spi*-mz + my)*sp;
+      hoverMove();
+    }
+    cam.x = clamp(cam.x, -MAP_HALF - 300, MAP_HALF + 300); cam.z = clamp(cam.z, -MAP_HALF - 300, MAP_HALF + 300);
+    if(curMap){ const g = Math.max(WATER_Y, Math.abs(cam.x) <= MAP_HALF && Math.abs(cam.z) <= MAP_HALF ? curMap.height(cam.x, cam.z) : -5) + 1.2; if(cam.y < g) cam.y = g; }
+    cam.y = Math.min(cam.y, 900);
+    camera.position.set(cam.x, cam.y, cam.z); camera.rotation.set(cam.pitch, cam.yaw, 0);
+    W.shared.time.value = now/1000; G.shared2.time.value = now/1000;
+    flushTerrain();
+    if(dirtyM){ dirtyM = false; buildMarks(); for(const o of marks.children) if(o.userData.ss) o.userData.s0 = o.scale.clone(); }
+    // značky rostou se vzdáleností, ať jsou vidět i z výšky (tyčky jen do šířky, výška zůstává v metrech)
+    for(const o of marks.children){ const s0 = o.userData.s0; if(!s0) continue; const k = Math.max(1, camera.position.distanceTo(o.position)/45);
+      if(o.geometry === GEO.pole) o.scale.set(s0.x*k, s0.y, s0.z*k); else o.scale.copy(s0).multiplyScalar(k); }
+    for(const c of world.children) if(c.userData.veg) c.visible = S.layers.trees !== false;      // vrstva Stromy: pod korunami se líp upravuje
+    updateRing();
+    renderer.render(scene, camera);
+  }
+  function resize(){ const w = view.clientWidth, h = view.clientHeight; if(!w || !h) return; renderer.setSize(w, h); camera.aspect = w/h; camera.updateProjectionMatrix(); }
+  new ResizeObserver(resize).observe(view);
+
+  return {
+    setMap, terrainDirty, focus,
+    dirty(){ dirtyM = true; },
+    setActive(on){
+      active = on; cvs.style.display = on ? '' : 'none'; keys.clear();
+      if(on){ resize(); last = performance.now(); if(!raf) raf = requestAnimationFrame(frame); }
+      else if(raf){ cancelAnimationFrame(raf); raf = 0; }
+    },
+    camera, scene, cam, groundAt, pickScreen,
+  };
+}

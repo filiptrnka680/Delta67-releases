@@ -1,0 +1,245 @@
+// ===================================================================
+//  DELTA 67 — pasti (klient): modely, obrys při stavění, stavba a zneškodnění (drž F)
+//  Pravidla a společná funkce umístění jsou v map.js (TRAPS, trapPlace) – stejné volá server.
+// ===================================================================
+import * as THREE from 'three';
+import { TRAPS, trapPlace, trapDist, ITEMS, CLASSES } from './map.js';
+
+const std = (c, r = 0.9, m = 0) => new THREE.MeshStandardMaterial({ color:c, roughness:r, metalness:m });
+const rnd = (a, b) => a + Math.random()*(b - a);
+
+/** Jáma s bodci: tmavý otvor, hliněný okraj, bambusové bodce a zbytky maskování (větve, listy). Počátek ve středu na zemi. */
+export function buildPit(){
+  const g = new THREE.Group();
+  const hole = new THREE.Mesh(new THREE.CircleGeometry(0.58, 24).rotateX(-Math.PI/2), new THREE.MeshBasicMaterial({ color:'#0a0704', polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-4 }));
+  hole.position.y = 0.035; g.add(hole);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.61, 0.075, 7, 26).rotateX(Math.PI/2), std('#4d3b27')); rim.scale.y = 0.55; rim.position.y = 0.03; g.add(rim);
+  const mS = std('#c9b27a', 0.7), tip = std('#8d7748', 0.7);
+  for(let i=0;i<17;i++){ const a = i*2.4, r = 0.06 + (i % 6)*0.08, h = rnd(0.32, 0.46);
+    const s = new THREE.Mesh(new THREE.ConeGeometry(0.024, h, 6), i % 3 ? mS : tip); s.position.set(Math.cos(a)*r, 0.02 + h/2 - 0.1, Math.sin(a)*r); s.rotation.set(rnd(-0.12, 0.12), 0, rnd(-0.12, 0.12)); g.add(s); }
+  const mT = std('#4a3a26');
+  for(let i=0;i<4;i++){ const st = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 1.25, 5).rotateZ(Math.PI/2), mT); st.position.y = 0.075 + i*0.004; st.rotation.y = i*0.8 + 0.3; g.add(st); }
+  const leaf = [new THREE.MeshStandardMaterial({ color:'#3c4722', roughness:1, side:THREE.DoubleSide }), new THREE.MeshStandardMaterial({ color:'#56461f', roughness:1, side:THREE.DoubleSide }), new THREE.MeshStandardMaterial({ color:'#4a5527', roughness:1, side:THREE.DoubleSide })];
+  for(let i=0;i<9;i++){ const l = new THREE.Mesh(new THREE.CircleGeometry(1, 7).scale(rnd(0.14, 0.24), rnd(0.05, 0.085), 1).rotateX(-Math.PI/2), leaf[i % 3]); const a = i*1.9;
+    l.position.set(Math.cos(a)*rnd(0.2, 0.5), 0.09 + i*0.003, Math.sin(a)*rnd(0.2, 0.5)); l.rotation.y = rnd(0, 6.28); l.rotation.z = rnd(-0.15, 0.15); g.add(l); }
+  g.traverse(o=>{ if(o.isMesh){ o.castShadow = false; o.receiveShadow = true; } });
+  return g;
+}
+/** Nástražný drát: dva kolíky, drát 20 cm nad zemí a granát přivázaný u prvního kolíku. Body a, b = [x, y, z] ve světě. */
+/** v57 ostnatý drát ženisty: smyčky mezi dvěma kůly (stejný vzhled jako drát kolem základny). */
+export function buildBarb(a, b){
+  const g = new THREE.Group(), wood = std('#5d4a30'), met = std('#3b3d3a', 0.5, 0.8), A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), d = B.clone().sub(A), len = d.length(), n = Math.max(4, Math.round(len/0.3)), ry = Math.atan2(-d.z, d.x);
+  for(const p of [A, B]){ const s = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 1.0, 6), wood); s.position.set(p.x, p.y + 0.45, p.z); g.add(s); }
+  const coil = new THREE.TorusGeometry(0.45, 0.009, 3, 22), im = new THREE.InstancedMesh(coil, met, n + 1), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
+  for(let i = 0; i <= n; i++){ const p = A.clone().addScaledVector(d, i/n); q.setFromEuler(new THREE.Euler(0, ry + Math.PI/2, (i % 2)*0.25)); m4.compose(p.setY(p.y + 0.42), q, one); im.setMatrixAt(i, m4); }
+  g.add(im); return g;
+}
+export function buildWire(a, b){
+  const g = new THREE.Group(), wood = std('#6b5334'), A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), H = 0.2;
+  for(const [p, lean] of [[A, 0.12], [B, -0.12]]){ const s = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.026, 0.44, 6), wood); s.position.set(p.x, p.y + 0.18, p.z); s.rotation.z = lean; g.add(s); }
+  const p0 = A.clone().setY(A.y + H), p1 = B.clone().setY(B.y + H), d = p1.clone().sub(p0), len = d.length();
+  const w = new THREE.Mesh(new THREE.CylinderGeometry(0.0028, 0.0028, len, 4), new THREE.MeshBasicMaterial({ color:'#8f8c7a', transparent:true, opacity:0.75 }));
+  w.position.copy(p0).addScaledVector(d, 0.5); w.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize()); g.add(w);
+  const n = new THREE.Group(), body = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.1, 10), std('#3d4430', 0.6, 0.5)), fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.011, 0.035, 8), std('#77786f', 0.45, 0.8));
+  fuse.position.y = 0.066; n.add(body, fuse); n.position.copy(p0).addScaledVector(d.clone().normalize(), 0.05); n.position.y -= 0.06; n.rotation.z = 0.25; g.add(n);
+  g.traverse(o=>{ if(o.isMesh) o.castShadow = false; });
+  return g;
+}
+/** Mina Claymore: prohnutá krabička na nožkách, čelem k −z (tam míří). */
+export function buildClay(){
+  const g = new THREE.Group(), m = std('#49522f', 0.75), leg = std('#2e3222', 0.6, 0.4);
+  for(let i=-2;i<=2;i++){ const b = new THREE.Mesh(new THREE.BoxGeometry(0.047, 0.09, 0.034), m); b.position.set(i*0.045, 0.13, -0.012 + Math.abs(i)*0.011); b.rotation.y = -i*0.13; g.add(b); }
+  for(const sx of [-0.07, 0.07]) for(const sz of [-0.03, 0.035]){ const l = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.12, 5), leg); l.position.set(sx, 0.045, sz); l.rotation.x = sz > 0 ? -0.35 : 0.35; g.add(l); }
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.02, 6), leg); cap.position.set(0.04, 0.185, 0); g.add(cap);
+  g.traverse(o=>{ if(o.isMesh) o.castShadow = false; }); return g;
+}
+/** Nálož C-4: dva bloky v plátně stažené páskou, rozbuška s drátem. */
+export function buildC4(){
+  const g = new THREE.Group(), m = std('#77704c', 0.9), tape = std('#22231c', 0.7), det = std('#8d8f88', 0.4, 0.8);
+  for(const y of [0.03, 0.085]){ const b = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.12), m); b.position.y = y; g.add(b); }
+  for(const x of [-0.07, 0.07]){ const t = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.118, 0.126), tape); t.position.set(x, 0.058, 0); g.add(t); }
+  const d = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.07, 8).rotateZ(Math.PI/2), det); d.position.set(0, 0.118, 0.02); g.add(d);
+  const w = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.22, 4).rotateX(Math.PI/2), tape); w.position.set(0.035, 0.1, 0.13); w.rotation.x = 0.35; g.add(w);
+  g.traverse(o=>{ if(o.isMesh) o.castShadow = false; }); return g;
+}
+/** Svazek TNT: šest válečků stažených provazem, budík jako časovač. */
+export function buildTnt(){
+  const g = new THREE.Group(), m = std('#8a2f22', 0.8), rope = std('#b9a57a', 0.9), cl = std('#b8b3a0', 0.4, 0.7);
+  for(let i=0;i<6;i++){ const a = i*1.047, r = i ? 0.045 : 0; const s = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.22, 8).rotateZ(Math.PI/2), m); s.position.set(0, 0.05 + (i ? Math.sin(a)*r + 0.02 : 0.02), i ? Math.cos(a)*r : 0); g.add(s); }
+  for(const x of [-0.06, 0.06]){ const t = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.006, 5, 14).rotateY(Math.PI/2), rope); t.position.set(x, 0.07, 0); g.add(t); }
+  const c = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 12).rotateX(Math.PI/2), cl); c.position.set(0, 0.16, 0); g.add(c);
+  g.traverse(o=>{ if(o.isMesh) o.castShadow = false; }); return g;
+}
+/** Roznětka (jen pro ikonu). */
+export function buildDetonator(){
+  const g = new THREE.Group(), m = std('#4a5230', 0.7), k = std('#2a2c22', 0.5, 0.5);
+  const b = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.13, 0.035), m); g.add(b);
+  const l = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.012), k); l.position.set(0, 0.02, 0.04); l.rotation.x = -0.35; g.add(l);
+  const c = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.03, 8), k); c.position.y = 0.078; g.add(c);
+  const w = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.004, 5, 14, 4.2), k); w.position.set(0.045, 0.1, 0); g.add(w); return g;
+}
+/** Dalekohled (jen pro ikonu). */
+export function buildBinoc(){
+  const g = new THREE.Group(), m = std('#30332a', 0.55, 0.3), gl = std('#7f97a8', 0.15, 0.9), st = std('#5a4a32', 0.9);
+  for(const x of [-0.04, 0.04]){ const t = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.024, 0.1, 14).rotateX(Math.PI/2), m); t.position.set(x, 0, 0); g.add(t);
+    const e = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.05, 12).rotateX(Math.PI/2), m); e.position.set(x*0.8, 0, 0.07); g.add(e);
+    const l = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.027, 0.004, 14).rotateX(Math.PI/2), gl); l.position.set(x, 0, -0.051); g.add(l); }
+  const br = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.018, 0.04), m); br.position.set(0, 0.012, 0.01); g.add(br);
+  const strap = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.004, 5, 18, Math.PI), st); strap.position.set(0, 0.0, 0.06); strap.rotation.x = -1.2; g.add(strap); return g;
+}
+// značka pro vlastní stranu: oranžový trojúhelník s vykřičníkem nad pastí
+let markTex = null;
+function markSprite(){
+  if(!markTex){ const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+    x.beginPath(); x.moveTo(32, 6); x.lineTo(60, 56); x.lineTo(4, 56); x.closePath(); x.fillStyle = 'rgba(20,14,6,.82)'; x.fill(); x.lineWidth = 5; x.strokeStyle = '#f07a3c'; x.stroke();
+    x.fillStyle = '#f07a3c'; x.font = '800 30px sans-serif'; x.textAlign = 'center'; x.fillText('!', 32, 50); markTex = new THREE.CanvasTexture(c); markTex.colorSpace = THREE.SRGBColorSpace; }
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map:markTex, transparent:true, depthTest:false, fog:false, opacity:0.9 })); s.scale.setScalar(0.34); s.renderOrder = 8; return s;
+}
+
+export function createTraps({ scene, map, me, send, A, puff, keyDown }){
+  const list = new Map();
+  let place = null, lastPl = null, build = null, defuse = null, note = '', noteT = 0, digAt = 0, bar = null;
+  const say = (t, ms = 2400)=>{ note = t; noteT = performance.now() + ms; };
+  const r2 = v => +v.toFixed(2);
+  const groundY = (x, z, t)=> t.tun ? t.y : map.surface(x, z, t.y + 0.5).y;
+
+  // ---- obrys při stavění
+  const gMat = new THREE.MeshBasicMaterial({ color:'#58e070', transparent:true, opacity:0.8, depthTest:false, fog:false, side:THREE.DoubleSide });
+  const ghost = new THREE.Group(); ghost.visible = false; ghost.renderOrder = 9; scene.add(ghost);
+  const gRing = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.63, 30).rotateX(-Math.PI/2), gMat), gDisc = new THREE.Mesh(new THREE.CircleGeometry(0.5, 30).rotateX(-Math.PI/2), new THREE.MeshBasicMaterial({ color:'#58e070', transparent:true, opacity:0.18, depthTest:false, fog:false }));
+  const gLine = new THREE.Mesh(new THREE.BoxGeometry(1, 0.025, 0.025), gMat), gP1 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.4, 8), gMat), gP2 = gP1.clone();
+  for(const o of [gRing, gDisc, gLine, gP1, gP2]){ o.renderOrder = 9; ghost.add(o); }
+  function drawGhost(k, pl){
+    const okCol = pl.ok ? '#58e070' : '#ff5040'; gMat.color.set(okCol); gDisc.material.color.set(okCol);
+    const pit = k !== 'wire' && k !== 'barb', sc = k === 'pit' ? 1 : 0.42; gRing.visible = gDisc.visible = pit; gLine.visible = gP1.visible = gP2.visible = !pit; gRing.scale.setScalar(sc); gDisc.scale.setScalar(sc);
+    if(pit){ gRing.position.set(pl.x, pl.y + 0.06, pl.z); gDisc.position.copy(gRing.position);
+      if(k === 'clay'){ const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw); gLine.visible = true; gLine.position.set(pl.x + fx*0.95, pl.y + 0.1, pl.z + fz*0.95); gLine.scale.x = 1.5; gLine.rotation.y = Math.atan2(-fz, fx); }      // kam mina míří
+      return; }
+    // drát: když místo nevyhovuje, ukáže se aspoň krátká červená čára napříč
+    const rx = Math.cos(me.yaw), rz = -Math.sin(me.yaw), a = pl.a || [pl.x - rx*0.75, pl.z - rz*0.75], b = pl.b || [pl.x + rx*0.75, pl.z + rz*0.75], y = pl.y + 0.2;
+    gLine.position.set((a[0] + b[0])/2, y, (a[1] + b[1])/2); gLine.scale.x = Math.hypot(b[0] - a[0], b[1] - a[1]); gLine.rotation.y = Math.atan2(-(b[1] - a[1]), b[0] - a[0]);
+    gP1.position.set(a[0], y - 0.05, a[1]); gP2.position.set(b[0], y - 0.05, b[1]);
+  }
+
+  // ---- pasti ve světě
+  function add(d){
+    const [id, k, x, y, z, tun, a, b, by, team] = d; if(list.has(id)) return;
+    const t = { id, k, x, y, z, tun:!!tun, a:a || null, b:b || null, by, team, seen:false };
+    if(k === 'pit'){ t.g = buildPit(); t.g.position.set(x, y, z);
+      if(!t.tun){ const e = 0.5, n = new THREE.Vector3(groundY(x - e, z, t) - groundY(x + e, z, t), 2*e, groundY(x, z - e, t) - groundY(x, z + e, t)).normalize(); t.g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n); }
+      t.g.rotateY(id*1.7); }
+    else if(k === 'barb'){ t.g = buildBarb([a[0], groundY(a[0], a[1], t), a[1]], [b[0], groundY(b[0], b[1], t), b[1]]); t.seen = true; }      // ostnatý drát je vidět vždycky
+    else if(k === 'wire') t.g = buildWire([a[0], groundY(a[0], a[1], t), a[1]], [b[0], groundY(b[0], b[1], t), b[1]]);
+    else { t.g = k === 'clay' ? buildClay() : k === 'tnt' ? buildTnt() : buildC4(); t.g.position.set(x, y, z); t.g.rotation.y = d[10] || 0; }
+    t.mark = markSprite(); t.mark.position.set(x, y + 0.75, z); t.g.visible = t.mark.visible = false;
+    scene.add(t.g, t.mark); list.set(id, t);
+  }
+  function remove(id){ const t = list.get(id); if(!t) return null; scene.remove(t.g, t.mark); list.delete(id); return t; }
+  function clear(){ for(const id of [...list.keys()]) remove(id); }
+
+  function onMsg(m){
+    if(m.t === 'traps'){ clear(); for(const d of m.list || []) add(d); }
+    else if(m.t === 'trap') add(m.d);
+    else if(m.t === 'untrap'){
+      const t = remove(m.id); if(!t) return;
+      const p = new THREE.Vector3(t.x, t.y + 0.15, t.z), dist = Math.hypot(t.x - me.pos.x, t.z - me.pos.z), here = t.tun === !!me.inTunnel;
+      if(m.why === 'sprung'){ if(here){ puff(p, 'dirt'); puff(p, 'wood'); if(dist < 40) A.impact('wood', dist); } if(t.team === me.team && here && dist < 60) say('Past sklapla – někdo spadl do jámy'); }
+      else if(m.why === 'defused'){ if(m.by === me.id){ A.pickup(true); say('Past je zneškodněná'); } else if(t.by === me.id) say('Nepřítel ti zneškodnil past'); }
+      else if(m.why === 'blown' && here) puff(p, 'dirt');
+      if(defuse && defuse.id === m.id) defuse = null;
+    }
+    else if(m.t === 'tb'){
+      build = null;
+      if(m.ok && m.k === 'barb'){ A.pickup(true); say(m.left > 0 ? `Drát je natažený · zbývá ${m.left}×` : 'Drát je natažený · další přiveze vrtulník'); place = null; }
+      else if(m.ok){ A.pickup(true); say(m.left > 0 ? `Past je položená · zbývá ${m.left}×` : 'Past je položená · tenhle druh ti došel'); place = null; }      // další past: znovu klávesa slotu
+      else { A.click(500, 0.06, 0.2); say(m.why ? 'Past nejde postavit: ' + m.why : 'Stavba přerušena'); }
+    }
+    else if(m.t === 'limp'){ me.limpUntil = performance.now() + (m.s || 5)*1000; say('Šlápl jsi do jámy s bodci – kulháš', 3200); }
+    else return false;
+    return true;
+  }
+
+  function stop(){ if(build){ send({ t:'tbuild', on:0 }); build = null; } if(defuse){ send({ t:'tdef', on:0 }); defuse = null; } }
+  function cancel(){ stop(); place = null; ghost.visible = false; }
+  /** Klávesa slotu / dvojklik v inventáři: vzít past do ruky (obrys), podruhé schovat. */
+  function toggle(item){
+    const it = ITEMS[item]; if(!it || it.kind !== 'trap') return;
+    if(place && place.item === item){ cancel(); return; }
+    if(!CLASSES[me.cls]?.traps || !(me.items[item] > 0)) return;      // i ukořistěné nástrahy druhé strany
+    stop(); place = { item, k:it.trap }; A.click(900, 0.04, 0.2);
+  }
+  /** Roznětka: odpálí všechny moje položené nálože C-4. */
+  function detonate(){
+    if(!me.alive) return;
+    if(![...list.values()].some(t=>t.k === 'c4' && t.by === me.id)){ A.click(500, 0.06, 0.2); say('Žádná tvoje nálož C-4 není položená'); return; }
+    A.click(2300, 0.04, 0.3); send({ t:'tdet' });
+  }
+  function defuseTarget(){
+    let best = null, bd = TRAPS.reach;
+    for(const t of list.values()){ if(t.team === me.team || !t.seen || t.tun !== !!me.inTunnel) continue; const d = trapDist(t, me.pos.x, me.pos.z); if(d < bd){ bd = d; best = t; } }
+    return best;
+  }
+  /** F stisknuto / puštěno. Vrací true, když si F vzaly pasti (stavba nebo zneškodnění). */
+  function keyF(down){
+    if(!down){ const was = !!(build || defuse); stop(); return was; }
+    if(!me.alive) return false;
+    if(place){
+      if(build) return true;
+      if(!lastPl || !lastPl.ok){ A.click(500, 0.06, 0.2); say('Tady past postavit nejde' + (lastPl?.why ? ': ' + lastPl.why : '')); return true; }
+      build = { k:place.k, t:0, need:TRAPS[place.k].build, x:me.pos.x, z:me.pos.z, pl:lastPl };
+      send({ t:'tbuild', on:1, k:place.k, x:r2(me.pos.x), z:r2(me.pos.z), yaw:+me.yaw.toFixed(3) }); return true;
+    }
+    const t = defuseTarget(); if(!t) return false;
+    defuse = { id:t.id, t:0, need:CLASSES[me.cls]?.traps ? TRAPS.defuseEng : TRAPS.defuse }; send({ t:'tdef', on:1, id:t.id }); return true;
+  }
+
+  function showBar(text, k){
+    if(!bar){ bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:50%;top:62%;transform:translateX(-50%);width:260px;text-align:center;z-index:30;pointer-events:none;font:500 13px var(--mono,monospace);color:#ece6d0;text-shadow:0 1px 3px #000;display:none';
+      bar.innerHTML = '<div class="t"></div><div style="height:7px;border:1px solid #ece6d0;background:rgba(0,0,0,.45);margin-top:5px"><i style="display:block;height:100%;width:0;background:#f07a3c"></i></div>'; document.body.append(bar); }
+    if(text == null){ bar.style.display = 'none'; return; }
+    bar.style.display = 'block'; bar.firstChild.textContent = text; bar.lastChild.firstChild.style.width = Math.round(Math.min(1, k)*100) + '%';
+  }
+
+  function update(dt){
+    const now = performance.now(), inT = !!me.inTunnel, eng = !!CLASSES[me.cls]?.traps;
+    for(const t of list.values()){
+      const here = t.tun === inT, mine = t.team === me.team, d = trapDist(t, me.pos.x, me.pos.z);
+      if(t.k === 'tnt' && here && d < 26 && now > (t.tickAt || 0)){ t.tickAt = now + 1000; A.clockTick && A.clockTick(0.22*(1 - d/26), (t.tk = !t.tk)); if(!mine && d < 12 && !t.seen){ t.seen = true; say('Pozor, tiká tu nálož TNT!', 2600); } }      // časovaná nálož tiká
+      if(!mine && !t.seen && here && me.alive && Math.abs(me.pos.y - t.y) < 3){
+        const range = me.sprint ? 0 : eng ? TRAPS.see.eng : (me.crouch || me.prone) ? TRAPS.see.crouch : TRAPS.see.walk;
+        if(d < range){ t.seen = true; A.click(1700, 0.05, 0.22); say(`Pozor, past: ${TRAPS[t.k].name}!`, 2600); }
+      }
+      t.g.visible = here && (mine || t.seen); t.mark.visible = here && mine && me.alive && d > 1.2 && d < 45;
+    }
+    if(place && (!me.alive || !(me.items[place.item] > 0) || !CLASSES[me.cls]?.traps || me.swim || me.onLadder)) cancel();
+    if(place){
+      lastPl = build ? build.pl : trapPlace(map, place.k, me.pos.x, me.pos.z, me.yaw, inT, [...list.values()], inT ? undefined : me.pos.y);
+      drawGhost(place.k, lastPl); ghost.visible = true;
+    } else ghost.visible = false;
+    if(build){
+      build.t += dt;
+      if(!me.alive || !keyDown('KeyF') || Math.hypot(me.pos.x - build.x, me.pos.z - build.z) > 1.0 || build.t > build.need + 1.5){ send({ t:'tbuild', on:0 }); build = null; }
+      else if(now > digAt){ digAt = now + 620; A.move('crawl', 0.7); puff(new THREE.Vector3(build.pl.x, build.pl.y + 0.1, build.pl.z), 'dirt'); }
+    }
+    if(defuse){
+      defuse.t += dt; const t = list.get(defuse.id);
+      if(!t || !me.alive || !keyDown('KeyF') || trapDist(t, me.pos.x, me.pos.z) > TRAPS.reach + 0.5 || defuse.t > defuse.need + 1.5){ send({ t:'tdef', on:0 }); defuse = null; }
+      else if(now > digAt){ digAt = now + 800; A.click(1300 + Math.random()*300, 0.03, 0.12); }
+    }
+    me.busy = !!(build || defuse);
+    if(build) showBar(`Stavíš: ${TRAPS[build.k].name}… ${Math.round(Math.min(1, build.t/build.need)*100)} %`, build.t/build.need);
+    else if(defuse) showBar(`Zneškodňuješ past… ${Math.round(Math.min(1, defuse.t/defuse.need)*100)} %`, defuse.t/defuse.need);
+    else showBar(null);
+  }
+  /** Text nápovědy (nebo ''), hra ho ukáže místo běžné nápovědy. */
+  function hint(){
+    if(!me.alive || build || defuse) return '';
+    if(performance.now() < noteT) return note;
+    if(place) return lastPl && lastPl.ok ? `<b>[F]</b> drž: postavit – ${TRAPS[place.k].name} (${TRAPS[place.k].build} s) · stejná klávesa slotu = schovat` : `Tady to nejde: ${lastPl?.why || ''}`;
+    const t = defuseTarget(); if(t) return `<b>[F]</b> drž: zneškodnit past (${TRAPS[t.k].name})`;
+    return '';
+  }
+  /** v57: stojí hráč v nepřátelském ostnatém drátu? (zpomalení) */
+  function inBarb(){ if(me.inTunnel) return false; for(const t of list.values()) if(t.k === 'barb' && t.team !== me.team && !t.tun && Math.abs(me.pos.y - t.y) < 0.9 && trapDist(t, me.pos.x, me.pos.z) < TRAPS.barb.hit) return true; return false; }
+  return { inBarb, onMsg, update, hint, keyF, toggle, detonate, cancel, clear, list, placing:()=>!!place, state:()=>({ place, build, defuse, lastPl, n:list.size }) };
+}

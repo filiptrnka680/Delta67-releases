@@ -1,0 +1,146 @@
+// ===================================================================
+//  DELTA 67 — hlášení ze hry (v54): F1 = snímek obrazu, malování pro zvýraznění, popis, odeslat.
+//  v55: k hlášení jde nahrát krátké video ze hry (tlačítko Nahrát video, nejvýš 20 s, F1 nahrávání ukončí).
+//  Hlášení jde na server, ke kterému je hráč připojený (POST /report); ten ho uloží do složky reporty/
+//  jako .md + .jpg. Ve složce projektu se pak se zdrojáky zálohuje na GitHub (ODESLAT-ZMENY.bat).
+// ===================================================================
+const COLORS = ['#ff3b30', '#ffd60a', '#34c759', '#ffffff'];
+const KINDS = [['chyba', 'Chyba'], ['napad', 'Nápad'], ['poznamka', 'Poznámka']];
+
+// api: { capture() → dataURL snímku hry, info() → řádek o stavu hry, base (adresa serveru), stream() → MediaStream obrazu hry, name(), unlock(), lock(), note(text) }
+export function initReport(api){
+  const S = { open:false, img:null, strokes:[], cur:null, color:COLORS[0], width:5, tool:'pen', kind:'chyba', busy:false, rec:null, video:null, vidLen:0 };
+  const REC_MAX = 20;
+  const css = document.createElement('style');
+  css.textContent = `
+  #rep{position:fixed;inset:0;z-index:9000;display:none;grid-template-rows:auto 1fr auto;background:rgba(6,8,5,.94);color:#e9e2c8;font-family:"IBM Plex Mono",monospace}
+  #rep.on{display:grid}
+  #rep .top,#rep .bot{display:flex;gap:8px;align-items:center;padding:10px 14px;flex-wrap:wrap}
+  #rep h3{margin:0 14px 0 0;font:700 18px "IBM Plex Mono",monospace;letter-spacing:.08em;text-transform:uppercase}
+  #rep button{padding:7px 11px;background:rgba(233,226,200,.06);border:1px solid rgba(233,226,200,.28);color:inherit;font:inherit;font-size:12px;cursor:pointer}
+  #rep button[aria-pressed=true]{background:#d9cca0;color:#15110a;border-color:#d9cca0} #rep button:hover{border-color:#e78a2e}
+  #rep button.c{width:26px;height:26px;padding:0;border-width:2px} #rep button.c[aria-pressed=true]{outline:2px solid #e9e2c8;outline-offset:2px}
+  #rep button.go{background:#e78a2e;border-color:#e78a2e;color:#15110a;font-weight:700;padding:9px 18px} #rep button:disabled{opacity:.5;cursor:default}
+  #rep .sep{width:1px;height:22px;background:rgba(233,226,200,.2);margin:0 4px}
+  #rep .mid{display:grid;place-items:center;min-height:0;padding:0 14px;overflow:hidden}
+  #rep canvas{border:1px solid rgba(233,226,200,.3);cursor:crosshair;touch-action:none;background:#000}
+  #rep textarea{flex:1;min-width:260px;height:64px;resize:none;padding:8px 10px;background:#0c0e09;border:1px solid rgba(233,226,200,.28);color:inherit;font:inherit;font-size:13px}
+  #rep video{height:64px;border:1px solid rgba(233,226,200,.3);background:#000;display:none} #rep .vinfo{font-size:11px;max-width:150px}
+  #repRec{position:fixed;top:54px;left:50%;transform:translateX(-50%);z-index:9001;display:none;padding:6px 12px;background:rgba(20,6,4,.82);border:1px solid #ff3b30;color:#fff;font:700 12px "IBM Plex Mono",monospace;letter-spacing:.06em;pointer-events:none} #repRec.on{display:block} #repRec i{display:inline-block;width:9px;height:9px;border-radius:50%;background:#ff3b30;margin-right:7px}
+  #rep small{opacity:.65;font-size:11px} #rep .msg{font-size:12px;color:#ffd60a;min-width:120px}`;
+  document.head.append(css);
+  const el = document.createElement('div'); el.id = 'rep';
+  el.innerHTML = `<div class="top"><h3>Hlášení</h3>
+      ${KINDS.map(([k, n])=>`<button type="button" data-kind="${k}">${n}</button>`).join('')}<span class="sep"></span>
+      <button type="button" data-tool="pen">Tužka</button><button type="button" data-tool="rect">Rámeček</button><button type="button" data-tool="arrow">Šipka</button><span class="sep"></span>
+      ${COLORS.map(c=>`<button type="button" class="c" data-color="${c}" style="background:${c}" aria-label="barva"></button>`).join('')}<span class="sep"></span>
+      <button type="button" data-w="3">Tence</button><button type="button" data-w="5">Středně</button><button type="button" data-w="10">Tlustě</button><span class="sep"></span>
+      <button type="button" data-undo>Zpět</button><button type="button" data-clear>Smazat kresbu</button>
+      <span style="flex:1"></span><small>Maluj myší do snímku. Esc = zavřít.</small></div>
+    <div class="mid"><canvas></canvas></div>
+    <div class="bot"><textarea placeholder="Popiš, co je špatně nebo co chceš změnit…" maxlength="4000"></textarea>
+      <div style="display:grid;gap:6px;justify-items:start"><button type="button" data-rec>Nahrát video (do 20 s)</button><video controls muted playsinline></video><span class="vinfo"></span><button type="button" data-novid style="display:none">Odebrat video</button></div>
+      <div style="display:grid;gap:6px"><button type="button" class="go" data-send>Odeslat hlášení</button><button type="button" data-save>Jen uložit obrázek</button><button type="button" data-close>Zrušit</button><span class="msg"></span></div></div>`;
+  document.body.append(el);
+  const recEl = document.createElement('div'); recEl.id = 'repRec'; document.body.append(recEl);
+  const vid = el.querySelector('video'), vinfo = el.querySelector('.vinfo');
+  const cv = el.querySelector('canvas'), g = cv.getContext('2d'), ta = el.querySelector('textarea'), msg = el.querySelector('.msg');
+
+  function draw(){
+    if(!S.img) return; g.drawImage(S.img, 0, 0, cv.width, cv.height);
+    g.lineCap = g.lineJoin = 'round';
+    for(const s of [...S.strokes, S.cur].filter(Boolean)){
+      const k = cv.width/1280; g.strokeStyle = g.fillStyle = s.color; g.lineWidth = s.width*k; g.shadowColor = 'rgba(0,0,0,.7)'; g.shadowBlur = 3*k;
+      const p = s.pts, a = p[0], b = p[p.length - 1];
+      if(s.tool === 'pen'){ g.beginPath(); g.moveTo(a[0], a[1]); for(const q of p) g.lineTo(q[0], q[1]); if(p.length === 1) g.lineTo(a[0] + 0.1, a[1]); g.stroke(); }
+      else if(s.tool === 'rect'){ g.strokeRect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])); }
+      else { const an = Math.atan2(b[1] - a[1], b[0] - a[0]), L = Math.max(14, s.width*3.2)*k; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+        g.beginPath(); g.moveTo(b[0], b[1]); g.lineTo(b[0] - L*Math.cos(an - 0.45), b[1] - L*Math.sin(an - 0.45)); g.lineTo(b[0] - L*Math.cos(an + 0.45), b[1] - L*Math.sin(an + 0.45)); g.closePath(); g.fill(); }
+      g.shadowBlur = 0;
+    }
+  }
+  const pos = e=>{ const r = cv.getBoundingClientRect(); return [(e.clientX - r.left)*cv.width/r.width, (e.clientY - r.top)*cv.height/r.height]; };
+  cv.addEventListener('pointerdown', e=>{ if(e.button !== 0) return; cv.setPointerCapture(e.pointerId); S.cur = { tool:S.tool, color:S.color, width:S.width, pts:[pos(e)] }; draw(); });
+  cv.addEventListener('pointermove', e=>{ if(!S.cur) return; const p = pos(e); if(S.cur.tool === 'pen') S.cur.pts.push(p); else S.cur.pts[1] = p; draw(); });
+  const endStroke = ()=>{ if(!S.cur) return; S.strokes.push(S.cur); S.cur = null; draw(); };
+  cv.addEventListener('pointerup', endStroke); cv.addEventListener('pointercancel', endStroke);
+
+  function ui(){
+    for(const b of el.querySelectorAll('[data-kind]')) b.setAttribute('aria-pressed', String(b.dataset.kind === S.kind));
+    for(const b of el.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === S.tool));
+    for(const b of el.querySelectorAll('[data-color]')) b.setAttribute('aria-pressed', String(b.dataset.color === S.color));
+    for(const b of el.querySelectorAll('[data-w]')) b.setAttribute('aria-pressed', String(+b.dataset.w === S.width));
+  }
+  el.addEventListener('click', e=>{
+    const b = e.target.closest('button'); if(!b) return; const d = b.dataset;
+    if(d.kind) S.kind = d.kind; else if(d.tool) S.tool = d.tool; else if(d.color) S.color = d.color; else if(d.w) S.width = +d.w;
+    else if('undo' in d){ S.strokes.pop(); draw(); } else if('clear' in d){ S.strokes = []; draw(); }
+    else if('rec' in d) startRec(); else if('novid' in d) setVideo(null);
+    else if('close' in d) close(); else if('send' in d) send(); else if('save' in d) saveFile();
+    ui();
+  });
+  for(const ev of ['mousedown', 'mouseup', 'wheel', 'contextmenu']) el.addEventListener(ev, e=>e.stopPropagation());
+
+  function open(){
+    if(S.open || S.wait) return; let url = '';
+    // v61: v menu (pauza, hlavní menu, výstroj) se fotí celé okno i s nabídkou, ne jen obraz hry
+    S.menu = !!api.menuOpen?.();
+    if(S.menu && api.capturePage){ S.wait = true; api.capturePage().then(u=>{ S.wait = false; openWith(u || (()=>{ try { return api.capture(); } catch { return ''; } })()); }, ()=>{ S.wait = false; try { openWith(api.capture()); } catch {} }); return; }
+    try { url = api.capture(); } catch {}
+    openWith(url);
+  }
+  function openWith(url){
+    if(S.open) return;
+    if(!url){ api.note?.('Snímek se nepodařilo pořídit.'); return; }
+    S.info = (()=>{ try { return api.info(); } catch { return ''; } })();
+    const im = new Image(); im.onload = ()=>{
+      const k = Math.min(1, 1600/im.width); cv.width = Math.round(im.width*k); cv.height = Math.round(im.height*k);
+      S.img = im; S.strokes = []; S.cur = null; S.open = true; msg.textContent = ''; ta.value = ''; setVideo(null); el.classList.add('on'); fit(); ui(); draw(); api.unlock(); setTimeout(()=>ta.focus(), 50);
+    }; im.src = url;
+  }
+  // snímek se vejde mezi horní lištu a popis (poměr stran zůstává)
+  function fit(){ const m = el.querySelector('.mid'), k = Math.min((m.clientWidth - 30)/cv.width, (m.clientHeight - 6)/cv.height, 1.5); cv.style.width = Math.max(100, Math.floor(cv.width*k)) + 'px'; cv.style.height = Math.max(60, Math.floor(cv.height*k)) + 'px'; }
+  addEventListener('resize', ()=>{ if(S.open) fit(); });
+  function close(){ if(!S.open) return; S.open = false; el.classList.remove('on'); S.img = null; setVideo(null); if(!S.menu) api.lock(); }
+  // ---- video: okno se schová, hra běží dál a nahrává se obraz hry; F1 (nebo 20 s) nahrávání ukončí a okno se vrátí
+  function setVideo(blob, len = 0){ if(vid.src) URL.revokeObjectURL(vid.src); S.video = blob; S.vidLen = len; vid.removeAttribute('src'); vid.style.display = blob ? 'block' : 'none'; if(blob) vid.src = URL.createObjectURL(blob);
+    vinfo.textContent = blob ? 'Video ' + len.toFixed(0) + ' s, ' + (blob.size/1e6).toFixed(1) + ' MB' : ''; el.querySelector('[data-novid]').style.display = blob ? '' : 'none'; el.querySelector('[data-rec]').textContent = blob ? 'Nahrát video znovu' : 'Nahrát video (do 20 s)'; }
+  function startRec(){
+    if(S.rec || !S.open) return; let stream = null, mr = null;
+    try { stream = api.stream(); const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t=>MediaRecorder.isTypeSupported(t)); mr = new MediaRecorder(stream, { mimeType:type, videoBitsPerSecond:2500000 }); }
+    catch(e){ msg.textContent = 'Nahrávání videa tady nejde (' + (e.message || e) + ').'; return; }
+    const parts = [], t0 = performance.now(); mr.ondataavailable = e=>{ if(e.data && e.data.size) parts.push(e.data); };
+    mr.onstop = ()=>{ clearInterval(S.rec.tick); const len = (performance.now() - t0)/1000; S.rec = null; recEl.classList.remove('on'); for(const t of stream.getTracks()) t.stop();
+      const blob = new Blob(parts, { type:'video/webm' }); S.open = true; el.classList.add('on'); fit(); draw(); api.unlock(); setVideo(blob.size > 1000 ? blob : null, len); if(blob.size <= 1000) msg.textContent = 'Video se nenahrálo.'; };
+    const show = ()=>{ const s = (performance.now() - t0)/1000; recEl.innerHTML = '<i></i>NAHRÁVÁM ' + s.toFixed(0) + ' / ' + REC_MAX + ' s · F1 = hotovo'; if(s >= REC_MAX) stopRec(); };
+    S.rec = { mr, tick:setInterval(show, 250) }; S.open = false; el.classList.remove('on'); recEl.classList.add('on'); show(); mr.start(500); api.lock();
+  }
+  function stopRec(){ if(S.rec && S.rec.mr.state !== 'inactive') S.rec.mr.stop(); }
+  const jpeg = ()=>cv.toDataURL('image/jpeg', 0.82);
+  function saveFile(){ const a = document.createElement('a'); a.href = jpeg(); a.download = `delta67-hlaseni-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.jpg`; a.click(); }
+  async function send(){
+    if(S.busy) return; const text = ta.value.trim();
+    if(!text && !S.strokes.length && !S.video){ msg.textContent = 'Napiš popis nebo něco označ.'; ta.focus(); return; }
+    S.busy = true; msg.textContent = 'Odesílám…'; el.querySelector('[data-send]').disabled = true;
+    try {
+      // text/plain: jednoduchý požadavek bez předběžného dotazu (stránka hry v exe běží z jiného portu než server)
+      const r = await fetch(api.base + '/report', { method:'POST', headers:{ 'Content-Type':'text/plain' }, body:JSON.stringify({ kind:S.kind, text, name:api.name?.() || '', info:S.info, img:jpeg() }) }).then(r=>r.json());
+      if(!r.ok) throw new Error(r.error || 'server hlášení nepřijal');
+      let vidErr = '';
+      if(S.video && r.id){ msg.textContent = 'Odesílám video…';
+        try { const v = await fetch(api.base + '/report-video?id=' + encodeURIComponent(r.id), { method:'POST', headers:{ 'Content-Type':'text/plain' }, body:S.video }).then(x=>x.json()); if(!v.ok) vidErr = v.error || 'server video nepřijal'; } catch(e){ vidErr = e.message || String(e); } }
+      close(); api.note?.(vidErr ? 'Hlášení odesláno, video ne (' + vidErr + ').' : 'Hlášení odesláno. Díky!');
+    } catch(e){ msg.textContent = 'Nepodařilo se odeslat (' + (e.message || e) + '). Obrázek si můžeš uložit.'; }
+    S.busy = false; el.querySelector('[data-send]').disabled = false;
+  }
+  // true = klávesu spotřebovalo hlášení (hra ji nedostane)
+  function key(ev){
+    if(ev.code === 'F1'){ if(!ev.repeat){ if(S.rec) stopRec(); else if(S.open) close(); else open(); } return true; }
+    if(!S.open) return false;
+    if(ev.code === 'Escape'){ close(); return true; }
+    if(ev.ctrlKey && ev.code === 'KeyZ' && ev.target !== ta){ S.strokes.pop(); draw(); return true; }
+    if(ev.ctrlKey && ev.code === 'Enter'){ send(); return true; }
+    return 'type';      // psaní do popisu: klávesu nechat prohlížeči, ale hře ji nepustit
+  }
+  return { key, open, close, startRec, stopRec, get isOpen(){ return S.open; }, get recording(){ return !!S.rec; }, get state(){ return S; } };
+}

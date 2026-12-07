@@ -1,0 +1,6 @@
+{
+ "alg": "ed25519",
+ "pub": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAQlqLCAgh9X1cZE6OYc9axmaVCUfssROQhf3wi0R4sAo=\n-----END PUBLIC KEY-----\n",
+ "od": "2026-12-04",
+ "github": "filiptrnka680/Delta67-releases"
+}

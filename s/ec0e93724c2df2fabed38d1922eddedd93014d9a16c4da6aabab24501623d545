@@ -1,0 +1,129 @@
+// ===================================================================
+//  DELTA 67 — měření výkonu (klávesa F8 nebo tlačítko „Změřit výkon“ v pauze)
+//  Co dělá: ~35 s měří základ (FPS, čas logiky hry, čas zadávání kreslení, čekání na grafiku, počet volání a trojúhelníků)
+//  a potom po jedné vypíná části hry (rozlišení, stíny, vegetaci, vojáky, post-efekty…). Z rozdílu je vidět, co kolik stojí.
+//  Výsledek: text na obrazovce, zkopíruje se do schránky a zapíše do záznamu (F9 ho uloží, hostiteli jde do logs/).
+//  Po skončení se všechno vrátí do původního stavu. Nic z toho neběží, dokud měření nespustíš.
+// ===================================================================
+export function createPerf({ renderer, experiments, env, log }){
+  const P = { running:false, bypass:false };
+  const gl = renderer.getContext();
+  let st = null, box = null, syncBuf = new Uint8Array(4);
+  // v51: čas grafiky přes časovač na kartě (bez čekání). Dřív se každý snímek čekalo na grafiku (readPixels) – procesor a grafika
+  // pak nepracovaly souběžně a měření samo snižovalo FPS (snímek = procesor + grafika místo většího z nich). readPixels jen když časovač chybí.
+  const tq = (()=>{ try { return gl.getExtension('EXT_disjoint_timer_query_webgl2'); } catch { return null; } })();
+  const pend = [];
+  const pollQ = ()=>{ for(let i = pend.length - 1; i >= 0; i--){ const [q, c] = pend[i];
+    if(gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)){ const bad = gl.getParameter(tq.GPU_DISJOINT_EXT); if(!bad) c.gpu.push(gl.getQueryParameter(q, gl.QUERY_RESULT)/1e6); gl.deleteQuery(q); pend.splice(i, 1); } } };
+
+  const f1 = x => (Math.round(x*10)/10).toString().replace('.', ',');
+  const mean = a => a.length ? a.reduce((s, v)=>s + v, 0)/a.length : 0;
+
+  function ui(text, done){
+    if(!box){
+      box = document.createElement('pre');
+      box.style.cssText = 'position:fixed;left:50%;top:8%;transform:translateX(-50%);z-index:100000;max-width:min(92vw,860px);max-height:80vh;overflow:auto;margin:0;padding:14px 18px;font:12px/1.45 Consolas,monospace;color:#e8e4d2;background:rgba(8,10,8,.93);border:1px solid #c9a24a;border-radius:6px;white-space:pre-wrap;pointer-events:none';
+      document.body.appendChild(box);
+    }
+    box.textContent = text; box.style.pointerEvents = done ? 'auto' : 'none'; box.style.display = '';
+  }
+  function hide(){ if(box) box.style.display = 'none'; }
+
+  // jedna fáze měření = nastavení experimentu + chvíle na ustálení + měření
+  P.start = async function(){
+    if(P.running){ return; }
+    let bat = '';
+    try { if(navigator.getBattery){ const b = await navigator.getBattery(); bat = `${b.charging ? 'nabíjí se' : 'NA BATERII'} ${Math.round(b.level*100)} %`; } } catch {}
+    const list = [{ name:'základ (nic nevypnuto)', on:()=>{}, off:()=>{} }, ...experiments];
+    st = { i:0, list, phase:'settle', t0:0, rows:[], cur:null, bat, saved:null, frames:0 };
+    st.saved = env.begin();                                  // uloží stav (dynamické rozlišení vypne, ať neskáče)
+    renderer.info.autoReset = false;
+    P.running = true; next(performance.now(), true);
+  };
+  function begin(e, now){ st.cur = { e, interval:[], logic:[], submit:[], wait:[], gpu:[], calls:[], tris:[], last:0 }; e.on(); st.t0 = now; st.phase = 'settle'; }
+  function next(now, first){
+    if(!first){ st.list[st.i].off(); st.i++; }
+    if(st.i >= st.list.length){ finish(); return; }
+    begin(st.list[st.i], now);
+    ui(`MĚŘÍM VÝKON (${st.i + 1}/${st.list.length}): ${st.list[st.i].name}\nNehýbej se a nic nemačkej, trvá to asi ${Math.round(st.list.length*3.2)} s (při nízkém FPS déle). Obraz bude chvílemi blikat nebo mizet – je to v pořádku.`);
+  }
+
+  // volá se na začátku každého snímku
+  P.tick = function(now){
+    if(!P.running) return;
+    const c = st.cur, dt = now - st.t0;
+    st.frameStart = now; st.cur.fs = performance.now();
+    renderer.info.reset();
+    if(st.phase === 'settle' && dt > (st.i === 0 ? 1800 : 900)){ st.phase = 'measure'; st.t0 = now; c.last = now; return; }
+    if(st.phase === 'measure'){
+      if(c.last) c.interval.push(now - c.last); c.last = now;
+      const T = st.i === 0 ? 3500 : 2200;                         // při hodně nízkém FPS se měří déle, ať je aspoň pár snímků (nejvýš 7 s)
+      if(dt > T && (c.interval.length >= 12 || dt > 7000)){ const r = summarize(c); st.rows.push(r); next(now); }
+    }
+  };
+  // volá se těsně před kreslením a po něm
+  P.before = function(){
+    if(tq) pollQ();
+    if(!P.running || st?.phase !== 'measure') return;
+    st.cur.t1 = performance.now(); st.cur.logic.push(st.cur.t1 - st.cur.fs);
+    if(tq && !st.q){ st.q = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, st.q); }
+  };
+  P.after = function(){
+    if(!P.running || st?.phase !== 'measure' || !st.cur.t1) return;
+    const c = st.cur, t2 = performance.now(); c.submit.push(t2 - c.t1);
+    if(tq){ if(st.q){ gl.endQuery(tq.TIME_ELAPSED_EXT); pend.push([st.q, c]); st.q = null; } }
+    else { try { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, syncBuf); } catch {}      // počká, až grafika všechno nakreslí
+      c.wait.push(performance.now() - t2); }
+    c.calls.push(renderer.info.render.calls); c.tris.push(renderer.info.render.triangles);
+  };
+
+  function summarize(c){
+    const iv = mean(c.interval);
+    return { name:c.e.name, fps:iv ? 1000/iv : 0, ms:iv, logic:mean(c.logic), submit:mean(c.submit), wait:mean(c.wait), gpu:c.gpu.length ? mean(c.gpu) : null, calls:Math.round(mean(c.calls)), tris:Math.round(mean(c.tris)), n:c.interval.length };
+  }
+
+  function finish(){
+    renderer.info.autoReset = true; env.end(st.saved); P.bypass = false;
+    const rows = st.rows, base = rows[0], L = [];
+    let gpuName = ''; try { const e = gl.getExtension('WEBGL_debug_renderer_info'); gpuName = e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''; } catch {}
+    L.push('== MĚŘENÍ VÝKONU Delta 67 ==');
+    L.push(`Grafika: ${gpuName || 'neznámá'}`);
+    L.push(`Okno ${innerWidth}×${innerHeight}, jader CPU ${navigator.hardwareConcurrency || '?'}, RAM ${navigator.deviceMemory || '?'} GB${st.bat ? ', ' + st.bat : ''}`);
+    L.push(env.info());
+    L.push('');
+    L.push(`ZÁKLAD: ${f1(base.fps)} FPS (${f1(base.ms)} ms/snímek)`);
+    const gpuTxt = r=>r.gpu != null ? `grafika ${f1(r.gpu)} ms` : `čekání na grafiku ${f1(r.wait)} ms`;
+    L.push(`  PROCESOR ${f1(base.logic + base.submit)} ms (logika hry ${f1(base.logic)} + zadávání kreslení ${f1(base.submit)}) · ${base.gpu != null ? 'GRAFIKA ' + f1(base.gpu) + ' ms (změřeno na kartě)' : 'čekání na grafiku ' + f1(base.wait) + ' ms'}`);
+    const capped = base.gpu != null && base.ms > Math.max(base.logic + base.submit, base.gpu)*1.15;
+    if(capped) L.push('  (FPS drží strop monitoru / V-Sync – rozdíly se počítají z ms procesoru a grafiky. Grafická karta při stropu šetří energii a běží pomaleji, takže její ms vycházejí vyšší, než kolik by potřebovala naplno.)');
+    L.push(`  ${base.calls} volání kreslení, ${(base.tris/1000).toFixed(0)} tis. trojúhelníků`);
+    L.push('');
+    L.push('CO KOLIK STOJÍ (po vypnutí: FPS · rozdíl času snímku · procesor / grafika v ms):');
+    const gain = [];
+    const eff = r=>r.gpu != null ? Math.max(r.logic + r.submit, r.gpu) : r.ms;      // s časovačem: pomalejší z procesoru a grafiky (platí i při stropu FPS)
+    for(const r of rows.slice(1)){ const d = eff(base) - eff(r); gain.push({ n:r.name, d }); L.push(`  ${r.name.padEnd(44)} ${f1(r.fps).padStart(5)} FPS  ${d >= 0 ? '−' : '+'}${f1(Math.abs(d))} ms  · CPU ${f1(r.logic + r.submit)} / ${r.gpu != null ? 'GPU ' + f1(r.gpu) : 'čekání ' + f1(r.wait)} ms  (volání ${r.calls}, tis. trojúh. ${(r.tris/1000).toFixed(0)})`); }
+    L.push('');
+    const cpu = base.logic + base.submit;
+    gain.sort((a, b)=>b.d - a.d);
+    if(base.gpu != null){
+      const g = base.gpu;      // procesor a grafika běží souběžně – snímek trvá zhruba tolik, kolik ten pomalejší z nich
+      if(capped) L.push(`ZÁVĚR: hra stíhá strop monitoru (${f1(base.fps)} FPS) – rezerva je. Procesor ${f1(cpu)} ms, grafika ${f1(g)} ms (při stropu ve sníženém taktu). Pro přesnější čísla vypni V-Sync / omezení FPS.`);
+      else L.push(`ZÁVĚR: ${cpu > g*1.2 ? 'brzdí hlavně PROCESOR (logika hry a zadávání kreslení)' : g > cpu*1.2 ? 'brzdí hlavně GRAFIKA' : 'procesor i grafika jsou na tom podobně'} – procesor ${f1(cpu)} ms, grafika ${f1(g)} ms na snímek (strop pro 60 FPS je 16,7 ms).`);
+    } else {
+      const gpuShare = base.ms > 0 ? base.wait/base.ms : 0, cpuShare = base.ms > 0 ? cpu/base.ms : 0;      // co není čas procesoru, je grafika (čekání na ni + předání obrazu)
+      L.push(`ZÁVĚR: ${cpuShare > 0.6 ? 'brzdí hlavně PROCESOR (logika hry a zadávání kreslení)' : cpuShare < 0.35 ? 'brzdí hlavně GRAFIKA' : 'brzdí grafika i procesor'} – procesor ${Math.round(cpuShare*100)} % snímku, grafika ${Math.round((1 - cpuShare)*100)} % (z toho změřené čekání ${Math.round(gpuShare*100)} %). Časovač grafiky tu není k dispozici – měření samo trochu snižuje FPS.`);
+    }
+    if(rows.some(r=>r.n < 8)) L.push('POZOR: některé pokusy měly míň než 8 snímků – čísla jsou jen orientační, měření zopakuj.');
+    L.push('Největší úspory: ' + gain.slice(0, 3).filter(g=>g.d > 0.3).map(g=>`${g.n} (−${f1(g.d)} ms)`).join(' · '));
+    const text = L.join('\n');
+    P.running = false; st.phase = 'done';
+    try { log('info', 'MĚŘENÍ VÝKONU\n' + text); } catch {}
+    let copied = false; try { navigator.clipboard.writeText(text).then(()=>{}, ()=>{}); copied = true; } catch {}
+    ui(text + '\n\nHotovo. ' + (copied ? 'Text je zkopírovaný do schránky a ' : 'Text ') + 'zapsaný do záznamu (F9 ho uloží do souboru). Pošli ho mně. Zavři klávesou F8.', true);
+    P.last = text;
+  }
+
+  P.toggle = function(){ if(P.running) return; if(box && box.style.display !== 'none'){ hide(); return; } P.start(); };
+  P.isOpen = ()=>!!box && box.style.display !== 'none';
+  return P;
+}
